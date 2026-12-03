@@ -529,3 +529,64 @@ async fn f08_a_restart_keeps_identity_routes_and_state() {
     assert_eq!(spawner.spawns(), 1);
     rt.shutdown().await;
 }
+
+/// F06: a burst of edits is applied once, as its final state: the watcher
+/// waits until the files stop changing, so no intermediate revision starts
+/// a worker.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn f06_an_edit_burst_starts_one_worker_with_the_final_config() {
+    let e = env();
+    e.rt.reconcile(None).await.unwrap();
+    let stop = CancellationToken::new();
+    let task = crate::watch_config(e.rt.clone(), Duration::from_millis(200), stop.clone());
+    for n in 0..20 {
+        // Edits 2 ms apart, far inside one watch interval.
+        e.th.add_mock_instance("lights", &format!("[config]\nlights = [{{id = \"porch\", name = \"Porch {n}\"}}]\n"));
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    let rt = e.rt.clone();
+    eventually("the final revision", || {
+        let rt = rt.clone();
+        async move { rt.routes().await.first().is_some_and(|r| r.display_name == "Porch 19") }
+    })
+    .await;
+    assert_eq!(e.spawner.spawns(), 1);
+    stop.cancel();
+    task.await.unwrap();
+    e.rt.shutdown().await;
+}
+
+/// F21: events from a replaced worker generation are ignored: a late
+/// attribute change does not touch the new generation's state, and a late
+/// exit does not mark the running instance degraded or restart it.
+#[tokio::test]
+async fn f21_events_from_an_old_generation_are_ignored() {
+    let e = env();
+    e.th.add_mock_instance("lights", "");
+    e.rt.reconcile(None).await.unwrap();
+    let old = e.rt.instances().await[0].generation_id.clone().unwrap();
+    e.th.add_mock_instance("lights", "[config]\ndispatch_delay_ms = 0\n");
+    e.rt.reconcile(None).await.unwrap();
+    let current = e.rt.instances().await[0].generation_id.clone().unwrap();
+    assert_ne!(old, current);
+
+    let change = |generation: &str, native_id: &str| WorkerEvent::AttributesChanged {
+        instance_id: "lights".into(),
+        generation_id: generation.to_owned(),
+        change: portos_domain::protocol::AttributesChanged {
+            instance_id: "lights".into(),
+            native_id: native_id.into(),
+            revision: 100,
+            attributes: serde_json::from_value(json!({"power": "off"})).unwrap(),
+        },
+    };
+    e.rt.on_event(change(&old, "kitchen")).await;
+    assert_eq!(power(&e.rt, "kitchen").await, "on");
+    e.rt.on_event(change(&current, "kitchen")).await;
+    assert_eq!(power(&e.rt, "kitchen").await, "off");
+
+    e.rt.on_event(WorkerEvent::Exited { instance_id: "lights".into(), generation_id: old }).await;
+    assert_eq!(e.rt.instances().await[0].status, InstanceStatus::Ready);
+    assert_eq!(e.spawner.spawns(), 2);
+    e.rt.shutdown().await;
+}

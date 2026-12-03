@@ -303,3 +303,49 @@ impl Handler for HostHandler {
         })
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    /// Returns `<instance>:<name>`, so a test sees whose secret it got.
+    struct EchoSecrets;
+    impl SecretResolver for EchoSecrets {
+        fn get(&self, instance_id: &str, name: &str) -> Result<String, RpcError> {
+            Ok(format!("{instance_id}:{name}"))
+        }
+    }
+
+    fn handler() -> HostHandler {
+        let (events, _) = mpsc::channel(1);
+        HostHandler {
+            instance_id: "a".into(),
+            generation_id: "gen-1".into(),
+            allowed_secrets: vec!["api-key".into()],
+            events,
+            secrets: Arc::new(EchoSecrets),
+        }
+    }
+
+    async fn get(h: &HostHandler, instance_id: &str, name: &str) -> Result<Value, RpcError> {
+        let (r, w) = tokio::io::duplex(64);
+        let peer = Peer::spawn(r, w, "test", Arc::new(portos_jsonrpc::NoopHandler), portos_jsonrpc::Limits::default());
+        h.request(peer, methods::SECRET_GET.to_owned(), json!({"instanceId": instance_id, "name": name})).await
+    }
+
+    /// F24: a worker gets only its own instance's declared secrets; asking
+    /// for another instance's, or an undeclared name, is denied.
+    #[tokio::test]
+    async fn f24_secret_requests_are_bound_to_the_instance_and_manifest() {
+        let h = handler();
+        assert_eq!(get(&h, "a", "api-key").await.unwrap(), json!({"value": "a:api-key"}));
+        let err = get(&h, "b", "api-key").await.unwrap_err();
+        assert_eq!(err.kind(), Some("DENIED"), "{err:?}");
+        assert!(err.message.contains("bound to instance"), "{}", err.message);
+        let err = get(&h, "a", "other").await.unwrap_err();
+        assert_eq!(err.kind(), Some("DENIED"), "{err:?}");
+        assert!(err.message.contains("not declared"), "{}", err.message);
+        assert_eq!(get(&h, "a", "../a").await.unwrap_err().kind(), Some("DENIED"));
+    }
+}
