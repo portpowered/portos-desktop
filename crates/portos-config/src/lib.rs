@@ -15,7 +15,7 @@ mod schema;
 pub mod signing;
 mod write;
 
-pub use home::{HOME_ENV, Home};
+pub use home::{DEFAULT_DIR_NAME, HOME_ENV, Home};
 pub use load::{
     ConfigIssue, ConfigIssues, DesiredInstance, DesiredState, InstalledPlugin, Launch, Trust, artifact_digest, find_system_python,
     load_snapshot, read_plugin,

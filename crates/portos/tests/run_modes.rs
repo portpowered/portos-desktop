@@ -231,6 +231,62 @@ fn init_and_plugin_install() {
     assert!(run(&h, &["plugin", "install", "--force", "--from", release.to_str().unwrap()]).status.success());
 }
 
+/// M09: with no `--home` and no `PORTOS_HOME`, `portos` makes its home in
+/// the user's own data directory, controls devices from it, and writes
+/// nothing else in the user's directory. Unix only: there the per-user
+/// directory follows `HOME` and `XDG_DATA_HOME`, so the test can point it
+/// at a temporary directory. (Windows reads it from the shell, so a test
+/// would write to the real profile; the resolution order is tested in
+/// `portos-config`.)
+#[cfg(unix)]
+#[test]
+fn m09_the_default_home_is_per_user_and_works() {
+    let user = tempfile::tempdir().unwrap();
+    let expected =
+        if cfg!(target_os = "macos") { user.path().join("Library/Application Support") } else { user.path().join(".local/share") }
+            .join(portos_config::DEFAULT_DIR_NAME);
+    let default_home = |args: &[&str]| {
+        let out = Command::new(PORTOS)
+            .args(args)
+            .env_remove("PORTOS_HOME")
+            .env("HOME", user.path())
+            .env("XDG_DATA_HOME", user.path().join(".local/share"))
+            .env("PORTOS_LOG", "warn")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "portos {}\n{}{}", args.join(" "), stdout(&out), stderr(&out));
+        out
+    };
+
+    default_home(&["init"]);
+    let home = portos_config::Home::new(&expected);
+    assert!(home.config_file().is_file(), "no home at {}", expected.display());
+    let text = std::fs::read_to_string(home.config_file()).unwrap();
+    std::fs::write(home.config_file(), text.replace("allow_unsigned = false", "allow_unsigned = true")).unwrap();
+    let src = home_with_lights();
+    let release = src.home.plugin_dir("mock-light", "0.1.0");
+    default_home(&["plugin", "install", "--from", release.to_str().unwrap()]);
+    std::fs::copy(src.home.instances_dir().join("lights.toml"), home.instances_dir().join("lights.toml")).unwrap();
+    assert_eq!(stdout(&default_home(&["devices", "control", "Kitchen", "power", "turn-off"])).trim(), "Kitchen: completed");
+
+    let mut stray = Vec::new();
+    let mut walk = vec![user.path().to_path_buf()];
+    while let Some(dir) = walk.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.starts_with(&expected) {
+                continue;
+            }
+            if path.is_dir() {
+                walk.push(path);
+            } else {
+                stray.push(path);
+            }
+        }
+    }
+    assert!(stray.is_empty(), "written outside the home: {stray:?}");
+}
+
 #[test]
 fn signed_plugins_load_only_from_trusted_keys() {
     let dir = tempfile::tempdir().unwrap();

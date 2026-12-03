@@ -67,6 +67,7 @@ Rows of the [test plan](../test-plan.md) that have tests so far. *Partly* means 
 | F27 | `stale_observations_are_rejected_and_nothing_is_applied`, `targets_outside_the_allowlist_are_denied` | Fake backend |
 | F28 | `initialize_tolerates_unknown_fields`, `initialize_negotiates_a_supported_version` | |
 | F29 | `f29_a_corrupt_installation_id_is_an_error_not_a_new_identity`, `f29_a_corrupt_identity_is_reported_and_kept` | Partly: the installation identity; full disk and the state database with M3 |
+| F30 | `f30_deadlines_use_the_monotonic_clock` | Partly: deadlines use the monotonic clock (a source check); token refresh and reconnect after sleep with M3, UI status with the GUI |
 | F31 | `f31_a_queued_command_never_reaches_a_replaced_worker`, `remote_close_fails_pending_calls` | Partly: local commands; cloud route inventory with M3 |
 | F32 | `f32_a_tampered_plugin_never_runs_and_the_known_good_one_keeps_serving`, `f32_a_crash_never_restarts_a_tampered_plugin`, `rejects_escaping_executable_and_bad_digest`, `any_change_to_the_package_breaks_the_signature`, `signed_plugins_load_only_from_trusted_keys` | Partly: archives and lock files with M6 |
 | R01 | `test_layout_checksum_and_reproducibility`, `test_a_changed_archive_fails`, `test_missing_unlisted_and_duplicate_files_fail` | Partly: checksums; signatures, SBOM and provenance with the release workflow |
@@ -75,6 +76,7 @@ Rows of the [test plan](../test-plan.md) that have tests so far. *Partly* means 
 | M05 | `m05_one_shot_without_daemon_uses_a_temporary_runtime` | |
 | M07 | `mcp_controls_devices_for_an_mcp_client`, `mcp_observe_act_observe_with_image_blocks` | |
 | M08 | `mcp_is_refused_desktop_control_without_local_opt_in`, `desktop_plugins_are_gated_by_origin` | |
+| M09 | `m09_the_default_home_is_per_user`, `m09_the_default_home_is_per_user_and_works` | Partly: the per-user default home and local control from it (the process test runs on macOS and Linux); the signed archive on a non-admin account with the release workflow |
 | C02 | `display_snapshot_is_off_by_default_and_base64_only`, `mcp_observe_act_observe_with_image_blocks` | Fake backend, local MCP only |
 | C04 | `observe_click_observe_loop`, `the_engine_runs_observe_act_observe_through_a_helper_process` | Fake backend |
 | C07 | `stale_observations_are_rejected_and_nothing_is_applied` | Fake backend |

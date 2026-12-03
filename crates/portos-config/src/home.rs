@@ -7,6 +7,9 @@ use crate::write::atomic_write;
 /// Environment variable that selects the installation home.
 pub const HOME_ENV: &str = "PORTOS_HOME";
 
+/// The home's directory name under the per-user data directory.
+pub const DEFAULT_DIR_NAME: &str = if cfg!(target_os = "linux") { "portos" } else { "PortOS" };
+
 /// The installation home layout (architecture plan §6).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Home {
@@ -24,15 +27,21 @@ impl Home {
     /// `~/.local/share/portos`). Installed services pass an explicit home.
     #[must_use]
     pub fn resolve(explicit: Option<PathBuf>) -> Self {
+        Self::resolve_from(explicit, std::env::var_os(HOME_ENV), dirs::data_local_dir())
+    }
+
+    /// [`Home::resolve`] with the environment variable and the per-user
+    /// data directory passed in. An empty `PORTOS_HOME` counts as unset.
+    #[must_use]
+    pub fn resolve_from(explicit: Option<PathBuf>, env: Option<std::ffi::OsString>, data_local_dir: Option<PathBuf>) -> Self {
         if let Some(p) = explicit {
             return Self::new(p);
         }
-        if let Some(p) = std::env::var_os(HOME_ENV).filter(|v| !v.is_empty()) {
+        if let Some(p) = env.filter(|v| !v.is_empty()) {
             return Self::new(PathBuf::from(p));
         }
-        let base = dirs::data_local_dir().unwrap_or_else(|| PathBuf::from("."));
-        let name = if cfg!(target_os = "linux") { "portos" } else { "PortOS" };
-        Self::new(base.join(name))
+        let base = data_local_dir.unwrap_or_else(|| PathBuf::from("."));
+        Self::new(base.join(DEFAULT_DIR_NAME))
     }
 
     #[must_use]
@@ -134,5 +143,25 @@ mod tests {
     fn explicit_home_wins() {
         let h = Home::resolve(Some(PathBuf::from("/x")));
         assert_eq!(h.root(), Path::new("/x"));
+        let h = Home::resolve_from(Some(PathBuf::from("/x")), Some("/env".into()), Some(PathBuf::from("/data")));
+        assert_eq!(h.root(), Path::new("/x"));
+    }
+
+    /// Test plan M09, the resolution half: without `--home`, `PORTOS_HOME`
+    /// wins, an empty one is ignored, and otherwise the home is the
+    /// per-user data directory (no system location, no admin rights).
+    #[test]
+    fn m09_the_default_home_is_per_user() {
+        let data = Some(PathBuf::from("/user/data"));
+        assert_eq!(Home::resolve_from(None, Some("/env".into()), data.clone()).root(), Path::new("/env"));
+        assert_eq!(Home::resolve_from(None, Some("".into()), data.clone()).root(), Path::new("/user/data").join(DEFAULT_DIR_NAME));
+        assert_eq!(Home::resolve_from(None, None, data).root(), Path::new("/user/data").join(DEFAULT_DIR_NAME));
+        let expected = if cfg!(target_os = "linux") { "portos" } else { "PortOS" };
+        assert_eq!(DEFAULT_DIR_NAME, expected);
+        // `resolve` uses the platform's per-user data directory.
+        let unset = std::env::var_os(HOME_ENV).is_none_or(|v| v.is_empty());
+        if let (true, Some(base)) = (unset, dirs::data_local_dir()) {
+            assert_eq!(Home::resolve(None).root(), base.join(DEFAULT_DIR_NAME));
+        }
     }
 }
