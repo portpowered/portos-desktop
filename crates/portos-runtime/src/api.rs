@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-use crate::runtime::{Origin, Runtime};
+use crate::runtime::{InstanceStatus, Origin, Runtime};
 
 /// Version of the local API method set, negotiated by `initialize`.
 pub const LOCAL_API_VERSION: u32 = 1;
@@ -42,6 +42,7 @@ impl LocalApi {
             "initialized" => Ok(Value::Null),
             "daemon/status" => Ok(rt.status().await),
             "daemon/health" => Ok(json!({"status": "ok"})),
+            "daemon/diagnostics" => Ok(self.diagnostics().await),
             "daemon/stop" | "shutdown" => {
                 self.stop.cancel();
                 Ok(json!({}))
@@ -52,13 +53,7 @@ impl LocalApi {
             }),
             "config/plan" => rt.plan().await.map(|p| json!(p)).map_err(config_error),
             "config/get" => Ok(rt.applied_config().await),
-            "plugins/list" => {
-                let home = rt.home().clone();
-                let plugins = tokio::task::spawn_blocking(move || portos_config::installed_plugins(&home))
-                    .await
-                    .map_err(|e| RpcError::internal(format!("plugin listing failed: {e}")))?;
-                Ok(json!({"plugins": plugins}))
-            }
+            m if m.starts_with("plugins/") => self.plugins(m, params).await,
             "config/apply" | "config/reload" => rt.reconcile(None).await.map(|r| json!(r)).map_err(config_error),
             "instances/list" => Ok(json!({"instances": rt.instances().await})),
             "instances/enable" | "instances/disable" => {
@@ -126,6 +121,84 @@ impl LocalApi {
                 let mut v = serde_json::to_value(object).map_err(|e| RpcError::internal(e.to_string()))?;
                 v["data"] = json!(base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes));
                 Ok(v)
+            }
+            other => Err(RpcError::method_not_found(other)),
+        }
+    }
+
+    /// `daemon/diagnostics`: the checks `portos doctor` makes, and what
+    /// this runtime sees that the files cannot show: instances that failed
+    /// to start or keep failing, and running the last known good
+    /// configuration.
+    async fn diagnostics(&self) -> Value {
+        use crate::diagnostics::{all_ok, check, offline_checks};
+        let rt = &self.runtime;
+        let home = rt.home().clone();
+        let mut checks = match tokio::task::spawn_blocking(move || offline_checks(&home)).await {
+            Ok(checks) => checks,
+            Err(e) => vec![check("diagnostics", "fail", format!("the checks did not finish: {e}"))],
+        };
+        let serving = if rt.is_serving() { "serving (daemon or app-server)" } else { "one-shot runtime" };
+        checks.push(check("runtime", "ok", serving));
+        if rt.running_last_known_good() {
+            checks.push(check("config", "warn", "running the last known good configuration; fix the files and apply them"));
+        }
+        for i in rt.instances().await {
+            if matches!(i.status, InstanceStatus::Degraded | InstanceStatus::Backoff) {
+                let status = json!(i.status);
+                let why = i.last_error.as_deref().unwrap_or("no error reported");
+                checks.push(check("instances", "warn", format!("{}: {} ({why})", i.id, status.as_str().unwrap_or_default())));
+            }
+        }
+        json!({"ok": all_ok(&checks), "checks": checks})
+    }
+
+    /// The `plugins/*` methods: installed releases, read and removed from
+    /// the home off the async threads.
+    async fn plugins(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        let rt = &self.runtime;
+        match method {
+            "plugins/list" => {
+                let home = rt.home().clone();
+                let plugins = tokio::task::spawn_blocking(move || portos_config::installed_plugins(&home))
+                    .await
+                    .map_err(|e| RpcError::internal(format!("plugin listing failed: {e}")))?;
+                Ok(json!({"plugins": plugins}))
+            }
+            "plugins/versions" => {
+                let p: PluginParams = parse(params)?;
+                let home = rt.home().clone();
+                let versions = tokio::task::spawn_blocking(move || portos_config::plugin_versions(&home, &p.plugin))
+                    .await
+                    .map_err(|e| RpcError::internal(format!("plugin listing failed: {e}")))?
+                    .map_err(release_error)?;
+                Ok(json!({"versions": versions}))
+            }
+            "plugins/remove" => {
+                let p: ReleaseParams = parse(params)?;
+                // A running worker may still use a release its file has
+                // moved off until the next apply.
+                let applied = rt.applied_config().await;
+                let running: Vec<Value> = applied["instances"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|i| i["instance"]["plugin"] == p.plugin.as_str() && i["instance"]["version"] == p.version.as_str())
+                    .map(|i| i["instance"]["id"].clone())
+                    .collect();
+                if !running.is_empty() {
+                    let message = format!("{} {} is used by the applied configuration; apply the change first", p.plugin, p.version);
+                    return Err(RpcError::new(error_codes::CONFLICT, message)
+                        .with_data("reason", json!("PLUGIN_IN_USE"))
+                        .with_data("instances", json!(running)));
+                }
+                let home = rt.home().clone();
+                let (plugin, version) = (p.plugin.clone(), p.version.clone());
+                let dir = tokio::task::spawn_blocking(move || portos_config::remove_plugin(&home, &plugin, &version))
+                    .await
+                    .map_err(|e| RpcError::internal(format!("plugin removal failed: {e}")))?
+                    .map_err(release_error)?;
+                Ok(json!({"plugin": p.plugin, "version": p.version, "path": dir.display().to_string(), "removed": true}))
             }
             other => Err(RpcError::method_not_found(other)),
         }
@@ -222,6 +295,33 @@ fn issues_json(issues: &portos_config::ConfigIssues) -> Value {
 
 fn config_error(issues: portos_config::ConfigIssues) -> RpcError {
     RpcError::new(error_codes::INVALID_CONFIG, "configuration is invalid; nothing was changed").with_data("issues", issues_json(&issues))
+}
+
+/// A plugin release could not be listed or removed; nothing was changed.
+fn release_error(e: portos_config::RemovePluginError) -> RpcError {
+    use portos_config::RemovePluginError as E;
+    match &e {
+        E::InvalidName(_) => RpcError::invalid_params(e.to_string()),
+        E::NotInstalled { .. } => RpcError::new(error_codes::NOT_FOUND, e.to_string()),
+        E::InUse { instances, .. } => RpcError::new(error_codes::CONFLICT, e.to_string())
+            .with_data("reason", json!("PLUGIN_IN_USE"))
+            .with_data("instances", json!(instances)),
+        E::Unreadable { .. } => RpcError::new(error_codes::INVALID_CONFIG, e.to_string()),
+        E::Io { .. } => RpcError::internal(e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PluginParams {
+    plugin: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReleaseParams {
+    plugin: String,
+    version: String,
 }
 
 #[derive(Deserialize)]

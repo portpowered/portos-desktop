@@ -30,7 +30,7 @@ pub use load::{
     load_config, load_snapshot, read_plugin,
 };
 pub use plan::{Action, ObservedInstance, Plan, plan};
-pub use releases::{RemovePluginError, installed_plugins, remove_plugin};
+pub use releases::{RemovePluginError, installed_plugins, plugin_versions, remove_plugin};
 pub use schema::validate_against_schema;
 pub use signing::SignatureStatus;
 pub use write::atomic_write;

@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use portos_config::{Home, Trust, load_snapshot, plan, read_plugin, signing};
-use portos_runtime::{FileSecrets, ipc, read_installation_id};
+use portos_runtime::ipc;
 use serde_json::{Value, json};
 
 use crate::client::{Client, Need};
@@ -582,42 +582,9 @@ fn write_private(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// releases, and whether a daemon is running. Never prints secret values.
 /// Exits 1 when a check fails.
 async fn doctor(home: &Home, out: Out) -> Result<(), Failure> {
-    let mut checks: Vec<Value> = Vec::new();
-    let mut add = |check: &str, status: &str, message: String| checks.push(json!({"check": check, "status": status, "message": message}));
-    let snapshot = load_snapshot(home);
-    match &snapshot {
-        Ok(desired) => {
-            add("config", "ok", format!("valid, {} instance(s)", desired.instances.len()));
-            let secrets = FileSecrets::new(home);
-            for (id, inst) in desired.instances.iter().filter(|(_, i)| i.spec.instance.enabled) {
-                for name in &inst.plugin.manifest.permissions.secrets {
-                    if secrets.is_set(id, name) {
-                        add("secrets", "ok", format!("{id}: {name} is set"));
-                    } else {
-                        add("secrets", "fail", format!("{id}: {name} is not set; store it with `portos secrets set {id} {name}`"));
-                    }
-                }
-            }
-        }
-        Err(issues) => {
-            for i in &issues.0 {
-                add("config", "fail", format!("{}: {}", i.file.display(), i.message));
-            }
-        }
-    }
-    match read_installation_id(home) {
-        Ok(Some(_)) => add("identity", "ok", "installation identity present".to_owned()),
-        Ok(None) => add("identity", "ok", "no installation identity yet; the first run creates it".to_owned()),
-        Err(e) => add("identity", "fail", e.to_string()),
-    }
-    if let Ok(desired) = &snapshot {
-        for (status, message) in cloud_checks(home, desired) {
-            add("cloud", status, message);
-        }
-    }
-    for p in portos_config::installed_plugins(home).iter().filter(|p| p.get("error").is_some()) {
-        add("plugins", "warn", format!("{} {}: {}", s(&p["id"]), s(&p["version"]), s(&p["error"])));
-    }
+    use portos_runtime::diagnostics;
+    let mut checks = diagnostics::offline_checks(home);
+    let mut add = |check: &str, status: &str, message: String| checks.push(diagnostics::check(check, status, message));
     match ipc::connect(home).await {
         Ok(Some(peer)) => {
             peer.close().await;
@@ -626,43 +593,9 @@ async fn doctor(home: &Home, out: Out) -> Result<(), Failure> {
         Ok(None) => add("daemon", "ok", "not running; commands start a temporary runtime".to_owned()),
         Err(e) => add("daemon", "warn", format!("cannot check: {e}")),
     }
-    let ok = !checks.iter().any(|c| c["status"] == "fail");
+    let ok = diagnostics::all_ok(&checks);
     out.doctor(&checks, ok);
     if ok { Ok(()) } else { Err(Failure::silent(exit::FAILURE)) }
-}
-
-/// The Port OS Cloud link, checked offline: the token service settings, the
-/// stored link, and whether Port OS Cloud could reach any device through
-/// it. Never prints a token.
-fn cloud_checks(home: &Home, desired: &portos_config::DesiredState) -> Vec<(&'static str, String)> {
-    let mut checks = Vec::new();
-    let client = &desired.config.device_client;
-    if let Err(e) = portos_cloud::Endpoints::from_config(client) {
-        checks.push(("fail", e.message));
-    }
-    let status = match portos_cloud::stored_status(home) {
-        Ok(status) => status,
-        Err(e) => {
-            checks.push(("fail", format!("the stored link cannot be read ({}); remove it with `portos cloud unlink`", e.message)));
-            return checks;
-        }
-    };
-    if status["linked"] != true {
-        checks.push(("ok", "not linked to Port OS Cloud".to_owned()));
-        return checks;
-    }
-    checks.push(("ok", format!("linked to Port OS Cloud ({})", s(&status["scope"]))));
-    if !client.enabled {
-        checks.push(("warn", "linked, but [device_client] enabled = false, so Port OS Cloud cannot reach this computer".to_owned()));
-    }
-    if !desired.instances.values().any(|i| i.spec.instance.enabled && i.spec.cloud.publish) {
-        checks.push(("warn", "linked, but no instance is shared; share one with `portos cloud publish <instance>`".to_owned()));
-    }
-    checks
-}
-
-fn s(v: &Value) -> String {
-    v.as_str().map_or_else(|| v.to_string(), str::to_owned)
 }
 
 /// Writes `private/secrets/<instance>/<name>` (the interim store that

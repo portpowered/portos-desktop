@@ -8,6 +8,7 @@ mod api;
 pub mod broker;
 pub mod cloud;
 mod deps;
+pub mod diagnostics;
 pub mod ipc;
 mod lock;
 mod runtime;

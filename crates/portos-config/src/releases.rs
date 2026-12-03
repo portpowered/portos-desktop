@@ -48,6 +48,22 @@ pub fn installed_plugins(home: &Home) -> Vec<Value> {
     found
 }
 
+/// The installed releases of one plugin, as [`installed_plugins`] lists
+/// them, each with `usedBy`: the instances whose file names it (applied or
+/// not), so a release with none can be removed.
+pub fn plugin_versions(home: &Home, id: &str) -> Result<Vec<Value>, RemovePluginError> {
+    portos_domain::validate_name("plugin id", id).map_err(|e| RemovePluginError::InvalidName(e.to_string()))?;
+    let mut releases: Vec<Value> = installed_plugins(home).into_iter().filter(|p| p["id"] == id).collect();
+    if releases.is_empty() {
+        return Err(RemovePluginError::NotInstalled { id: id.to_owned(), version: "(any version)".to_owned() });
+    }
+    for r in &mut releases {
+        let version = r["version"].as_str().unwrap_or_default().to_owned();
+        r["usedBy"] = json!(instances_using(&home.instances_dir(), id, &version)?);
+    }
+    Ok(releases)
+}
+
 /// Why a plugin release was not removed. Nothing was changed.
 #[derive(Debug, thiserror::Error)]
 pub enum RemovePluginError {
@@ -162,6 +178,17 @@ mod tests {
         std::fs::remove_file(home.instances_dir().join("b.toml")).unwrap();
         remove_plugin(&home, "lamp", "1.0.0").unwrap();
         assert!(!home.plugins_dir().join("lamp").exists(), "the empty plugin directory goes too");
+    }
+
+    #[test]
+    fn the_versions_of_a_plugin_say_which_instances_use_them() {
+        let (_d, home) = home();
+        instance(&home, "a.toml", "[instance]\nid = \"desk\"\nplugin = \"lamp\"\nversion = \"2.0.0\"\n");
+        let versions = plugin_versions(&home, "lamp").unwrap();
+        let used: Vec<_> = versions.iter().map(|v| (v["version"].as_str().unwrap(), v["usedBy"].clone())).collect();
+        assert_eq!(used, [("1.0.0", json!([])), ("2.0.0", json!(["desk"]))]);
+        assert!(matches!(plugin_versions(&home, "fan"), Err(RemovePluginError::NotInstalled { .. })));
+        assert!(matches!(plugin_versions(&home, ".."), Err(RemovePluginError::InvalidName(_))));
     }
 
     #[test]

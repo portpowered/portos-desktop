@@ -1262,6 +1262,48 @@ async fn the_local_api_lists_plugins_and_the_applied_configuration() {
     assert_eq!(plugins.len(), 1, "{v}");
     assert_eq!((&plugins[0]["id"], &plugins[0]["version"]), (&json!("mock-light"), &json!("0.1.0")), "{v}");
     assert!(plugins[0]["signature"].is_string(), "{v}");
+
+    let v = api.call("plugins/versions", json!({"plugin": "mock-light"})).await.unwrap();
+    assert_eq!(v["versions"][0]["usedBy"], json!(["lights"]), "{v}");
+    let e2 = api.call("plugins/remove", json!({"plugin": "mock-light", "version": "0.1.0"})).await.unwrap_err();
+    assert_eq!(e2.kind(), Some("CONFLICT"), "{e2:?}");
+    assert_eq!(e2.data.as_ref().unwrap()["reason"], "PLUGIN_IN_USE", "{e2:?}");
+    assert_eq!(e2.data.as_ref().unwrap()["instances"], json!(["lights"]), "{e2:?}");
+    let e2 = api.call("plugins/remove", json!({"plugin": "mock-light", "version": "9.9.9"})).await.unwrap_err();
+    assert_eq!(e2.kind(), Some("NOT_FOUND"), "{e2:?}");
+    let e2 = api.call("plugins/versions", json!({"plugin": "../x"})).await.unwrap_err();
+    assert_eq!(e2.code, portos_jsonrpc::error_codes::INVALID_PARAMS, "{e2:?}");
+    assert!(e.th.home.plugin_dir("mock-light", "0.1.0").join("plugin.toml").is_file());
+    // Its file is gone, but the applied configuration still runs it.
+    std::fs::remove_file(e.th.home.instances_dir().join("lights.toml")).unwrap();
+    let e2 = api.call("plugins/remove", json!({"plugin": "mock-light", "version": "0.1.0"})).await.unwrap_err();
+    assert!(e2.message.contains("applied configuration"), "{e2:?}");
+    assert!(e.th.home.plugin_dir("mock-light", "0.1.0").join("plugin.toml").is_file());
+    assert!(e.rt.reconcile(None).await.unwrap().all_ok());
+    let v = api.call("plugins/remove", json!({"plugin": "mock-light", "version": "0.1.0"})).await.unwrap();
+    assert_eq!(v["removed"], true, "{v}");
+    assert!(!e.th.home.plugin_dir("mock-light", "0.1.0").exists());
+    e.rt.shutdown().await;
+}
+
+/// `daemon/diagnostics`: the doctor's checks plus an instance that failed
+/// to start.
+#[tokio::test]
+async fn diagnostics_report_a_failed_instance() {
+    let e = env();
+    let api = LocalApi::new(e.rt.clone(), CancellationToken::new());
+    e.th.add_mock_instance("lights", "").add_mock_instance("bad", "[config]\nfail_start = true\n");
+    assert!(!e.rt.reconcile(None).await.unwrap().all_ok());
+    let v = api.call("daemon/diagnostics", Value::Null).await.unwrap();
+    assert_eq!(v["ok"], true, "warnings only: {v}");
+    let checks = v["checks"].as_array().unwrap();
+    let has = |check: &str, status: &str, text: &str| {
+        checks.iter().any(|c| c["check"] == check && c["status"] == status && c["message"].as_str().unwrap().contains(text))
+    };
+    assert!(has("config", "ok", "2 instance(s)"), "{v}");
+    assert!(has("instances", "warn", "bad: degraded"), "{v}");
+    assert!(!checks.iter().any(|c| c["check"] == "instances" && c["message"].as_str().unwrap().starts_with("lights")), "{v}");
+    assert!(has("runtime", "ok", "one-shot"), "{v}");
     e.rt.shutdown().await;
 }
 

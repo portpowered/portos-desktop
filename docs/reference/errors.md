@@ -82,7 +82,7 @@ Reasons: [`UNSUPPORTED_OPERATION`](#unsupported_operation), [`MEDIA_TOO_LARGE`](
 
 The request no longer matches the current state. From the CLI, this usually means a device name matched several routes. The message lists the candidates; pass a route ID instead.
 
-Reasons: [`STALE_OBSERVATION`](#stale_observation), [`DUPLICATE_COMMAND`](#duplicate_command), [`ALREADY_LINKED`](#already_linked), [`INSTANCE_DISABLED`](#instance_disabled).
+Reasons: [`STALE_OBSERVATION`](#stale_observation), [`DUPLICATE_COMMAND`](#duplicate_command), [`ALREADY_LINKED`](#already_linked), [`INSTANCE_DISABLED`](#instance_disabled), [`PLUGIN_IN_USE`](#plugin_in_use).
 
 ## Reasons
 
@@ -255,6 +255,12 @@ Type `UNAVAILABLE`. A plugin published an event while this runtime holds no Port
 #### `INSTANCE_DISABLED`
 
 Type `CONFLICT`. `portos instances restart` (or the local API's `instances/restart`) named an instance whose file has `enabled = false`. Nothing was started. Run `portos instances enable <instance>`, which also starts it on a running daemon.
+
+### Plugins
+
+#### `PLUGIN_IN_USE`
+
+Type `CONFLICT`. The local API's `plugins/remove` named a release that an instance file still names, applied or not, or that the applied configuration still runs; `data.instances` lists them. Nothing was removed. Remove those instances or move them to another version, then try again. `portos plugin remove` reports the same with exit code 7.
 
 ### Philips Hue
 
