@@ -51,7 +51,7 @@ CI runs the same checks on Linux, Windows and macOS. See [TESTING.md](docs/devel
 
 ## Rules
 
-- **Docs change with code.** A change to a command, flag, exit code, config key, protocol method or error code updates [the CLI guide](docs/guides/cli.md) or the relevant plan in the same pull request.
+- **Docs change with code.** A change to a command, flag, exit code, config key, protocol method or error code updates [the CLI guide](docs/guides/cli.md) or the relevant plan in the same pull request. A user-visible change also adds a line under `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md); changes to permissions, network behaviour, stored data or cloud sharing go under **Security and privacy**.
 - **Behaviour changes come with tests** at the lowest level that proves them.
 - **No `unsafe`** (the workspace forbids it), no `unwrap`/`expect` outside tests, and no new clippy allows without a reason in a comment.
 - **Errors are typed.** Return the JSON-RPC error codes and `data.type` / `data.reason` values documented in the guide; never ask callers to parse message text.

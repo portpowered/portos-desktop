@@ -134,7 +134,7 @@ fn links(text: &str) -> Vec<String> {
 fn relative_markdown_links_resolve() {
     let root = repo();
     let mut files = vec![];
-    for top in ["README.md", "CONTRIBUTING.md", "AGENTS.md"] {
+    for top in ["README.md", "CONTRIBUTING.md", "AGENTS.md", "CHANGELOG.md"] {
         files.push(root.join(top));
     }
     markdown_files(&root.join("docs"), &mut files);
@@ -664,5 +664,30 @@ fn shell_words_splits_like_a_shell_and_refuses_the_rest() {
     assert_eq!(shell_words("portos a#b").unwrap().0, ["portos", "a#b"]);
     for bad in ["python pair.py | portos secrets set hue k", "portos x > out", "portos \"$HOME\"", "portos 'unclosed"] {
         assert!(shell_words(bad).is_err(), "{bad}");
+    }
+}
+
+/// DOC08 (the part a PR can check): `CHANGELOG.md` keeps an `Unreleased`
+/// section first, releases as `## [x.y.z] - YYYY-MM-DD`, and only Keep a
+/// Changelog's section names plus the release plan's "Security and privacy".
+#[test]
+fn the_changelog_is_well_formed() {
+    let text = std::fs::read_to_string(repo().join("CHANGELOG.md")).unwrap();
+    let releases: Vec<&str> = text.lines().filter_map(|l| l.strip_prefix("## ")).collect();
+    assert_eq!(releases.first(), Some(&"[Unreleased]"), "the first section must be `## [Unreleased]`");
+    for r in &releases[1..] {
+        let (version, date) = r.split_once("] - ").unwrap_or_else(|| panic!("`## {r}` should be `## [x.y.z] - YYYY-MM-DD`"));
+        let version = version.trim_start_matches('[');
+        assert!(
+            version.split('.').count() >= 3 && version.split('.').take(3).all(|n| n.chars().all(|c| c.is_ascii_digit())),
+            "bad version in `## {r}`"
+        );
+        let date_ok =
+            date.len() == 10 && date.chars().enumerate().all(|(i, c)| if i == 4 || i == 7 { c == '-' } else { c.is_ascii_digit() });
+        assert!(date_ok, "bad date in `## {r}`");
+    }
+    let allowed = ["Added", "Changed", "Deprecated", "Removed", "Fixed", "Security", "Security and privacy"];
+    for section in text.lines().filter_map(|l| l.strip_prefix("### ")) {
+        assert!(allowed.contains(&section), "unknown changelog section `### {section}`; use one of {allowed:?}");
     }
 }

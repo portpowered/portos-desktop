@@ -23,7 +23,7 @@ README.md                      # what it is, install links, 60-second quickstart
 CONTRIBUTING.md                # dev setup per OS, build, coding standards, PR rules (docs-with-code rule)
 AGENTS.md / CLAUDE.md          # agent working rules: commands, test levels, generated files not to hand-edit
 SECURITY.md                    # disclosure process, supported versions
-CHANGELOG.md                   # keep-a-changelog, per release; release notes are drafted from it
+CHANGELOG.md                   # keep-a-changelog, per release; release notes are drafted from it (format checked by docs.rs)
 docs/
   architecture-plan.md  computer-use-contract.md  test-plan.md  release-plan.md  docs-plan.md
   adr/                         # one decision per file (e.g. device-code enrollment, generic device routes,
