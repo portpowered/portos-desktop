@@ -2,7 +2,7 @@
 
 **Status:** Proposed for engineering review · Revision 2 · 2 December 2026 (Pacific time)  
 **Scope:** Local runtime, device-client integration, plugin protocol, configuration, packaging, tests and release.  
-**Companions:** [Engineering test plan](test-plan.md) · [Computer-use capability contract](computer-use-contract.md) · [Product README](../README.md)
+**Companions:** [Engineering test plan](test-plan.md) · [Computer-use capability contract](computer-use-contract.md) · [Release plan](release-plan.md) · [Docs plan](docs-plan.md) · [Plan validation](plan-validation.md) · [Product README](../README.md)
 
 ## 1. Executive decision
 
@@ -56,7 +56,7 @@ Home Assistant is useful as the pattern for an integration lifecycle, discovery 
 ```mermaid
 flowchart TD
     U[Port OS Cloud clients / existing MCP] --> C[Existing Port OS API and device gateway]
-    C <-->|Existing authenticated device WSS / HTTPS| D[portosd: built-in device client]
+    C <-->|Existing authenticated device WSS / HTTPS| D[portos daemon: built-in device client]
     S[OS service manager] --> D
     D --- R[Local registry / dispatch / policy]
     R --- F[Config reconciler / runtime manager / SQLite]
@@ -64,7 +64,7 @@ flowchart TD
     R <-->|Authenticated user-session broker| A[portos-desktop user-session helper]
     R <-->|Private JSON-RPC stdio - Phase B| H[Hue worker: instance A]
     R <-->|Private JSON-RPC stdio - Phase B| J[Hue worker: instance B]
-    R <-->|Same local management IPC| L[portosctl]
+    R <-->|Same local management IPC| L[portos CLI / app-server / mcp]
     A --> B[Native accessibility / screenshot / input]
 ```
 
@@ -74,18 +74,22 @@ The Phase A computer plugin is a real native plugin with a manifest and the same
 
 | Component | Owns | Must not own |
 |---|---|---|
-| `portosd` composition root | Dependency construction, lifecycle, service status | Vendor-specific logic |
+| `portos` runtime composition root | Dependency construction, lifecycle, service status | Vendor-specific logic |
 | Local registry and dispatcher | Local endpoint/route identity, schema validation, dispatch policy, state, correlation | Cloud-only access token or vendor-specific state assumptions |
 | Plugin supervisor | Child process generations, resource limits, lifecycle | Package signing keys, OAuth cloud credentials |
 | Runtime/package manager | Immutable interpreter/environment/package installation, GC | Instance state, cloud enrollment |
 | Config reconciler | Desired state, validation, diff, apply | UI-owned database configuration |
 | Built-in device client | Existing device enrollment, gateway, cloud message mapping and state reports | Local plugin startup dependency on network |
 | Desktop helper | User session consent, local management UI, native computer backend | System-wide arbitrary commands or cloud credentials |
-| `portosctl` | Administration and local diagnostics | Separate configuration engine |
+| `portos` CLI subcommands | Administration, local diagnostics, one-shot control | Separate configuration engine |
 
 ### Port OS endpoint integration decision
 
-Treat Desktop as an existing-style local Port OS endpoint/device implementation with the built-in device client; reuse the existing gateway and provider registration path. Prefer one connection per enrolled installation. Local plugins supply endpoint/route descriptors and dispatch handlers; cloud publication maps to the existing device protocol. Do not assume that one auth link can advertise arbitrary endpoint types or routes without confirmation. If the existing provider supports only a single endpoint or fixed route schema, ship the single supported host/computer endpoint in Phase A and agree the minimal route-discovery extension before Phase B publishes Hue routes. Do not create a new gateway, cloud-side plugin per installed package, or invent alternative public endpoint IDs. Unlinked operation must support multiple local routes independently of cloud topology.
+Treat Desktop as a Port OS device that uses the existing gateway (`wss://devices.portoperatingsystem.com/devices/{authLinkId}`) and the existing `POST /messages` reply path. Use one connection per enrolled installation. Local plugins supply endpoint/route descriptors and dispatch handlers; cloud publication maps to the device protocol.
+
+The validation against the backend ([plan-validation.md](plan-validation.md) §4) found that **no route-registration path exists for devices today**: each device type currently needs its own cloud plugin. Desktop must not ship a per-device cloud plugin. Instead, Release 1 depends on new backend work: a generic **device-declared routes** path, where an enrolled device publishes its own endpoints, routes and interface declarations through a device-owned plugin (`auth.devicePairing: true`), and the backend admits them under that auth link. This is on the Release 1 critical path, and it serves the Phase A computer endpoint and the Phase B Hue lights alike.
+
+Replies go over the WebSocket when appropriate (small results, acks) and over `POST /messages` otherwise (media, large payloads, or when the socket is down), using the same message ID so the backend deduplicates. Upstream WebSocket messages also need gateway and backend changes (plan-validation §4a), negotiated at connect as a new subprotocol version; until they land, `POST /messages` is the only reply path. Do not create a new gateway or invent alternative public endpoint IDs. Unlinked operation must support multiple local routes independently of cloud topology.
 
 ## 4. Domain shapes and ownership
 
@@ -402,8 +406,9 @@ The default-installed client is a Rust adapter over the existing Port OS device 
 
 ### Enrollment and authorization
 
-- User opens Port OS desktop application and chooses **Connect to Port OS Cloud**. Use external browser Authorization Code + PKCE S256, random state, temporary loopback listener bound to loopback IP only, one use and strict callback validation. Use existing public client registration and native redirect support once verified. Native binaries contain no client secret. The daemon owns persistent enrollment, the helper owns browser/UI interaction. Headless enrollment uses existing device-code flow.
-- Generate persistent installation key, prefer platform key storage; reuse existing DPoP-bound grant semantics where supported. Verify which token endpoint/resource requests and gateway handshake require proofs; do not assume that all existing REST/MCP access tokens are DPoP-bound. Use the issuer's actual audiences and scopes. No invented new connection-ticket requirement.
+- **OAuth client.** Add a new built-in public client, `port1/systems/zero/oauth-clients/desktop`, next to the existing Web, CLI and Android TV clients in the backend (`backend/internal/server/startup/clients.go`, `ensureBuiltInClient`). It allows only the device-code and refresh-token grants, has no redirect URIs and no secret. Because `ensureBuiltInClient` reconciles additively and does not reconcile `RequiresPKCE` or the name, set them correctly on the first deploy.
+- **Enrollment uses the device-code flow, in the app and headless alike.** Only device-code grants carry `device_auth_id` and the auth-link claim the gateway requires, so a browser authorization-code + PKCE flow cannot reach the gateway. The user chooses **Connect to Port OS Cloud** (or runs `portos cloud link`); the daemon starts a device authorization, the app shows the user code and opens the verification page in the browser, and the daemon polls the token endpoint. No loopback listener is needed. The daemon owns persistent enrollment; the helper only displays the code.
+- **DPoP and tokens.** DPoP is required at device authorization, on the token request and on refresh (`cnf.jkt`); access tokens themselves are plain Bearer and there are no nonces. Each device authorization needs a fresh key; persist it in platform key storage. Request resource-bound tokens (RFC 8707) so they are delegated and scope-checked, with device-only scopes and no `/mcp` audience. No invented connection-ticket requirement.
 - Store credentials under service identity (Windows DPAPI/CNG or equivalent service-accessible secure store, macOS service-accessible Keychain, Linux system service store or restricted files with documented trade-offs). Serialize refresh, atomically persist rotations, redact tokens and keys. Revocation/disconnect terminates remote dispatch and clears appropriate grant/mappings without erasing local plugins. Never expose cloud keys to workers.
 - Publish only explicitly shared routes and capabilities; `device_client.enabled` and per-instance/route publication policy must both permit access. Local policy remains authoritative; authenticated cloud traffic is not a universal permission grant. Preserve existing cloud ACLs and grant semantics.
 
@@ -431,11 +436,11 @@ On connect reconcile explicitly shared routes and snapshots using existing provi
 
 ### API compatibility checklist (M0)
 
-Obtain pinned provider/device-gateway frames for registration, message dispatch, response/report, reconnect, credential refresh/revoke, route disable and removal. Prove one linked desktop installation receives messages via the existing connection. Phase A must prove single-host computer endpoint registration, discovery, screenshot and input through the existing gateway and MCP. Test discovery and control of two distinct local routes as a Phase B spike; if unsupported, explicitly approve the minimal route contract extension before the Hue release. Verify native PKCE redirects, token scopes/audiences, DPoP use, media transport limits, public endpoint schema versions and staging isolation. No new public cloud service is in scope.
+Obtain pinned provider/device-gateway frames for registration, message dispatch, response/report, reconnect, credential refresh/revoke, route disable and removal. Prove one linked desktop installation receives messages via the existing connection. Phase A must prove single-host computer endpoint registration, discovery, screenshot and input through the existing gateway and MCP. Prove the device-declared routes path (§3) with the host endpoint in Phase A and two distinct local routes before the Hue release. Verify the desktop OAuth client, device-code grant, token scopes/audiences, DPoP use, media transport limits, public endpoint schema versions and staging isolation. No new public cloud service is in scope.
 
 ## 9. Local application and administration API
 
-Use authenticated named pipes on Windows, Unix domain sockets on macOS/Linux. Validate OS peer identity and role (administrator, local operator, user-session helper), restrictive ACLs/permissions, session ownership and bounded framing. Separate administration and control authorization; do not grant arbitrary service execution or writable package directories through IPC. A transport-independent local service API supports both CLI and app, and an optional Port OS REST-compatible adapter later. Avoid requiring loopback HTTP in production; the OAuth callback is a temporary exception. Headless development may offer a controlled loopback server disabled by default.
+Use authenticated named pipes on Windows, Unix domain sockets on macOS/Linux. Validate OS peer identity and role (administrator, local operator, user-session helper), restrictive ACLs/permissions, session ownership and bounded framing. Separate administration and control authorization; do not grant arbitrary service execution or writable package directories through IPC. A transport-independent local service API supports both CLI and app, and an optional Port OS REST-compatible adapter later. Avoid requiring loopback HTTP in production; device-code enrollment needs no callback listener. Headless development may offer a controlled loopback server disabled by default.
 
 | API group | Proposed operations |
 |---|---|
@@ -448,9 +453,9 @@ Use authenticated named pipes on Windows, Unix domain sockets on macOS/Linux. Va
 | Subscriptions | `events/subscribe`, `logs/subscribe` with limits and explicit cursor gaps |
 | Interactive desktop | `desktop/register-session`, `desktop/consent`, `desktop/session/end` |
 
-The local methods are proposed IPC method names, not current cloud paths. If a local REST adapter is later required, reuse `/endpoints`, `/endpoint-query`, `/routes` and `/message-requests` shapes where applicable; document unsupported cloud-only features. `portosctl` is installation administration. Existing `portos-cli` remains cloud-oriented; a future `--local` target is optional and should share domain fixtures.
+The local methods are proposed IPC method names, not current cloud paths. If a local REST adapter is later required, reuse `/endpoints`, `/endpoint-query`, `/routes` and `/message-requests` shapes where applicable; document unsupported cloud-only features. The `portos` CLI is installation administration (run modes in §11a). Existing `portos-cli` remains cloud-oriented; a future `--local` target is optional and should share domain fixtures.
 
-Desktop UI (Tauri 2 proposed): Phase A foregrounds Computer, Cloud, Settings and Logs; Devices/Plugins lists the bundled computer endpoint and plugin. Phase B adds Hue setup/discovery and a fuller Devices/Plugins view. Generate forms from JSON Schema; structured pairing flows are temporary and persist config + secret refs. Closing the window leaves the daemon and tray helper running; explicit quit stops interactive capability without affecting headless workers. The helper can sign in through browser without leaving a permanent listener. Use Port OS design tokens if compatible. The UI must not be required for first boot or config repair.
+Desktop UI (Tauri 2 proposed): Phase A foregrounds Computer, Cloud, Settings and Logs; Devices/Plugins lists the bundled computer endpoint and plugin. Phase B adds Hue setup/discovery and a fuller Devices/Plugins view. Generate forms from JSON Schema; structured pairing flows are temporary and persist config + secret refs. Closing the window leaves the daemon and tray helper running; explicit quit stops interactive capability without affecting headless workers. The helper shows the device-code and opens the verification page; it never runs a listener. Use Port OS design tokens if compatible. The UI must not be required for first boot or config repair.
 
 ## 10. Native computer use and media
 
@@ -472,7 +477,7 @@ Stdio is control plane. Inline small thumbnails only within frame/policy limits.
 
 ## 11. Daemon and OS runner
 
-Use a single Tokio runtime behind thin OS adapters; the OS starts/stops/restarts the daemon, daemon supervises plugins. A common runtime receives dependencies, configuration and a cancellation token. Run in foreground under launchd/systemd; do not fork/daemonize. On Windows compile SCM support into `portosd.exe` via `windows-service`, not an external runner. All service adapters translate stop/shutdown into common cancellation, report readiness appropriately and use bounded graceful shutdown. Enforce one daemon per installation using OS locks and private IPC; handle sleep/wake and crash recovery. `portosd --foreground`, `--service` (Windows), `--config`, `--home`, `--check-config` are proposed modes.
+Use a single Tokio runtime behind thin OS adapters; the OS starts/stops/restarts the daemon, daemon supervises plugins. A common runtime receives dependencies, configuration and a cancellation token. Run in foreground under launchd/systemd; do not fork/daemonize. On Windows compile SCM support into `portos.exe` via `windows-service`, not an external runner. All service adapters translate stop/shutdown into common cancellation, report readiness appropriately and use bounded graceful shutdown. Enforce one daemon per installation using OS locks and private IPC; handle sleep/wake and crash recovery. Modes and subcommands (`portos daemon`, `--service` on Windows, `--config`, `--home`, `portos config validate`) are defined in §11a.
 
 ```rust
 // Illustrative signatures; not a compiled implementation.
@@ -502,7 +507,7 @@ After=network-online.target
 Type=simple
 User=portos
 Group=portos
-ExecStart=/usr/bin/portosd --config /etc/portos/portos.toml
+ExecStart=/usr/bin/portos daemon --config /etc/portos/portos.toml
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=30
@@ -515,11 +520,69 @@ WantedBy=multi-user.target
 
 Prefer no network-online boot dependency if it delays local startup on target distributions; test and remove ordering if unnecessary. Additional hardening is compatibility-tested (filesystem protection, scoped USB/Bluetooth access). Windows Job Objects and Unix process groups/cgroups ensure descendants are terminated on worker/service stop; parent-death behavior must be tested on each OS. macOS service registration/user approval and Accessibility/Screen Recording grants cannot be bypassed by installers. On shared PCs, route each computer-use session to the authorized logged-in user; never pick arbitrary active session by default. Support portable per-user/dev mode; system installs require admin approval. MSI install/uninstall/repair use native service registration and recovery settings. Data kept on uninstall unless explicitly purged; revoke/unlink instructions and status clear. Installer should leave no running orphan or service registration after uninstall.
 
+## 11a. Run modes: one `portos` binary as service, CLI daemon, embedded server or one-shot tool
+
+The runtime ships as one executable, `portos`, with subcommands, the way a Codex installation provides an interactive CLI, an `app-server` a host program embeds over stdio, and an MCP server. The packaged service, the desktop app, a Raspberry Pi in a closet and a script that turns off the lights all run the same runtime and the same plugins. They differ only in who owns the process lifetime and which local API transport is exposed.
+
+| Mode | Command | Lifetime owner | Local API transport | Typical user |
+|---|---|---|---|---|
+| Installed service | `portos daemon --service` (Windows SCM) / `portos daemon` under launchd or systemd | OS service manager | Named pipe / Unix socket (§9) | Desktop app customers; managed machines |
+| Foreground CLI daemon | `portos daemon` in a terminal | The user's shell (Ctrl-C = graceful stop) | Named pipe / Unix socket in the user's home | Headless and home-server users; developers; computer use in a logged-in session without installing a service |
+| Embedded app-server | `portos app-server --listen stdio://` (also `unix://<path>`, `pipe://<name>`) | The parent process; stdin EOF or `shutdown` = exit | Newline-delimited JSON-RPC 2.0 local API on stdio | Another program hosting Port OS locally (home-server stacks, agent runtimes, test harnesses) |
+| Local MCP server | `portos mcp` | The MCP client (Codex, Claude Code and similar) | MCP over stdio | Customers controlling local devices from an AI coding or agent tool, with or without the cloud |
+| One-shot commands | `portos devices control "Living room" power turn-off`, `portos hue pair`, `portos status` | A single command | Talks to a running daemon over IPC; otherwise runs an ephemeral in-process runtime | Scripts, cron jobs, quick manual control |
+
+### Rules shared by all modes
+
+- **Home directory.** `--home` (or `PORTOS_HOME`) selects the installation home. Installed services use the system home (§6). Other modes default to a per-user home in the OS application-data directory, so the CLI works without admin rights.
+- **One owner per home.** One runtime owns a home at a time, enforced by an OS file lock. Commands that find a running daemon for the home connect to it over IPC. Commands that find none start an ephemeral runtime that takes the lock, starts only the instances the command needs, does the work and exits. They print a one-line hint to run `portos daemon` for faster repeated use. `--no-ephemeral` turns that into an error for scripts that must use the daemon.
+- **One code path.** Every mode uses the same composition root, config reconciler, plugin supervisor, registry, dispatcher and policy. Modes only swap the lifetime source (OS service, terminal signal, parent stdin) and the local API transport adapter. No mode gets separate business logic, and the functional test suite drives all of them (see the [test plan](test-plan.md) run-mode scenarios).
+- **Cloud is optional everywhere.** `portos cloud link` runs the device-code flow: it prints the code, and the browser opens when a desktop is available. Any long-running mode (service, foreground daemon, embedded app-server) can hold the cloud connection. One-shot ephemeral runs never open the device gateway, because a second socket for the same auth link would replace the daemon's.
+- **Embedded app-server contract.**
+  - The method set is exactly the §9 local API (`instances/*`, `config/*`, `endpoints/*`, `message/dispatch`, `events/subscribe`, `cloud/*`, `daemon/*`).
+  - It starts with an `initialize` handshake that carries the protocol version.
+  - Its framing is the same bounded JSON-RPC 2.0 peer as the plugin protocol (shared `portos-jsonrpc` crate).
+  - It runs with the parent's user identity: the parent is trusted, the same as for a stdio MCP server.
+  - It starts no IPC listener unless `--listen` asks for one.
+  - It exits cleanly with no orphaned workers when the parent closes stdin or exits. Child workers are tied to it with Job Objects or process groups.
+- **Local MCP server contract.**
+  - Exposes a small tool set mapped onto the same dispatcher: list or query endpoints, read attributes, `control` with canonical capability messages. Tool names and shapes mirror the cloud Port OS MCP tools (`endpoint_query`, `control`) so prompts and skills carry over.
+  - Requires no cloud account.
+  - Desktop computer-use operations are **excluded by default**: they need an explicit local opt-in in policy, because handing desktop control to a local agent is a separate consent from cloud sharing.
+  - Image results follow the same `MediaContent` → MCP image block mapping as the cloud.
+- **Computer use in CLI modes.** When `portos daemon` runs in the user's own logged-in session, the native computer backend can run in-process with the same consent checks, and no separate helper or session broker is needed. The service and helper split (§10) is required only when the daemon runs as a system service. This makes the foreground CLI daemon a valid Phase A delivery path for developers and early adopters.
+
+### Example: headless lights (Phase B)
+
+```sh
+portos init                                   # create ~/.portos (per-user) with portos.toml
+portos plugin install philips-hue             # signed catalog package, managed Python provisioned once
+portos hue pair                               # press the bridge button when prompted
+portos devices list
+portos devices control "Living room" power turn-off
+portos daemon                                 # optional: keep running for fast commands, events, cloud
+```
+
+Add it to a Codex or Claude Code MCP config:
+
+```toml
+# ~/.codex/config.toml (illustrative)
+[mcp_servers.portos]
+command = "portos"
+args = ["mcp"]
+```
+
+### Packaging the modes
+
+- **Every distribution includes the same `portos` binary.** The desktop installers (MSI/PKG) put it on `PATH`. Standalone signed archives (`.zip` for Windows, `.tar.gz` for macOS and Linux) contain only the CLI and the bundled native plugins, run with no installer and no admin rights, and use the per-user home.
+- **Package managers come after archives.** Package-manager channels (winget, Homebrew, signed APT) are added per target once that target's install tests pass.
+- **`portos service install|uninstall`** registers the archive binary as a system or user service, for customers who start with the CLI and later want it to start at boot. It uses the same service definitions as the installers (§11).
+
 ## 12. Security, operations and telemetry
 
 Threat model: malicious or compromised plugin, local unauthorized account, stolen refresh token, cloud account takeover, duplicate messages, stale desktop target, dependency tampering, media exfiltration, prompt injection from observed UI, DoS and process leaks. Curated signed plugins, least-privilege service user, private IPC ACLs, explicit publish/desktop grants, scoped credential retrieval, verified artifacts, bounded queues/frames/disk, generation-scoped ownership, redacted logs, separate media authorization, signed updates. Process isolation is crash isolation; it is not a complete sandbox. For untrusted plugins require stronger OS sandbox/container design and independent security review. Do not pass secrets in process arguments or general environment; retrieve through scoped RPC. Prevent a writable configuration directory from becoming privileged arbitrary executable launch. Verify path containment and ownership on every install/load. Test local peer authentication and cross-instance access.
 
-Observability: structured tracing with installation/instance/generation/dispatch IDs, queue depths, reconnects, retries, runtime provisioning duration, state age, worker exit causes, availability, startup metrics and service health. Separate debug logs from sensitive data; bound stderr and retention. Local diagnostics should function offline. Expose `portosctl doctor` with redacted report, config validation, runtime health, cloud link and session status. Support a diagnostic export only with explicit user initiation; never include keys, screenshot contents or typed text. Record metrics and audit metadata for remote control, policy changes and plugin installs. Define corruption recovery/backup and DB migrations; only rebuild derived state when safe, never silently discard identity, secrets or durable unknown-outcome journal.
+Observability: structured tracing with installation/instance/generation/dispatch IDs, queue depths, reconnects, retries, runtime provisioning duration, state age, worker exit causes, availability, startup metrics and service health. Separate debug logs from sensitive data; bound stderr and retention. Local diagnostics should function offline. Expose `portos doctor` with redacted report, config validation, runtime health, cloud link and session status. Support a diagnostic export only with explicit user initiation; never include keys, screenshot contents or typed text. Record metrics and audit metadata for remote control, policy changes and plugin installs. Define corruption recovery/backup and DB migrations; only rebuild derived state when safe, never silently discard identity, secrets or durable unknown-outcome journal.
 
 ## 13. Repository and code organization
 
@@ -529,17 +592,17 @@ Prefer reuse in the existing shared Rust workspace if it exists. Otherwise extra
 portos-desktop/
   README.md  AGENTS.md  Cargo.toml  Cargo.lock  rust-toolchain.toml
   crates/
-    portosd/                    # composition root + service adapters
-    portosctl/                  # IPC client/admin commands
+    portos/                     # single binary: composition root, service adapters, CLI, app-server, mcp
+    portos-local-mcp/           # local MCP adapter over the local API (§11a)
     portos-runtime/             # orchestration, RuntimeDeps, lifecycle
     portos-domain/              # canonical schema adapters / local identities
-    portos-rpc/                 # JSONL codec, peer, pending, scheduler (reuse)
+                                # JSONL peer + device client come from shared portos-rs crates
+                                # (portos-jsonrpc, portos-auth, portos-device, portos-types); see plan-validation.md §9
     portos-plugin-host/         # spawn and generations
     portos-runtime-manager/     # package, uv provisioning, GC
     portos-config/              # loader, schema, planner, executor, watcher
     portos-registry/            # endpoints, routes, attributes, SQLite
     portos-dispatch/            # policy, correlation, dedupe
-    portos-device-client/       # existing Port OS transport/auth (reuse)
     portos-local-api/           # local IPC service + client
     portos-media/              # object lifecycle and quota
     portos-computer/           # backend interface + platform implementations
@@ -560,7 +623,7 @@ portos-desktop/
   packaging/windows/          # WiX source
   packaging/macos/            # PKG, entitlements, launchd plist
   packaging/debian/           # control, service unit, postinst/prerm
-  docs/architecture-plan.md  docs/test-plan.md  docs/computer-use-contract.md
+  docs/                        # layout in docs-plan.md: plans, adr/, how-it-works/, guides/, reference/, development/, operations/
   .github/workflows/ci.yml
   .github/workflows/package.yml
   .github/workflows/install-test.yml
@@ -581,11 +644,11 @@ The detailed [engineering test plan](test-plan.md) is part of this design, not f
 | Milestone | Work and acceptance gate |
 |---|---|
 | M0 Capability and contract spike | Pin actual Port OS gateway and capability schemas; validate snapshot URL/BASE64/MCP output; review Codex-native operation inventory, existing input/launcher interfaces, session/observation semantics, OAuth and single endpoint registration; obtain owner approval for canonical additions. Spike Windows Session 0, macOS TCC and Linux compositor support. Review Echo/CLI/Rust reuse. |
-| M1 Testable core and native plugin host | Dependency injection, RPC multiplexing, config reconciliation, registry, dispatch, shutdown, native mock worker, signed package/manifest, scripted cloud and real subprocess tests. Generic Python fixture path may be developed in parallel; no physical Hue dependency. |
+| M1 Testable core and native plugin host | Dependency injection, RPC multiplexing, config reconciliation, registry, dispatch, shutdown, native mock worker, signed package/manifest, scripted cloud and real subprocess tests. Generic Python fixture path may be developed in parallel; no physical Hue dependency. The single `portos` binary with `daemon` (foreground) and `app-server --listen stdio://` modes (§11a) and run-mode tests M01–M06. **Docs:** `CONTRIBUTING.md`, `AGENTS.md`, `TESTING.md`, generated CLI/config/local-API references with drift checks (DOC01–DOC06 in CI). |
 | M2 First production plugin: Computer Use | Bundled native worker, authenticated user-session broker, fake backend and deterministic GUI app; screenshot, app/window inspection, accessibility and input according to the capability matrix; explicit local consent and stop, stale observation validation, lock/logout/revoke, no replay of uncertain input. Real GUI tests per advertised platform. |
-| M3 Built-in Port OS device client | Existing OAuth/DPoP/device gateway; one host endpoint through existing registration. Authorized REST/MCP snapshot and action cycle, correlated results, image content verified; reconnect and unlink; same local dispatch works unlinked. Deploy approved backward-compatible capability changes to staging first. |
-| M4 Installable Computer Use product | Tauri UI, service/runner, signed Windows MSI/macOS PKG, gated Linux packages; install→login→consent→connect→observe→act→observe, actual service/helper lifecycle, mocked installed-service CI and real GUI suite. No Hue UI dependency. |
-| M5 Release 1 | Signed exact candidate promoted after all applicable core, computer-use, cloud, installation, concurrency, security, compatibility and rollback gates; product README and website clearly advertise supported platforms/capabilities. |
+| M3 Built-in Port OS device client | Desktop OAuth client (device code + DPoP), existing device gateway; host endpoint published through the new device-declared routes path (§3). Authorized REST/MCP snapshot and action cycle, correlated results, image content verified; reconnect and unlink; same local dispatch works unlinked. Deploy approved backward-compatible capability changes to staging first. `portos cloud link` device-code flow from CLI and app (M13). **Docs:** how-it-works for cloud connection; connect-to-Port-OS guide; backend-side capability docs and agent skill submitted with the monolith changes. |
+| M4 Installable Computer Use product | Tauri UI, service/runner, signed Windows MSI/macOS PKG, gated Linux packages; install→login→consent→connect→observe→act→observe, actual service/helper lifecycle, mocked installed-service CI and real GUI suite. No Hue UI dependency. `portos` on PATH from installers; standalone signed CLI archives (beta) with `portos service install`, one-shot commands and `portos update` (M07–M10, I16, I19–I20). **Docs:** install guides, computer-use permissions/privacy, use-with-AI-assistants, run-modes, troubleshooting, uninstall; docs-driven install E2E (test plan §8a) green on every advertised path. |
+| M5 Release 1 | Signed exact candidate promoted after all applicable core, computer-use, cloud, installation, run-mode, docs, concurrency, security, compatibility and rollback gates and release scenarios R01–R09, following the [release plan](release-plan.md) checklist (backend prerequisites in production first); product README and website clearly advertise supported platforms/capabilities; versioned docs and release notes published. |
 
 **Release 1 acceptance:** a fresh supported desktop can be installed and linked from the UI; Port OS discovers the single computer endpoint; an authorized AI client obtains a visible screenshot, inspects a test application, clicks a button, types text, sends a key combination and verifies the resulting state. All supported baseline actions pass the contract suite. Local stop/lock/unlink prevents further remote action; reconnect never repeats a click. Native service and user helper are supervised independently. No dependency on Philips Hue or a real Hue bridge.
 
@@ -594,8 +657,8 @@ The detailed [engineering test plan](test-plan.md) is part of this design, not f
 | Milestone | Work and acceptance gate |
 |---|---|
 | M6 Production Python runtime and multi-instance integration | Complete or harden managed pinned CPython, immutable locked environments, offline provisioning and restart, SDK, package catalog and isolated instance lifetimes. Validate route admission and multiple cloud endpoints with existing gateway; keep one installation device client. |
-| M7 Philips Hue integration | Pair/discover bridges, map each light to canonical power/brightness/color interfaces, query/report state, local controls without cloud, optional publication. Vendor HTTP/discovery mocks and dedicated physical bridge smoke. Two configured bridges share environment but not state. |
-| M8 Release 2 | Signed Desktop/Hue update and compatibility matrix; verify fresh install and Release 1 → Release 2 migration preserves computer endpoint, identity, credentials and consent, without silently expanding permissions. Regression of all Release 1 gates; Hue, Python and multi-route gates now mandatory for advertised targets. |
+| M7 Philips Hue integration | Pair/discover bridges, map each light to canonical power/brightness/color interfaces, query/report state, local controls without cloud, optional publication. Vendor HTTP/discovery mocks and dedicated physical bridge smoke. Two configured bridges share environment but not state. Headless CLI flow (`portos hue pair`, `portos devices control … turn-off`) and `portos mcp` for Codex/Claude Code (M07–M08, M12). **Docs:** Philips Hue guide, headless/Raspberry Pi install, local MCP guide, plugin-authoring and SDK docs (internal or public per SDK decision). |
+| M8 Release 2 | Signed Desktop/Hue update and compatibility matrix; verify fresh install and Release 1 → Release 2 migration preserves computer endpoint, identity, credentials and consent, without silently expanding permissions. Regression of all Release 1 gates; Hue, Python and multi-route gates now mandatory for advertised targets. Standalone CLI archives GA, `.deb`/APT, winget and Homebrew channels for targets whose install tests pass (I16–I18, docs-driven §8a); release scenarios R01–R09; versioned docs and R1→R2 upgrade notes published. |
 
 Packaging, permissions, snapshot/media validation and API compatibility work should start during M0, in parallel with M1. Initial proposed GUI release targets are Windows x64 and macOS arm64, subject to native tests and OS minimums; Linux amd64/arm64 daemon/headless builds remain part of the target architecture and CI, but Linux GUI or headless distribution is advertised only after its relevant gates. Additional architectures require equivalent evidence. If a backend cannot implement an operation safely, return typed unsupported/unavailable and do not claim parity. Full public Python release can follow the native-first slice, but keep fixture-driven test coverage for the common plugin contract from the beginning. The test plan defines phase-specific gates; no hardware gate for Phase B delays Phase A.
 

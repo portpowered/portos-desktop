@@ -1,7 +1,7 @@
 # PortOS Desktop — engineering test, CI and release plan
 
 **Status:** Proposed test specification · 2 December 2026  
-**Companion:** [Architecture and delivery plan](architecture-plan.md)
+**Companions:** [Architecture and delivery plan](architecture-plan.md) · [Release plan](release-plan.md) · [Docs plan](docs-plan.md) · [Computer-use contract](computer-use-contract.md)
 
 ## 1. Test philosophy and acceptance policy
 
@@ -15,7 +15,7 @@ No test should touch a real customer account or home device. Real-service tests 
 
 ## 2. Dependency injection architecture
 
-Use explicit Rust constructor injection at side-effect boundaries, not global mutable mocks, magic environment variables scattered across domain code, or a service locator. `portosd` constructs `RuntimeDeps::production()` in its composition root; tests construct explicit alternate adapters and then run the same runtime. Async object-safe traits can use boxed futures or `async_trait` where needed. Prefer small cohesive traits and concrete types within pure domain code. Share fixture definitions across Rust, Python, subprocess tests and packaging tests. Every adapter has a contract test suite runnable against real and fake versions where meaningful.
+Use explicit Rust constructor injection at side-effect boundaries, not global mutable mocks, magic environment variables scattered across domain code, or a service locator. The `portos` binary constructs `RuntimeDeps::production()` in its composition root; tests construct explicit alternate adapters and then run the same runtime. Async object-safe traits can use boxed futures or `async_trait` where needed. Prefer small cohesive traits and concrete types within pure domain code. Share fixture definitions across Rust, Python, subprocess tests and packaging tests. Every adapter has a contract test suite runnable against real and fake versions where meaningful.
 
 ```rust
 // Proposed Rust shape (illustrative, not compiled).
@@ -186,7 +186,7 @@ Each row is a scenario ID to turn into executable fixtures. P0 means must pass b
 | F07 | Runtime provisioning interrupted or lock contention | No partially ready env; one build; previous env retained | L1/L3 P0 |
 | F08 | Offline reboot after provisioning | No package resolution/download; state/identity intact | L3/L4 P0 |
 | F09 | Upgrade package; migration success/failure | Verified replacement; known-good rollback or explicit degraded state; retained data | L1/L4 P0 |
-| F10 | Cloud link using device code or PKCE fixture | Correct HTTP requests, scopes, grant persistence and WSS registration | L1/L2 P0 |
+| F10 | Cloud link using the device-code fixture (desktop client, DPoP on authorize/token/refresh) | Correct HTTP requests, scopes, grant persistence and WSS registration | L1/L2 P0 |
 | F11 | Cloud command → worker → reply | Exact canonical route and correlation; correct state and outcome | L1/L2/L5 P0 |
 | F12 | Local and cloud command at once | Same policy and per-route arbitration; no duplicate side effects | L1/L2 P0 |
 | F13 | Cloud disconnect / reconnect / resume unsupported | Local continues; reconnect reconciles allowed routes/state; no expired command replay | L1/L2 P0 |
@@ -241,6 +241,44 @@ Run deterministic races with barriers and randomized seeded stress with reproduc
 
 Test TLS/issuer/audience/scope failures; DPoP proof binding/replay/nonce where supported; invalid OAuth state/callback and redirect mismatch; expired grant; unlink during dispatch; key rotation interrupted; malicious archive traversal/symlink/hardlink, plugin path escape, signature/hash mismatch, unsigned install, dependency poisoning; local socket permissions and peer identity; other user's session; log redaction; unsafe remote input while locked; stale snapshot and media quota; clock jumps, disk full, broken pipe, OOM/worker resource exhaustion. Production test builds must have no hardcoded test credentials or signature bypass. Use only separate test trust roots installed explicitly in isolated test environments. A staging/production package must reject fixture signing roots unless administrator opts in to a documented isolated development installation; never ship the test private key or use a test trust root in a public release.
 
+### 5.3 Run-mode scenarios (service, CLI daemon, embedded app-server, local MCP, one-shot)
+
+All run modes share one runtime (architecture §11a). These scenarios prove each lifetime source and transport adapter, not separate logic.
+
+- **Drivers.** Scenarios use the `subprocess` driver (the real `portos` binary) unless marked L1. L1 rows drive the same scenario in-process with the transport adapter swapped.
+- **Fixtures.** `mock-light` (native and Python), `mock-computer` and the local mock gateway.
+
+| ID | Scenario | Required outcome | Layer |
+|---|---|---|---|
+| M01 | `portos daemon` foreground, then Ctrl-C / SIGTERM / console close | Ready via IPC; graceful drain within budget; no orphan workers; exit code 0; lock released | L2/L4 P0 |
+| M02 | `portos app-server --listen stdio://` handshake and local API | `initialize` negotiates version; `endpoints/list`, `message/dispatch`, `events/subscribe` behave as over IPC (same golden fixtures); no IPC listener opened | L1/L2 P0 |
+| M03 | Embedded parent closes stdin / is killed (including SIGKILL / TerminateProcess of the parent) | Runtime exits, workers terminated via Job Object / process group, no lingering lock, next start succeeds | L2 P0 |
+| M04 | One-shot command with a running daemon | Uses IPC, does not take the lock, no second gateway socket; output and exit code documented | L2 P0 |
+| M05 | One-shot command with no daemon | Ephemeral runtime starts only the needed instance, performs the command, exits; hint printed; `--no-ephemeral` fails with documented exit code | L2 P0 |
+| M06 | Daemon and ephemeral run race for the same home | Exactly one owner; the other connects or fails cleanly; no corrupted state | L2 P0 |
+| M07 | `portos mcp` with an MCP client fixture | Lists tools; `endpoint_query` and `control` on `mock-light` work offline; image result returns an MCP image block for `mock-computer` only when opted in | L1/L2 P0 |
+| M08 | `portos mcp` without computer-use opt-in | Computer endpoints and tools not exposed; attempt returns typed denial | L1/L2 P0 |
+| M09 | Per-user home, no admin rights | Archive binary runs, creates home in OS app-data, local control works, nothing written to system locations | L4 P0 |
+| M10 | `portos service install/uninstall` from the archive binary | Registers the same service definition as the installer; boot start; uninstall leaves no registration or process | L4 P0 |
+| M11 | Foreground daemon in a logged-in session hosts computer use in-process | Same consent, stale-observation and stop behaviour as C04/C07/C09 without the helper broker | L1/L6 P0 (if advertised) |
+| M12 | Mode switch: CLI-started home later served by installed service (and back) | Config, identity, credentials, instances and cloud link preserved; no duplicate gateway connection | L4 P1 |
+| M13 | `portos cloud link` device-code flow from CLI (headless and with browser) | Prints code and URI; opens browser when a desktop exists; persists grant; daemon picks up link without restart | L1/L2/L5 P0 |
+
+### 5.4 Documentation validation
+
+Docs are tested on every PR that touches docs, CLI, config schemas or user-facing errors, and in full on release candidates. Ownership and rules are in the [docs plan](docs-plan.md).
+
+| ID | Check | Required outcome | Trigger |
+|---|---|---|---|
+| DOC01 | Generated references (CLI, config, local API, plugin protocol, manifest, errors) | `make docs` produces no diff | Every PR |
+| DOC02 | Link check (`lychee`) over repo docs and the website pages this repo owns | No broken internal links; external links checked nightly with an allowlist | PR / nightly |
+| DOC03 | Executable guide snippets: every shell block tagged `test` runs against a temporary home, fixture plugins and the local mock gateway | All pass on Windows, macOS and Linux runners; output assertions where the block declares them | Every PR (fast set), RC (all) |
+| DOC04 | Config and manifest examples in docs | Validate against shipped JSON Schemas | Every PR |
+| DOC05 | CLI help text and docs agree | Every subcommand and flag in `--help` appears in `reference/cli.md` and vice versa | Every PR |
+| DOC06 | Typed user-facing errors | Each has a stable troubleshooting anchor that exists | Every PR |
+| DOC07 | Screenshots | Regenerated from the RC GUI test run; release blocked if any guide references a missing or stale image | RC |
+| DOC08 | Release docs completeness | Release notes, upgrade notes, versioned docs snapshot and the docs inventory for the train ([docs plan](docs-plan.md) §3) are present | RC gate |
+
 ## 6. Integration tests
 
 | Integration | Offline functional suite | Real verification |
@@ -273,7 +311,7 @@ Linux container tests are useful for daemon/package smoke, but not enough to pro
 
 ### Workflows and gating
 
-- `ci.yml` (PR, merge queue): format, lint, lock/schema drift, unit/property, functional mock suite, real protocol/process tests across OS, Python tests, short fuzz, dependency/license checks. PRs cannot access signing or staging secrets. Path filtering may optimize expensive jobs, but core/runtime/protocol/package changes trigger all relevant dependent suites.
+- `ci.yml` (PR, merge queue): format, lint, lock/schema drift, unit/property, functional mock suite, real protocol/process tests across OS, run-mode scenarios (§5.3), docs checks DOC01–DOC06 (§5.4), Python tests, short fuzz, dependency/license checks. PRs cannot access signing or staging secrets. Path filtering may optimize expensive jobs, but core/runtime/protocol/package changes trigger all relevant dependent suites.
 - `package.yml` (PR relevant paths, main, RC): produce candidate binaries/installers and fixture package archive, validate package metadata, dependency lock, version and platform, checksums and SBOM; unsigned packages may be tested only in isolated dev/test mode. Signed RC build uses protected pipeline.
 - `install-test.yml` (main, release candidate and packaging changes): consume exact build artifacts (not rebuild); use clean machines, real service managers, mock plugins, mock cloud and offline install/restart/upgrade/uninstall. Test system and per-user variants if advertised.
 - `nightly.yml`: native ARM, randomized concurrency/soak, longer fuzz, staging API and simulator E2E, native desktop tests (Phase A required for RC), physical Hue (Phase B) where dedicated infrastructure exists. Capture flakes with seed and fix; notify owners on failures.
@@ -302,6 +340,11 @@ Use a signed fixture catalog/repository with mock native and Python plugins and 
 | I13 | Admin vs standard user / second user | Service files protected, IPC permissions correct, helper cannot control wrong desktop |
 | I14 | Signature/notarization/OS security | Correct certificate, notarization/package trust, no unsupported bypass; install clean machine |
 | I15 | Low disk / interrupted installer / provisioning failure | Clear actionable failure; service/install state consistent; cleanup or repair possible |
+| I16 | Standalone CLI archive install (per-user, no admin) on each archive target | Signature/hash verified; `portos --version`, `portos init`, local fixture control; no system changes (see M09) |
+| I17 | Package-manager install and upgrade (winget, Homebrew, APT) for each enabled channel | Installs the exact promoted artifact digest; upgrade from previous version preserves home; uninstall clean |
+| I18 | Headless Linux arm64 (Raspberry Pi class) | Archive or `.deb` install, systemd service, offline reboot, local control of fixtures; Phase B: Python runtime provisioned on native ARM, real Hue smoke on dedicated hardware |
+| I19 | `portos update` on archive installs; app-prompted update on GUI installs | Signature verified before swap; atomic replacement; service restarted; failed update leaves the previous version runnable; no permission changes |
+| I20 | GUI installer + CLI coexistence | `portos` on PATH matches the installed service version; CLI commands talk to the installed daemon over IPC without elevation for operator-role users |
 
 Windows checks: `Get-Service PortOS`, automatic start/recovery settings, service identity, named pipe ACL, MSI exit/log, real reboot, per-user helper. macOS checks: `pkgutil`, launchd status in system or user domain, stable signed identity, login helper and documented approval; `codesign --verify` and notarization assessment. Linux checks: `dpkg` package status, `systemctl is-enabled/is-active`, service account/paths, journal, APT signature and upgrade, real reboot. Exact package/service names and supported OS minimums must be defined in packaging spec. Install/remove tests may require controlled runner privileges; never execute destructive cleanup on a developer workstation outside explicit fixture directories.
 
@@ -339,6 +382,20 @@ fresh signed install -> OS service ready -> login helper connected
 
 Phase B adds a Release 1 → Release 2 upgrade with two mock Python Hue-like instances, a real Hue bridge in dedicated hardware tests, offline restart and multiple cloud routes. Assert the existing computer endpoint and its permissions survive the upgrade without escalation.
 
+### 8a. Docs-driven installation E2E (required for every advertised install path)
+
+The published install guides are the test script. For each advertised path (Windows MSI, macOS PKG, CLI archive per target, each enabled package manager, Linux `.deb`/APT, Raspberry Pi), the runner works as follows:
+
+1. **Extract the steps.** Take the tagged command steps from the versioned guide in the RC docs snapshot ([docs plan](docs-plan.md) §4 rule 3). UI steps become the GUI automation script.
+2. **Run them literally** on a clean VM or host for that target, with no extra setup beyond what the guide states. Allowed exceptions are test-only trust roots and the mock or staging gateway, declared in a per-target overlay file.
+3. **Continue past install with the guide's own steps:**
+   - Release 1: connect via device code (mock, then staging), the computer-use first run, the AI-assistant guide's first request, uninstall.
+   - Release 2: Hue pairing with the fixture bridge (real bridge on hardware runners), `portos devices control … turn-off`, `portos mcp` with an MCP client fixture.
+4. **Assert the outcomes the guide promises.** Screenshots are compared against the guide's images (DOC07). Error messages must link to existing troubleshooting anchors (DOC06).
+5. **Fail on mismatch.** Any divergence between the guide and real behaviour fails the target's Install gate. That includes missing steps, renamed buttons, extra prompts and different output.
+
+This suite runs on every RC against the exact signed artifacts. It runs again after promotion against the public URLs (R07).
+
 ## 9. Release engineering and rollout
 
 ### Artifacts and versioning
@@ -356,6 +413,22 @@ Use Windows Authenticode signatures, macOS Developer ID signing and notarization
 5. Promote exact tested digests to beta/canary, then stable after human release approval and defined telemetry/error budget observation. Website download links point to signed stable artifacts; publish hashes and release notes. Update plugin registry with signed metadata, no test packages. Do not rebuild after approval.
 6. Post-release smoke: verify published URLs, signatures and hashes; install from public distribution into clean test VM, connect to authorized staging/test tenant, local control and cloud unlink. Record evidence manifest. Maintain support and incident rollback runbook.
 
+### Release validation scenarios
+
+Channels, trains and the checklist are defined in the [release plan](release-plan.md). These scenarios make each step verifiable.
+
+| ID | Scenario | Required outcome | When |
+|---|---|---|---|
+| R01 | Artifact integrity | Every artifact in the release matrix ([release plan](release-plan.md) §6) is signed with the expected identity and matches `SHA256SUMS`, SBOM and provenance. macOS artifacts are notarized. | RC, post-promotion |
+| R02 | Exact-digest promotion | Beta and stable channels, website download links and package-manager manifests resolve to the RC digests; nothing was rebuilt | Promotion |
+| R03 | Backend prerequisites | Production has the desktop OAuth client, device-route and WS-upstream features and capability schema digests the RC pins; staging E2E (L5) green on the same digests | Before beta and before stable |
+| R04 | Backward compatibility | Echo, Android TV, CLI and MCP regression suites green against staging with the backend changes deployed | Before beta |
+| R05 | Upgrade matrix | Previous stable → RC on each target (installer, archive, package manager): identity, config, credentials, consent and cloud link preserved; no permission widened | RC |
+| R06 | Rollback drill | RC → previous stable via the documented rollback; local control works; remote control not silently re-enabled; no duplicate side effects | RC |
+| R07 | Post-release public smoke | Docs-driven install (§8a) from the public website and package managers on clean VMs; link to staging/test tenant; local control; unlink | Within 24 h of stable |
+| R08 | Evidence manifest | Contains every required gate result for every advertised target; a skipped required test fails the release | RC, archived at stable |
+| R09 | Update channel behaviour | Beta and stable update checks offer the right version; downgrade outside the signed rollback path is refused; expired metadata is rejected | RC |
+
 ### Rollback and deploy tests
 
 Keep previous authorized installer/catalog versions; test failed update and rollback in CI using migrations compatible with prior version, or explicitly document forward-only migrations and recovery/export procedure. Prevent arbitrary downgrades or replay of expired signed metadata; allow controlled signed rollback. Rollback cloud provider changes without breaking clients using old contracts; test old/new client matrix in staging. A rollback drill must demonstrate that local device configuration and stable identity survive, remote control is not silently re-enabled, and no duplicate side effect occurs. Define who may approve a rollback, key revocation/rotation procedure, emergency disable of a bad plugin release and how users receive remediation. Pause promotion if crash, setup failure, gateway errors, unauthorized action or installer security failures exceed approved thresholds; choose numeric gates after collecting baseline metrics. For security issues stop distribution immediately and publish remediation; do not automatically downgrade insecure versions.
@@ -371,7 +444,10 @@ Keep previous authorized installer/catalog versions; test failed update and roll
 | Install | I01–I15 applicable passing on each supported target; clean VM evidence, reboot/upgrade/uninstall |
 | Desktop (Release 1 and later) | F25–F27 and C01–C14 applicable P0; native GUI permissions, snapshot image delivery through existing gateway/MCP, action verification, stop/lock/logout; no unsupported feature advertised |
 | Hue (Release 2 only) | Vendor mocks + real bridge pairing/control/state, two instance environments, multi-route cloud admission and Release 1 computer-use regression |
-| Release | Exact signed candidate SHA-256, SBOM/provenance, signature checks, upgrade/rollback drill, staged smoke and human approval |
+| Run modes | M01–M10 and M13 on every advertised target; M11 if foreground computer use is advertised; M12 before Release 2 |
+| Docs | DOC01–DOC08 passing; docs inventory for the train complete ([docs plan](docs-plan.md) §3) |
+| Install E2E | §8a docs-driven installation passing for every advertised install path and target; I16–I20 as applicable to shipped channels |
+| Release | R01–R09; exact signed candidate SHA-256, SBOM/provenance, signature checks, upgrade/rollback drill, staged smoke and human approval |
 
 Implementation backlog in dependency order (aligned with architecture M0–M8):
 
@@ -383,6 +459,10 @@ Implementation backlog in dependency order (aligned with architecture M0–M8):
 - T3 / M3: production device client with injected HTTP/WSS; mock OAuth, registration, snapshot/reply, reconnect, revoke; actual staging REST/MCP observe-act-observe, C01/C13. Single host endpoint suffices; no dependency on multi-Hue-route admission.
 - T4 / M4: packaging/installed service CI with fixture catalog, clean VMs, GUI helper login and native consent, full C14, reboot, upgrade, fail/repair/uninstall; signed artifact verification. Begin packaging spikes in M0.
 - T5 / M5: protected release pipeline, SBOM/provenance, compatible server capability deployment, beta/stable promotion, regression and rollback drill. Release 1 requires no Hue hardware.
+- Cross-cutting from T1 onward:
+  - Run-mode scenarios M01–M08 and M13 land with the runtime and the CLI (T1/T3). M09–M11 land with packaging (T4).
+  - Docs checks DOC01–DOC06 run in CI from the first CLI/config commit. `TESTING.md` lands in T1.
+  - Docs-driven install (§8a), DOC07–DOC08 and release scenarios R01–R09 are part of T4/T5.
 
 **Phase B / Release 2**
 

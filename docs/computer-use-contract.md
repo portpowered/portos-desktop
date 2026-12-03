@@ -1,7 +1,7 @@
 # PortOS Desktop — Computer Use capability contract and validation
 
 **Status:** Proposed · Revision 2 · Phase A release-blocking contract review  
-**Companions:** [Architecture](architecture-plan.md) · [Test plan](test-plan.md)
+**Companions:** [Architecture](architecture-plan.md) · [Test plan](test-plan.md) · [Release plan](release-plan.md) · [Docs plan](docs-plan.md)
 
 ## 1. Goal and delivery boundary
 

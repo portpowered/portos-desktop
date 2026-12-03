@@ -12,7 +12,7 @@ Install the package for your supported computer. On Windows, the MSI registers t
 
 1. Open the **Port OS** application.
 2. Open **Computer** (the first bundled plugin), enable the operations you want, and grant the required operating-system permissions. Local observation and control do not require a cloud account.
-3. Select **Connect to Port OS Cloud** and sign in through your browser. Choose what to share; the built-in device client connects to the existing Port OS device WebSocket gateway.
+3. Select **Connect to Port OS Cloud** and approve the code shown in the app on the Port OS website, which opens in your browser. Choose what to share; the built-in device client connects to the existing Port OS device WebSocket gateway.
 4. Your authorized computer endpoint is now available through Port OS. Connected AI assistants such as ChatGPT can request screenshots, inspect supported applications, click, scroll, enter text and use keyboard shortcuts within your permissions.
 
 Remote computer control is disabled by default, available only in a suitable authorized user session, and can be stopped locally at any time. Disconnecting from the cloud leaves the local daemon running. Available operations depend on the OS and its permissions; no control while locked, logged out or asleep is promised.
@@ -21,27 +21,42 @@ Remote computer control is disabled by default, available only in a suitable aut
 
 Release 2 adds the first production Python integration. Open **Plugins**, choose **Philips Hue**, and follow the bridge pairing instructions. Your lights appear in **Devices**, where they can be controlled locally even without internet. Share selected lights with Port OS Cloud if desired. This is not a prerequisite for Computer Use.
 
-## Headless and developer installations
+## Headless, CLI and embedded use
 
-The daemon is filesystem-driven. Configure instances using TOML, manage them with `portosctl`, or use the application to edit the same configuration. The runtime design supports independently executable native and Python plugins, pinned interpreters, persistent environments, private instance data and supervised worker lifetimes. No preinstalled Python or Docker is needed for the bundled native computer plugin. Linux/ARM and Python runtime features are distributed only on validated targets; see the supported-platform list at release.
+Everything runs from one small binary, `portos`. The desktop installers put it on your `PATH`. Standalone signed archives for Windows, macOS and Linux (including Raspberry Pi) run without an installer or admin rights. Use it in whichever way suits you:
+
+- **As a background daemon:** `portos daemon` in a terminal, or `portos service install` to start it at boot.
+- **Embedded in another program:** `portos app-server --listen stdio://` speaks the local API over stdio, so a host application can run Port OS locally.
+- **From an AI coding tool:** `portos mcp` is a local MCP server for Codex, Claude Code and similar clients. It works without a cloud account.
+- **As a one-shot command:** commands use a running daemon if there is one, or start an ephemeral runtime for the command.
+
+The runtime is filesystem-driven. Configure instances with TOML, manage them with `portos`, or edit the same configuration in the app. No preinstalled Python or Docker is needed for the bundled native computer plugin. Linux/ARM and Python runtime features are distributed only on validated targets; see the supported-platform list at release.
 
 ```sh
 # Proposed CLI, not yet implemented
-portosctl status
-portosctl instance list
-portosctl config validate
-portosctl cloud link
-# Phase B
-portosctl plugin install philips-hue
-portosctl instance create hue-home --plugin philips-hue
+portos status
+portos config validate
+portos cloud link                         # shows a code to approve on the Port OS website
+portos daemon                             # foreground; Ctrl-C to stop
+# Release 2
+portos plugin install philips-hue
+portos hue pair
+portos devices control "Living room" power turn-off
 ```
 
 ## Components
 
-- `portosd`: background service and built-in Port OS device client.
+- `portos`: the single runtime binary. It is the background service, the built-in Port OS device client, the administration CLI, the embedded app-server and the local MCP server.
 - `portos-desktop`: configuration application, tray helper and native computer-use backend.
 - `computer-use`: first bundled native plugin using the shared plugin protocol.
-- `portosctl`: local administration CLI.
 - Plugin SDK: language-neutral stdio RPC and Python integration support.
+- Shared `portos-rs` crates (auth, device transport, JSON-RPC, types), also used by Port OS Echo.
 
-See the [architecture and delivery plan](docs/architecture-plan.md), [computer-use capability contract](docs/computer-use-contract.md) and [engineering test plan](docs/test-plan.md).
+## Plans
+
+- [Architecture and delivery plan](docs/architecture-plan.md)
+- [Computer-use capability contract](docs/computer-use-contract.md)
+- [Engineering test plan](docs/test-plan.md)
+- [Release and distribution plan](docs/release-plan.md)
+- [Documentation plan](docs/docs-plan.md)
+- [Plan validation against the Port OS backend](docs/plan-validation.md)
