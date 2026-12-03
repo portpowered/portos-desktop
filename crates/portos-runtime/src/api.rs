@@ -374,6 +374,9 @@ impl LocalApi {
                     && fields.get("linked") == Some(&Value::Bool(true))
                 {
                     fields.insert("connection".into(), json!(connection));
+                    if connection == "online" {
+                        fields.insert("state".into(), json!("linked-online"));
+                    }
                 }
                 if status["linked"] == false
                     && let (Some(extra), Some(fields)) = (rt.linker().status().await, status.as_object_mut())

@@ -1148,18 +1148,18 @@ speaker = true
     std::fs::write(dir.join("grant.json"), grant.to_string()).unwrap();
 
     // A one-shot command does not take the connection from a daemon.
-    let v: Value = serde_json::from_slice(&run(h, &["--json", "cloud", "status"]).stdout).unwrap();
-    assert!(v.get("connection").is_none(), "{v}");
+    assert!(serde_json::from_slice::<Value>(&run(h, &["--json", "cloud", "status"]).stdout).unwrap().get("connection").is_none());
     assert_eq!(gateway.upgrades(), [], "a one-shot command connected");
 
     let _daemon = start_daemon(h);
     let upgrade = wait_for(Duration::from_secs(20), "the upgrade", || gateway.upgrades().into_iter().next());
     assert_eq!(upgrade.path, format!("/devices/{}", FAKE_AUTH_LINK.replace('/', "%2F")));
     assert_eq!(upgrade.authorization, Some(format!("Bearer {token}")));
-    wait_for(Duration::from_secs(20), "online", || {
+    let v = wait_for(Duration::from_secs(20), "online", || {
         let v: Value = serde_json::from_slice(&run(h, &["--json", "cloud", "status"]).stdout).ok()?;
-        (v["connection"] == "online").then_some(())
+        (v["connection"] == "online").then_some(v)
     });
+    assert_eq!(v["state"], "linked-online", "{v}");
 
     let routes: Value = serde_json::from_slice(&run(h, &["--no-ephemeral", "--json", "devices", "list"]).stdout).unwrap();
     let kitchen = routes["routes"].as_array().unwrap().iter().find(|r| r["displayName"] == "Kitchen").expect("the Kitchen route");
