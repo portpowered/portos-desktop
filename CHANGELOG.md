@@ -23,6 +23,7 @@ Development builds only. Nothing has been released yet.
 - **`portos doctor` checks the cloud link** offline: the `[device_client]` addresses, an unreadable stored link, and a link that can reach nothing.
 - **Typed errors.** Every failure has a documented `data.type`, and where useful a `data.reason`, and a stable exit code; see the [error reference](docs/reference/errors.md).
 - **Standalone archive.** `scripts/package.py` builds the unsigned `portos-<version>-<platform>` archive and its `SHA256SUMS` line.
+- **Release workflow.** A `v*` tag builds and tests the archive on each target, writes an evidence manifest that fails on any skipped or failed gate, and creates a draft pre-release with these notes (`scripts/release.py`, `.github/workflows/release.yml`). Nothing is published without a person.
 - **References.** [CLI](docs/reference/cli.md), [configuration](docs/reference/config.md) and [errors](docs/reference/errors.md), each checked against the code in CI. The guides' tagged walkthroughs and every configuration example are run or validated in CI.
 
 ### Security and privacy

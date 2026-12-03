@@ -1,0 +1,167 @@
+"""Release steps (`scripts/release.py`, release plan §5–§6, test plan R01
+and R08): tag and changelog checks, release notes, merging per-target
+archives and the evidence manifest that fails on a missing gate.
+
+Needs no cargo build: archives here are stand-in bytes.
+"""
+
+import contextlib
+import hashlib
+import io
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "scripts"))
+import release  # noqa: E402
+
+CHANGELOG = """# Changelog
+
+## [Unreleased]
+
+### Added
+
+- Something new.
+
+## [1.2.0] - 2026-11-01
+
+### Added
+
+- The gateway connection.
+
+### Security and privacy
+
+- Connects to the device gateway.
+
+## [1.1.0] - 2026-10-01
+
+### Added
+
+- Linking.
+
+[1.2.0]: https://example.invalid/1.2.0
+"""
+
+
+def run(*args):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = release.main(list(args))
+    return code, out.getvalue(), err.getvalue()
+
+
+def target_dir(root: Path, target: str, content: bytes = b"archive") -> Path:
+    """A per-target release directory as scripts/package.py leaves it."""
+    d = root / target
+    d.mkdir(parents=True)
+    name = f"portos-1.2.0-{target}.zip"
+    (d / name).write_bytes(content + target.encode())
+    digest = hashlib.sha256((d / name).read_bytes()).hexdigest()
+    (d / "SHA256SUMS").write_text(f"{digest}  {name}\n", encoding="utf-8")
+    return d
+
+
+class ChangelogAndTag(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        (self.root / "CHANGELOG.md").write_text(CHANGELOG, encoding="utf-8")
+        (self.root / "Cargo.toml").write_text('[workspace]\nmembers = []\n\n[workspace.package]\nversion = "1.2.0"\n', encoding="utf-8")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_notes_are_the_version_section_without_link_definitions(self):
+        body = release.changelog_section(self.root / "CHANGELOG.md", "1.2.0")
+        self.assertTrue(body.startswith("### Added\n\n- The gateway connection."))
+        self.assertIn("### Security and privacy", body)
+        self.assertNotIn("1.1.0", body)
+        self.assertNotIn("example.invalid", release.changelog_section(self.root / "CHANGELOG.md", "1.1.0"))
+
+    def test_a_tag_must_match_the_version_and_call_out_security(self):
+        self.assertEqual(release.check_tag("v1.2.0", self.root), "1.2.0")
+        for tag, why in [
+            ("1.2.0", "not a release tag"),
+            ("v1.3.0", "does not match the workspace version 1.2.0"),
+        ]:
+            with self.subTest(tag=tag), self.assertRaisesRegex(release.Failed, why):
+                release.check_tag(tag, self.root)
+        (self.root / "Cargo.toml").write_text('[workspace.package]\nversion = "1.1.0"\n', encoding="utf-8")
+        with self.assertRaisesRegex(release.Failed, "no `### Security and privacy` part"):
+            release.check_tag("v1.1.0", self.root)
+        (self.root / "Cargo.toml").write_text('[workspace.package]\nversion = "1.4.0"\n', encoding="utf-8")
+        with self.assertRaisesRegex(release.Failed, "no section for 1.4.0"):
+            release.check_tag("v1.4.0", self.root)
+
+    def test_the_repository_changelog_has_an_unreleased_section(self):
+        code, out, _ = run("notes", "Unreleased")
+        self.assertEqual(code, 0)
+        self.assertIn("### Security and privacy", out)
+
+
+class CollectAndManifest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.targets = ["windows-x64", "macos-arm64", "linux-amd64"]
+        self.sources = [target_dir(self.root / "in", t) for t in self.targets]
+        self.dist = self.root / "dist"
+        self.gates = self.root / "gates"
+        self.gates.mkdir()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write_gates(self, target, **results):
+        gates = {"rust-tests": "pass", "python-tests": "pass", "package": "pass"} | results
+        (self.gates / f"{target}.json").write_text(json.dumps({"target": target, "gates": gates}), encoding="utf-8")
+
+    def test_collect_merges_checksums_and_refuses_a_bad_archive(self):
+        self.assertEqual(len(release.collect(self.dist, self.sources)), 3)
+        lines = (self.dist / "SHA256SUMS").read_text(encoding="utf-8").splitlines()
+        self.assertEqual([line.split("  ")[1] for line in lines], sorted(f"portos-1.2.0-{t}.zip" for t in self.targets))
+
+        tampered = target_dir(self.root / "bad", "linux-amd64")
+        (tampered / "portos-1.2.0-linux-amd64.zip").write_bytes(b"changed")
+        code, _, err = run("collect", str(self.root / "out2"), str(tampered))
+        self.assertEqual(code, 1)
+        self.assertIn("portos-1.2.0-linux-amd64.zip", err)
+
+    def test_the_manifest_records_every_artifact_and_gate(self):
+        release.collect(self.dist, self.sources)
+        for target in self.targets:
+            self.write_gates(target)
+        code, _, err = run("manifest", str(self.dist), "--gates", str(self.gates), "--commit", "abc123", "--version", "1.2.0")
+        self.assertEqual(code, 0, err)
+        evidence = json.loads((self.dist / "evidence.json").read_text(encoding="utf-8"))
+        self.assertTrue(evidence["passed"])
+        self.assertEqual(evidence["commit"], "abc123")
+        self.assertEqual({a["target"] for a in evidence["artifacts"]}, set(self.targets))
+        self.assertTrue(all(not a["signed"] and len(a["sha256"]) == 64 for a in evidence["artifacts"]))
+        # Unshipped features are named, never recorded as passing.
+        self.assertIn("installers", evidence["notShipped"]["install"])
+        self.assertNotIn("install", evidence["gates"]["windows-x64"])
+        self.assertIsNone(evidence["approval"])
+
+    def test_a_skipped_failed_or_missing_gate_fails_the_release(self):
+        release.collect(self.dist, self.sources[:2])
+        self.write_gates("windows-x64", **{"python-tests": "skip"})
+        self.write_gates("macos-arm64", package="fail")
+        code, _, err = run("manifest", str(self.dist), "--gates", str(self.gates), "--commit", "abc123", "--version", "1.2.0")
+        self.assertEqual(code, 1)
+        for problem in [
+            "windows-x64: required gate python-tests is skip",
+            "macos-arm64: required gate package is fail",
+            "linux-amd64: required gate rust-tests is missing",
+            "no archive for linux-amd64",
+        ]:
+            self.assertIn(problem, err)
+        evidence = json.loads((self.dist / "evidence.json").read_text(encoding="utf-8"))
+        self.assertFalse(evidence["passed"])
+
+
+if __name__ == "__main__":
+    unittest.main()

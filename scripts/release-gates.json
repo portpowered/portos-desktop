@@ -1,0 +1,15 @@
+{
+  "_comment": "Release gates per target (test plan §10, R08). scripts/release.py manifest fails the release when a required gate is missing, skipped or failed on any target. A feature that is not shipped yet is listed under notShipped with its reason, never recorded as passing.",
+  "targets": ["windows-x64", "macos-arm64", "linux-amd64"],
+  "gates": {
+    "rust-tests": "cargo test --workspace: L0-L2, including Core, Cloud (against fakes), Run modes and Docs references",
+    "python-tests": "SDK, Philips Hue plugin and archive install tests (tests/python, sdk/python/tests)",
+    "package": "scripts/package.py built the archive and --verify matched SHA256SUMS"
+  },
+  "notShipped": {
+    "desktop": "native computer-use backends (only the fake backend ships)",
+    "install": "MSI and PKG installers (M4)",
+    "signing": "artifact signing, notarization, SBOM and provenance",
+    "cloud-staging": "staging E2E against the Port OS device gateway (L5)"
+  }
+}

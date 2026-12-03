@@ -1,0 +1,133 @@
+# Release candidate build (release plan §5–§6, test plan §9 R01 and R08).
+#
+# A pushed v* tag builds and tests the `portos` archive once per target,
+# records each target's gate results, merges the archives and checksums,
+# writes the evidence manifest and creates a DRAFT pre-release with the
+# changelog section as its notes. Nothing is published: a person reviews
+# the draft and the evidence and publishes it (the human-approval step).
+# The archives are unsigned until signing is set up (release plan §6).
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  check:
+    name: tag and changelog
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/release.py check-tag "${{ github.ref_name }}"
+
+  build:
+    name: build (${{ matrix.os }})
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.9"
+      - uses: Swatinem/rust-cache@v2
+      - id: target
+        shell: bash
+        run: echo "name=$(python -c 'import sys; sys.path.insert(0, "scripts"); import package; print(package.host_platform())')" >> "$GITHUB_OUTPUT"
+      # Gates run on the tagged commit; a failure is recorded, not hidden,
+      # and fails the manifest step below.
+      - run: cargo build --workspace --locked
+      - id: rust
+        continue-on-error: true
+        run: cargo test --workspace --locked
+      - id: python
+        continue-on-error: true
+        shell: bash
+        run: |
+          python -m unittest discover -s sdk/python/tests -v
+          python -m unittest discover -s tests/python -v
+      - id: package
+        continue-on-error: true
+        shell: bash
+        run: |
+          cargo build --workspace --release --locked
+          python scripts/package.py --profile release --out dist
+          python scripts/package.py --verify dist
+      - if: always()
+        shell: bash
+        env:
+          TARGET: ${{ steps.target.outputs.name }}
+          RUST: ${{ steps.rust.outcome }}
+          PYTHON: ${{ steps.python.outcome }}
+          PACKAGE: ${{ steps.package.outcome }}
+        run: |
+          mkdir -p gates
+          python - <<'EOF'
+          import json, os
+          status = {"success": "pass", "failure": "fail"}
+          gates = {name: status.get(os.environ[var], "skip") for name, var in
+                   [("rust-tests", "RUST"), ("python-tests", "PYTHON"), ("package", "PACKAGE")]}
+          target = os.environ["TARGET"]
+          with open(f"gates/{target}.json", "w") as f:
+              json.dump({"target": target, "gates": gates}, f)
+          print(target, gates)
+          EOF
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ steps.target.outputs.name }}
+          path: |
+            dist/
+            gates/
+          if-no-files-found: warn
+
+  draft:
+    name: evidence and draft release
+    needs: build
+    if: always() && needs.build.result != 'cancelled'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: in
+          pattern: release-*
+      - name: merge archives and gate results
+        run: |
+          mkdir -p gates
+          cp in/*/gates/*.json gates/ 2>/dev/null || true
+          # A target without an archive is reported by the manifest step.
+          sources=$(ls -d in/*/dist 2>/dev/null || true)
+          if [ -n "$sources" ]; then python3 scripts/release.py collect dist $sources; fi
+      - name: evidence manifest
+        if: always()
+        run: python3 scripts/release.py manifest dist --gates gates --commit "${{ github.sha }}"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: evidence
+          path: dist/evidence.json
+          if-no-files-found: warn
+      - name: draft pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          python3 scripts/release.py notes "${TAG#v}" --out notes.md
+          gh release create "$TAG" --draft --prerelease --verify-tag --title "Port OS Desktop $TAG" --notes-file notes.md dist/*
