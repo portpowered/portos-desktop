@@ -39,7 +39,49 @@ Why build first: tests that spawn processes find binaries next to the test execu
 | Docs | `crates/portos/tests/docs.rs` | Every subcommand and exit code is in the CLI guide; `docs/reference/cli.md` matches `--help` (regenerate with `PORTOS_UPDATE_DOCS=1`); relative Markdown links and their `#anchors` resolve; every error `data.type` and `data.reason` has an entry in `docs/reference/errors.md` (DOC06); every TOML example in the user docs passes `portos config validate` and every JSON example parses (DOC04); tagged guide walkthroughs run (DOC03, see below) |
 | Docs | `crates/portos-config/tests/reference_docs.rs` | Every key of the config model, plugin manifest and computer-use settings is in `docs/reference/config.md` |
 
-Tests named `mNN_…` cover the run-mode scenarios M01–M06 in the architecture plan. When you implement an `Fxx` row from the test plan, put the ID in the test name or a comment so the matrix can be traced.
+Tests named `mNN_…` cover the run-mode scenarios M01–M06 in the architecture plan. When you implement an `Fxx` row from the test plan, put the ID in the test name or a comment, and add the test to the table below, so the matrix can be traced.
+
+### Test plan coverage
+
+Rows of the [test plan](../test-plan.md) that have tests so far. *Partly* means the tests cover the local half of the row; the rest waits for the milestone named. Rows not listed have no tests yet. A docs test checks that every test named here exists.
+
+| Row | Tests | Coverage |
+|---|---|---|
+| F01 | `f01_empty_config_is_ready_without_workers` | Partly: no runtime download or network check until M6 |
+| F02 | `reconcile_start_dispatch_and_attributes`, `m05_one_shot_without_daemon_uses_a_temporary_runtime`, `hue_lights_are_controlled_from_the_cli` | Mock light and Hue fake bridge |
+| F03 | `f03_instances_of_one_plugin_are_isolated`, `two_bridges_are_independent_instances` | Partly: shared managed environment arrives with M6 |
+| F04 | `invalid_config_keeps_last_accepted_state`, `reports_every_problem` | |
+| F05 | `config_changes_replace_disable_and_remove`, `f05_reenabled_instance_keeps_route_ids_and_data` | |
+| F06 | `planner_converges`, `config_watcher_applies_changes` | |
+| F16 | `crash_mid_command_is_outcome_unknown`, `crash_is_outcome_unknown_then_restarts_with_backoff` | Partly: the unknown outcome; cloud replay identity with M3 |
+| F18 | `responses_correlate_out_of_order` | |
+| F19 | `reverse_request_does_not_deadlock` | |
+| F20 | `rejects_oversized_frame`, `rejects_invalid_utf8`, `raw_protocol_errors_get_replies_and_oversized_frame_closes` | |
+| F21 | `crash_is_outcome_unknown_then_restarts_with_backoff`, `state_survives_a_new_generation` | Partly: no stale-generation reply test yet |
+| F22 | `incoming_capacity_is_bounded` | Partly: bounded queue, not flood fairness between workers |
+| F23 | `f23_stopping_the_daemon_stops_its_workers`, `f23_killing_the_daemon_outright_still_ends_its_workers`, `f23_one_shot_commands_leave_no_workers` | |
+| F24 | `an_unidentified_peer_is_closed_unread`, `identity_comes_from_the_transport` | Partly: the broker's peer check; OS user checks with M2 |
+| F26 | `attaching_without_a_helper_is_unavailable`, `a_dead_helper_makes_the_computer_unavailable_and_ends_its_sessions` | Fake backend |
+| F27 | `stale_observations_are_rejected_and_nothing_is_applied`, `targets_outside_the_allowlist_are_denied` | Fake backend |
+| F28 | `initialize_tolerates_unknown_fields`, `initialize_negotiates_a_supported_version` | |
+| F32 | `rejects_escaping_executable_and_bad_digest`, `any_change_to_the_package_breaks_the_signature`, `signed_plugins_load_only_from_trusted_keys` | Partly: archives and lock files with M6 |
+| M01, M04, M06 | `m01_m04_m06_daemon_serves_one_shots_and_owns_the_home`, `m06_concurrent_daemons_have_one_owner` | |
+| M02, M03 | `m02_m03_app_server_speaks_the_local_api_on_stdio` | |
+| M05 | `m05_one_shot_without_daemon_uses_a_temporary_runtime` | |
+| M07 | `mcp_controls_devices_for_an_mcp_client`, `mcp_observe_act_observe_with_image_blocks` | |
+| M08 | `mcp_is_refused_desktop_control_without_local_opt_in`, `desktop_plugins_are_gated_by_origin` | |
+| C02 | `display_snapshot_is_off_by_default_and_base64_only`, `mcp_observe_act_observe_with_image_blocks` | Fake backend, local MCP only |
+| C04 | `observe_click_observe_loop`, `the_engine_runs_observe_act_observe_through_a_helper_process` | Fake backend |
+| C07 | `stale_observations_are_rejected_and_nothing_is_applied` | Fake backend |
+| C09 | `targets_outside_the_allowlist_are_denied`, `sessions_end_expire_and_are_bounded` | Fake backend |
+| C10, C11 | `a_lost_helper_is_outcome_unknown_for_input`, `a_dead_helper_makes_the_computer_unavailable_and_ends_its_sessions` | Fake backend; cloud half with M3 |
+| DOC01 | `cli_reference_matches_the_binary`, `every_error_type_and_reason_is_in_the_error_reference`, `every_portos_toml_key_is_documented` | Partly: CLI, config and errors; the protocol references are not generated yet |
+| DOC02 | `relative_markdown_links_resolve` | Partly: internal links only |
+| DOC03 | `guide_walkthroughs_run` | |
+| DOC04 | `toml_examples_in_the_docs_are_valid`, `json_examples_in_the_docs_parse` | |
+| DOC05 | `cli_reference_matches_the_binary`, `every_subcommand_is_in_the_cli_guide` | |
+| DOC06 | `every_error_type_and_reason_is_in_the_error_reference` | |
+| DOC08 | `the_changelog_is_well_formed` | Partly: the format, not release notes |
 
 L3 covers the Python SDK with the system Python; the locked `uv` environment arrives with M6. L4–L7 (packages, staging, hardware, release) are not built yet. They arrive with their milestones.
 

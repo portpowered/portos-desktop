@@ -285,3 +285,71 @@ async fn config_watcher_applies_changes() {
     task.await.unwrap();
     e.rt.shutdown().await;
 }
+
+async fn power(rt: &Arc<Runtime>, target: &str) -> Value {
+    rt.resolve(target).await.unwrap().attributes["power"].clone()
+}
+
+/// F01: with no instances the runtime is ready and starts nothing.
+#[tokio::test]
+async fn f01_empty_config_is_ready_without_workers() {
+    let e = env();
+    let report = e.rt.reconcile(None).await.unwrap();
+    assert!(report.all_ok(), "{report:?}");
+    assert!(e.rt.instances().await.is_empty());
+    assert_eq!(e.rt.routes().await, [] as [portos_domain::Route; 0]);
+    assert_eq!(e.spawner.spawns(), 0);
+    e.rt.shutdown().await;
+}
+
+/// F03: two instances of one plugin get their own routes, data directories
+/// and state; a command to one never reaches the other.
+#[tokio::test]
+async fn f03_instances_of_one_plugin_are_isolated() {
+    let e = env();
+    e.th.add_mock_instance("a", "").add_mock_instance("b", "");
+    e.rt.reconcile(None).await.unwrap();
+    assert_eq!(e.spawner.spawns(), 2);
+    let a = e.rt.resolve("a/kitchen").await.unwrap();
+    let b = e.rt.resolve("b/kitchen").await.unwrap();
+    assert_ne!(a.local_route_id, b.local_route_id);
+
+    let r = e.rt.dispatch("a/kitchen", off(), json!({}), Origin::Local, None).await.unwrap();
+    assert_eq!((r.outcome, r.route.instance_id.as_str()), (Outcome::Completed, "a"));
+    let rt = e.rt.clone();
+    eventually("a/kitchen off", || {
+        let rt = rt.clone();
+        async move { power(&rt, "a/kitchen").await == "off" }
+    })
+    .await;
+    assert_eq!(power(&e.rt, "b/kitchen").await, "on");
+    assert!(e.th.home.instance_data_dir("a").join("state.json").is_file());
+    assert!(!e.th.home.instance_data_dir("b").join("state.json").exists());
+    e.rt.shutdown().await;
+}
+
+/// F05: re-enabling an instance brings back the same route IDs, and the data
+/// it kept while disabled.
+#[tokio::test]
+async fn f05_reenabled_instance_keeps_route_ids_and_data() {
+    let e = env();
+    e.th.add_mock_instance("lights", "");
+    e.rt.reconcile(None).await.unwrap();
+    let before: Vec<String> = e.rt.routes().await.into_iter().map(|r| r.local_route_id).collect();
+    e.rt.dispatch("kitchen", off(), json!({}), Origin::Local, None).await.unwrap();
+
+    e.th.add_mock_instance("lights", "enabled = false\n");
+    e.rt.reconcile(None).await.unwrap();
+    assert_eq!(e.rt.routes().await, [] as [portos_domain::Route; 0]);
+    let err = e.rt.dispatch("kitchen", off(), json!({}), Origin::Local, None).await.unwrap_err();
+    assert_eq!(err.kind(), Some("NOT_FOUND"));
+    assert!(e.th.home.instance_data_dir("lights").join("state.json").is_file());
+
+    e.th.add_mock_instance("lights", "");
+    e.rt.reconcile(None).await.unwrap();
+    let after: Vec<String> = e.rt.routes().await.into_iter().map(|r| r.local_route_id).collect();
+    assert_eq!(before, after);
+    assert_eq!(power(&e.rt, "kitchen").await, "off");
+    assert_eq!(e.spawner.spawns(), 2);
+    e.rt.shutdown().await;
+}

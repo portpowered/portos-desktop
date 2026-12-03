@@ -4,6 +4,7 @@
 //! - Relative links in the repository's Markdown files resolve.
 //! - TOML and JSON examples in the user docs are valid (DOC04).
 //! - The guides' tagged walkthroughs run from an empty home (DOC03).
+//! - The test plan coverage table in TESTING.md names tests that exist.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -690,4 +691,47 @@ fn the_changelog_is_well_formed() {
     for section in text.lines().filter_map(|l| l.strip_prefix("### ")) {
         assert!(allowed.contains(&section), "unknown changelog section `### {section}`; use one of {allowed:?}");
     }
+}
+
+fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            rust_files(&path, out);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+/// The coverage table in TESTING.md names real tests and real test-plan rows.
+#[test]
+fn the_test_plan_coverage_table_names_real_tests() {
+    let root = repo();
+    let testing = std::fs::read_to_string(root.join("docs/development/TESTING.md")).unwrap();
+    let plan = std::fs::read_to_string(root.join("docs/test-plan.md")).unwrap();
+    let mut sources = Vec::new();
+    rust_files(&root.join("crates"), &mut sources);
+    let code: String = sources.iter().map(|p| std::fs::read_to_string(p).unwrap()).collect();
+
+    let table = testing.split("### Test plan coverage").nth(1).expect("TESTING.md has a test plan coverage section");
+    let rows: Vec<&str> = table.lines().skip_while(|l| !l.starts_with('|')).take_while(|l| l.starts_with('|')).skip(2).collect();
+    assert!(rows.len() >= 20, "could not parse the coverage table: {rows:?}");
+    let mut problems = Vec::new();
+    for row in rows {
+        let cells: Vec<&str> = row.split('|').map(str::trim).collect();
+        for id in cells[1].split(", ") {
+            if !plan.contains(&format!("| {id} |")) {
+                problems.push(format!("{id} is not a row of docs/test-plan.md"));
+            }
+        }
+        let tests: Vec<&str> = cells[2].split('`').skip(1).step_by(2).collect();
+        assert!(!tests.is_empty(), "row without tests: {row}");
+        for test in tests {
+            if !code.contains(&format!("fn {test}(")) {
+                problems.push(format!("{}: no test named {test}", cells[1]));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "docs/development/TESTING.md coverage table:\n{}", problems.join("\n"));
 }
