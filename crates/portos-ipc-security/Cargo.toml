@@ -1,0 +1,45 @@
+[package]
+name = "portos-ipc-security"
+description = "OS access control for the local IPC endpoints: the one crate allowed `unsafe`, for the Win32 calls a named pipe's ACL and peer need."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[target.'cfg(windows)'.dependencies]
+tokio.workspace = true
+# Already in Cargo.lock through tokio, which uses the same version for its
+# named pipes; no download. Only the declarations below are used.
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+tokio.workspace = true
+
+# Not `workspace = true`: the workspace forbids `unsafe`, and `forbid` cannot
+# be relaxed for one module. Everything else mirrors the workspace's lints.
+# `unsafe` is denied here too, except in the `windows` module, which allows
+# it explicitly; every `unsafe` block there must say why it is sound.
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_panics_doc = "allow"
+missing_errors_doc = "allow"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"

@@ -18,7 +18,8 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> IpcStream for T {}
 pub type BoxStream = Box<dyn IpcStream>;
 
 /// Dials an endpoint (pipe name or socket path). `Ok(None)` means nothing
-/// is listening there.
+/// is listening there. On Windows a pipe that is not owned by the current
+/// user is refused (`PermissionDenied`) before anything is sent.
 pub async fn dial(name: &str) -> io::Result<Option<BoxStream>> {
     #[cfg(windows)]
     {
@@ -27,7 +28,14 @@ pub async fn dial(name: &str) -> io::Result<Option<BoxStream>> {
         const PIPE_BUSY: i32 = 231;
         for _ in 0..50 {
             match ClientOptions::new().open(name) {
-                Ok(client) => return Ok(Some(Box::new(client))),
+                Ok(client) => {
+                    // A pipe owned by another user was created by someone who
+                    // took the name first; send it nothing.
+                    if !portos_ipc_security::is_owned_by_current_user(&client)? {
+                        return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("{name} belongs to another user")));
+                    }
+                    return Ok(Some(Box::new(client)));
+                }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
                 Err(e) if e.raw_os_error() == Some(PIPE_BUSY) => tokio::time::sleep(Duration::from_millis(20)).await,
                 Err(e) => return Err(e),

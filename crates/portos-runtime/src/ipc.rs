@@ -7,10 +7,13 @@
 //! directory, and the local API also checks the peer's credentials
 //! (`SO_PEERCRED`): a connection from a user other than the socket's owner
 //! (or root) is closed unread, so a loosened file mode does not open the
-//! daemon to other users. The Windows pipe rejects remote clients and uses
-//! the default DACL (owner, SYSTEM and administrators get write access);
-//! reading the client's identity there needs Win32 calls this workspace
-//! does not make (`unsafe` is forbidden). Each accepted connection carries
+//! daemon to other users. The Windows pipe rejects remote clients and is
+//! created owned by the current user with an access list that grants that
+//! user alone ([`portos_ipc_security`]), so Windows checks the client's
+//! token when it opens the pipe: another user's process (administrators
+//! and `SYSTEM` included) cannot connect, not even to read. Clients check
+//! that the pipe they open is owned by their own user ([`dial`]), so a pipe
+//! another user created first under the same name is refused. Each accepted connection carries
 //! what the transport knows about the peer ([`PeerInfo`]); role checks for
 //! an installed service (administrator, operator, session helper) land
 //! with it (M4).
@@ -33,8 +36,8 @@ pub use portos_computer_use::transport::{BoxStream, IpcStream, dial};
 
 /// What the transport knows about the connecting process. Unix sockets
 /// report the peer's uid and pid (`SO_PEERCRED`/`getpeereid`); the Windows
-/// pipe reports nothing yet, because the client identity needs Win32 calls
-/// this workspace does not make (no `unsafe`, no Windows API crate).
+/// pipe reports the client's pid, and its access list has already checked
+/// the client's user.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PeerInfo {
     pub uid: Option<u32>,
@@ -47,8 +50,9 @@ pub struct PeerInfo {
 impl PeerInfo {
     /// Whether the peer may use an endpoint meant for its owner: on Unix, a
     /// peer of the owner's uid or root, and never a peer whose credentials
-    /// could not be read. Always true on Windows, where the pipe's DACL is
-    /// the check.
+    /// could not be read. Always true on Windows, where the pipe's access
+    /// list (the current user alone) is the check, made by Windows when the
+    /// client opens the pipe.
     #[must_use]
     pub fn is_owner_or_root(&self) -> bool {
         if cfg!(windows) {
@@ -101,7 +105,9 @@ pub fn listen(name: &str, on_connection: OnConnection, stop: CancellationToken) 
     #[cfg(windows)]
     {
         use tokio::net::windows::named_pipe::ServerOptions;
-        let mut server = ServerOptions::new().first_pipe_instance(true).reject_remote_clients(true).create(&name)?;
+        let mut first = ServerOptions::new();
+        first.first_pipe_instance(true).reject_remote_clients(true);
+        let mut server = portos_ipc_security::create_user_only(&first, &name)?;
         Ok(tokio::spawn(async move {
             loop {
                 tokio::select! {
@@ -110,7 +116,7 @@ pub fn listen(name: &str, on_connection: OnConnection, stop: CancellationToken) 
                             tracing::warn!(error = %e, "ipc accept failed");
                             continue;
                         }
-                        let next = match ServerOptions::new().reject_remote_clients(true).create(&name) {
+                        let next = match portos_ipc_security::create_user_only(ServerOptions::new().reject_remote_clients(true), &name) {
                             Ok(s) => s,
                             Err(e) => {
                                 tracing::error!(error = %e, "cannot create next pipe instance; ipc stopped");
@@ -118,7 +124,8 @@ pub fn listen(name: &str, on_connection: OnConnection, stop: CancellationToken) 
                             }
                         };
                         let connected = std::mem::replace(&mut server, next);
-                        on_connection(Box::new(connected), PeerInfo::default());
+                        let pid = portos_ipc_security::client_process_id(&connected).ok();
+                        on_connection(Box::new(connected), PeerInfo { pid, ..PeerInfo::default() });
                     }
                     () = stop.cancelled() => break,
                 }

@@ -130,6 +130,8 @@ mod tests {
             let ours = |i: &PeerInfo| i.uid == Some(uid) && i.owner_uid == Some(uid) && i.pid == Some(std::process::id());
             assert!(seen.iter().all(ours), "{seen:?}");
         }
+        #[cfg(windows)]
+        assert!(seen.iter().all(|i| i.pid == Some(std::process::id())), "the pipe names the client process: {seen:?}");
 
         remote.close().await;
         stop.cancel();

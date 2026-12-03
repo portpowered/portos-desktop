@@ -30,5 +30,8 @@ portos-testkit.workspace = true
 portos-plugin-sdk.workspace = true
 tempfile.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+portos-ipc-security.workspace = true
+
 [lints]
 workspace = true

@@ -916,6 +916,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "portos-domain",
+ "portos-ipc-security",
  "portos-jsonrpc",
  "portos-plugin-sdk",
  "serde",
@@ -948,6 +949,14 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "portos-ipc-security"
+version = "0.1.0"
+dependencies = [
+ "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1019,6 +1028,7 @@ dependencies = [
  "portos-computer-use",
  "portos-config",
  "portos-domain",
+ "portos-ipc-security",
  "portos-jsonrpc",
  "portos-media",
  "portos-plugin-host",

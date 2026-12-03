@@ -58,6 +58,7 @@ Development builds only. Nothing has been released yet.
 ### Security and privacy
 
 - On Linux and macOS the daemon and `app-server --listen unix://...` check each local connection's peer credentials and close, unread, a connection from a user other than the socket's owner or root, even if the socket's 0600 mode is loosened.
+- On Windows the daemon's pipes (the local API, the computer-use broker and `app-server --listen pipe://...`) are owned by the current user and grant only that user. The default access list they replaced also let administrators and SYSTEM connect and every user read. Clients refuse a pipe of the daemon's name that another user created first.
 - A plugin release is verified again (signature and `[artifacts]` digests) before every worker start, including restarts after a crash, so files changed after loading never run.
 - Desktop computer use is off for MCP clients until `[mcp] allow_computer_use = true`. Cloud control needs `[desktop] remote_control = true`. Both default to off.
 - The Hue plugin declares `local_network` and talks only to the configured `bridge_host`, never to the Hue cloud. Discovery sends mDNS queries only when you run `pair.py`.
