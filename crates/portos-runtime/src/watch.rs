@@ -4,6 +4,7 @@
 //! one interval: the watcher is a trigger, not the source of truth, and a
 //! lost filesystem event cannot leave the runtime stale.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -13,28 +14,41 @@ use tokio_util::sync::CancellationToken;
 
 use crate::runtime::Runtime;
 
-type Fingerprint = Vec<(String, u64, Option<SystemTime>)>;
+/// Path, size, modification time and, for configuration files, a hash of
+/// the content.
+type Fingerprint = Vec<(String, u64, Option<SystemTime>, Option<u64>)>;
 
-fn scan(dir: &Path, depth: usize, out: &mut Fingerprint) {
+fn scan(dir: &Path, depth: usize, hash_content: bool, out: &mut Fingerprint) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for e in entries.filter_map(Result::ok) {
         let path = e.path();
-        let Ok(meta) = e.metadata() else { continue };
+        // Not `DirEntry::metadata`: on Windows that comes from the directory
+        // listing, which NTFS updates lazily, so a file being rewritten can
+        // look unchanged for over a second (test plan F06).
+        let Ok(meta) = std::fs::metadata(&path) else { continue };
         if meta.is_dir() {
             if depth > 0 {
-                scan(&path, depth - 1, out);
+                scan(&path, depth - 1, hash_content, out);
             }
         } else {
-            out.push((path.display().to_string(), meta.len(), meta.modified().ok()));
+            // Config files are small; hashing them also catches two writes of
+            // the same size within one timestamp tick.
+            let content = hash_content.then(|| std::fs::read(&path).ok()).flatten().map(|bytes| {
+                let mut h = DefaultHasher::new();
+                bytes.hash(&mut h);
+                h.finish()
+            });
+            out.push((path.display().to_string(), meta.len(), meta.modified().ok(), content));
         }
     }
 }
 
 fn fingerprint(rt: &Runtime) -> Fingerprint {
     let mut fp = Vec::new();
-    scan(&rt.home().config_dir(), 2, &mut fp);
-    // plugins/<id>/<version>/plugin.toml
-    scan(&rt.home().plugins_dir(), 2, &mut fp);
+    scan(&rt.home().config_dir(), 2, true, &mut fp);
+    // plugins/<id>/<version>/plugin.toml; plugin binaries can be large, so
+    // only their size and time are compared.
+    scan(&rt.home().plugins_dir(), 2, false, &mut fp);
     fp.sort();
     fp
 }
