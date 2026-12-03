@@ -504,6 +504,29 @@ fn instances_are_disabled_enabled_and_restarted_from_the_cli() {
     assert_eq!(run(h, &["instances", "restart", "garage"]).status.code(), Some(7));
 }
 
+/// `portos plugin remove`: refused while an instance file names the
+/// release, then removes it; exit codes follow the failure.
+#[test]
+fn a_plugin_release_is_removed_only_when_no_instance_uses_it() {
+    let th = home_with_lights();
+    let h = th.home.root();
+    let o = run(h, &["plugin", "remove", "mock-light", "0.1.0"]);
+    assert_eq!(o.status.code(), Some(7), "in use");
+    assert!(stderr(&o).contains("used by lights"), "{}", stderr(&o));
+    assert!(th.home.plugin_dir("mock-light", "0.1.0").join("plugin.toml").is_file());
+    assert_eq!(run(h, &["plugin", "remove", "mock-light", ".."]).status.code(), Some(2));
+    assert_eq!(run(h, &["plugin", "remove", "mock-light", "9.9.9"]).status.code(), Some(7));
+
+    std::fs::remove_file(th.home.instances_dir().join("lights.toml")).unwrap();
+    let o = run(h, &["--json", "plugin", "remove", "mock-light", "0.1.0"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["removed"], true, "{v}");
+    assert!(!th.home.plugin_dir("mock-light", "0.1.0").exists());
+    let listed: Value = serde_json::from_slice(&run(h, &["--json", "plugin", "list"]).stdout).unwrap();
+    assert_eq!(listed, json!({"plugins": []}), "{listed}");
+}
+
 /// A connection to `app-server --listen`: its reader and its writer.
 type Listener = (BufReader<Box<dyn std::io::Read>>, Box<dyn Write>);
 

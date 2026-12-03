@@ -356,6 +356,7 @@ Usage: portos plugin [OPTIONS] <COMMAND>
 Commands:
   list     List installed plugin releases
   install  Install a plugin release from a local directory containing plugin.toml
+  remove   Remove an installed plugin release no instance file uses
   keygen   Create a plugin signing key; prints the public key for `[plugins] trusted_keys`
   sign     Sign a plugin release directory, writing its plugin.sig
   help     Print this message or the help of the given subcommand(s)
@@ -392,6 +393,24 @@ Options:
       --from <DIR>
       --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
       --force         Replace an installed release with the same version
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos plugin remove`
+
+```text
+Remove an installed plugin release no instance file uses
+
+Usage: portos plugin remove [OPTIONS] <ID> <VERSION>
+
+Arguments:
+  <ID>       Plugin ID, e.g. `philips-hue`
+  <VERSION>  The release's version
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
       --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
       --json          Print machine-readable JSON
   -h, --help          Print help

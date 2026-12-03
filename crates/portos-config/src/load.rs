@@ -263,7 +263,7 @@ pub fn load_snapshot(home: &Home) -> Result<DesiredState, ConfigIssues> {
     }
 }
 
-fn instance_files(dir: &Path, issues: &mut ConfigIssues) -> Vec<PathBuf> {
+pub(crate) fn instance_files(dir: &Path, issues: &mut ConfigIssues) -> Vec<PathBuf> {
     let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
@@ -479,7 +479,7 @@ fn contained_path(dir: &Path, rel: &str) -> Result<PathBuf, String> {
     Ok(joined)
 }
 
-fn is_safe_component(s: &str) -> bool {
+pub(crate) fn is_safe_component(s: &str) -> bool {
     s != "." && s != ".." && !s.contains(['/', '\\', ':']) && s.chars().all(|c| !c.is_control())
 }
 

@@ -134,6 +134,7 @@ The full `--help` text of every command is in the [CLI reference](../reference/c
 | `portos devices control <TARGET> <CAPABILITY> <MESSAGE> [--body JSON] [--timeout-ms N]` | Sends a capability message, e.g. `portos devices control "Living room" power turn-off`. |
 | `portos plugin list` | Installed plugin releases. |
 | `portos plugin install --from <DIR> [--force]` | Installs a release; `--force` replaces the same version. |
+| `portos plugin remove <id> <version>` | Removes an installed release. Refused (exit code 7) while any instance file names it, even one not applied yet or not valid; remove those instances or move them to another version first. A file it cannot read is exit code 3. The last known good configuration may still name the release until the next apply. |
 | `portos plugin keygen --out <FILE>` | Creates a signing key and prints its public key. |
 | `portos plugin sign --key <FILE> <DIR>` | Signs a release directory (writes `plugin.sig`). |
 | `portos doctor` | Checks the installation without changing it: configuration (including plugin trust and the Python opt-in), the installation identity, every secret an enabled instance needs, unreadable plugin releases, whether a daemon runs, and the Port OS Cloud link: the `[device_client]` addresses, a stored link that cannot be read (`fail`), and a link that Port OS Cloud cannot use because the device client is turned off or no instance is shared (`warn`). It makes no network connection. Prints `ok`, `warn` or `fail` per check, never secret values; exits 1 if any check fails. |

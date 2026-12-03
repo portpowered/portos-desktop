@@ -94,6 +94,7 @@ pub async fn run(cli: Cli) -> Result<(), Failure> {
             Ok(())
         }
         Command::Plugin(PluginCmd::Install { from, force }) => install_plugin(&home, &from, force, out),
+        Command::Plugin(PluginCmd::Remove { id, version }) => remove_plugin(&home, &id, &version, out),
         Command::Plugin(PluginCmd::Keygen { out: file }) => keygen(&file, out),
         Command::Plugin(PluginCmd::Sign { key, dir }) => sign_plugin(&key, &dir, out),
         Command::Doctor => doctor(&home, out).await,
@@ -767,6 +768,21 @@ fn install_plugin(home: &Home, from: &Path, force: bool, out: Out) -> Result<(),
     }
     std::fs::rename(&staging, &dest)?;
     out.installed(id, version, &dest, signature_json(&plugin.signature));
+    Ok(())
+}
+
+fn remove_plugin(home: &Home, id: &str, version: &str, out: Out) -> Result<(), Failure> {
+    use portos_config::RemovePluginError as E;
+    let dir = portos_config::remove_plugin(home, id, version).map_err(|e| {
+        let code = match &e {
+            E::InvalidName(_) => exit::USAGE,
+            E::NotInstalled { .. } | E::InUse { .. } => exit::TARGET,
+            E::Unreadable { .. } => exit::INVALID_CONFIG,
+            E::Io { .. } => exit::FAILURE,
+        };
+        Failure::new(code, e.to_string())
+    })?;
+    out.removed(id, version, &dir);
     Ok(())
 }
 

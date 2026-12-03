@@ -238,6 +238,14 @@ impl Out {
         print!("{}", table(&rows));
     }
 
+    pub fn removed(self, id: &str, version: &str, dir: &Path) {
+        if self.json {
+            self.print_json(&json!({"id": id, "version": version, "path": dir.display().to_string(), "removed": true}));
+        } else {
+            println!("Removed {id} {version} from {}", dir.display());
+        }
+    }
+
     pub fn installed(self, id: &str, version: &str, dir: &Path, (signature, key): (&str, Option<&str>)) {
         if self.json {
             self.print_json(&json!({"id": id, "version": version, "path": dir.display().to_string(), "signature": signature, "key": key}));

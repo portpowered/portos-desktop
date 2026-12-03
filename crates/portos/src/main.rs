@@ -195,6 +195,13 @@ pub enum PluginCmd {
         #[arg(long)]
         force: bool,
     },
+    /// Remove an installed plugin release no instance file uses.
+    Remove {
+        /// Plugin ID, e.g. `philips-hue`.
+        id: String,
+        /// The release's version.
+        version: String,
+    },
     /// Create a plugin signing key; prints the public key for `[plugins] trusted_keys`.
     Keygen {
         /// Where to write the private key. It must not exist.

@@ -17,6 +17,7 @@ mod known_good;
 mod load;
 pub mod model;
 mod plan;
+mod remove;
 mod schema;
 pub mod signing;
 mod write;
@@ -29,6 +30,7 @@ pub use load::{
     load_config, load_snapshot, read_plugin,
 };
 pub use plan::{Action, ObservedInstance, Plan, plan};
+pub use remove::{RemovePluginError, remove_plugin};
 pub use schema::validate_against_schema;
 pub use signing::SignatureStatus;
 pub use write::atomic_write;
