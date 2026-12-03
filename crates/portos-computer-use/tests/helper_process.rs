@@ -8,6 +8,7 @@
 use std::process::Stdio;
 use std::time::Duration;
 
+use portos_computer_use::broker::{Broker, PeerIdentity, Role, attach_worker};
 use portos_computer_use::fake::FIXTURE_APP;
 use portos_computer_use::{Engine, RemoteBackend, Settings};
 use portos_jsonrpc::error_codes;
@@ -121,4 +122,57 @@ async fn the_backend_must_be_named() {
         assert_eq!(out.status.code(), Some(2), "{args:?}");
         assert!(String::from_utf8_lossy(&out.stderr).contains("usage"), "{args:?}");
     }
+}
+
+fn helper_identity(session: &str) -> PeerIdentity {
+    PeerIdentity { role: Role::Helper, user: "alice".into(), session: session.into() }
+}
+
+/// The broker serves the helper process's stdio, as it will serve its pipe.
+fn broker_with_helper(broker: &Broker, identity: PeerIdentity) -> Child {
+    let mut child = spawn(&["--backend", "fake", "--session", "s1"]);
+    let stdio = tokio::io::join(child.stdout.take().unwrap(), child.stdin.take().unwrap());
+    let broker = broker.clone();
+    tokio::spawn(async move { broker.serve_connection(stdio, identity).await });
+    child
+}
+
+#[tokio::test]
+async fn a_helper_process_registers_with_the_broker_and_serves_the_attached_worker() {
+    let broker = Broker::new();
+    let mut child = broker_with_helper(&broker, helper_identity("s1"));
+    let deadline = tokio::time::Instant::now() + DEADLINE;
+    while broker.sessions().is_empty() {
+        assert!(tokio::time::Instant::now() < deadline, "the helper never registered");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let (worker_end, broker_end) = tokio::io::duplex(1024 * 1024);
+    let b = broker.clone();
+    let worker_identity = PeerIdentity { role: Role::Worker, user: "alice".into(), session: "service".into() };
+    tokio::spawn(async move { b.serve_connection(broker_end, worker_identity).await });
+    let (_, link) = attach_worker(worker_end, "s1").await.unwrap();
+    let (r, w) = tokio::io::split(link);
+    let remote = RemoteBackend::connect_streams(r, w).await.unwrap();
+    let e = Engine::new(remote.clone(), Settings::from_config(&json!({"backend": "fake", "allowed_apps": [FIXTURE_APP]})));
+    let sid = session(&e).await;
+    let o = observe(&e, &sid).await;
+    let button = element(&o, "Increment")["elementId"].clone();
+    let click = json!({"sessionId": sid, "observationId": o["observationId"], "target": target(), "elementId": button});
+    assert_eq!(e.computer_use("click", &click).await.unwrap()["status"], "executed");
+
+    // Single-use: the worker hanging up ends the helper's link, and the helper exits.
+    remote.close().await;
+    let status = tokio::time::timeout(DEADLINE, child.wait()).await.expect("helper exits after the attachment ends").unwrap();
+    assert_eq!(status.code(), Some(0));
+}
+
+#[tokio::test]
+async fn a_helper_process_refused_by_the_broker_exits_1() {
+    let broker = Broker::new();
+    let child = broker_with_helper(&broker, helper_identity("another-session"));
+    let out = tokio::time::timeout(DEADLINE, child.wait_with_output()).await.unwrap().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("refused"));
+    assert_eq!(broker.sessions(), []);
 }

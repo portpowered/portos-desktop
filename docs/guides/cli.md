@@ -13,7 +13,7 @@ cargo build --release
 # binaries: target/release/portos and target/release/portos-computer-use-worker
 ```
 
-The build also produces `portos-computer-use-helper`. Until the native user-session helper ships, it serves only the fake backend and is used by tests.
+The build also produces `portos-computer-use-helper`. Until the native user-session helper ships, it serves only the fake backend (`--backend fake`, optionally registering a login session with the broker via `--session`) and is used by tests.
 
 ## The home directory
 
