@@ -107,6 +107,14 @@ Start with `portos doctor`: it reports invalid configuration and a missing appli
 | Exit code 6 | The bridge stopped answering after it received the command. The light may have changed. | Check with `portos devices show` before retrying. |
 | Exit code 1, `does not support` | The light lacks that interface (for example color on a white-only bulb). | See `portos devices show`. |
 
+## Check a real bridge
+
+A smoke test drives the plugin against your bridge. It only reads, unless you also name a light, which it switches to the opposite state and back:
+
+```sh
+PORTOS_HUE_BRIDGE=192.168.1.20 PORTOS_HUE_KEY=$(cat <home>/private/secrets/hue/application-key) PORTOS_HUE_LIGHT="Hallway"   python -m unittest discover -s tests/python -p "test_philips_hue_physical.py" -v
+```
+
 ## Limits
 
 - The plugin uses the bridge's local API over plain HTTP on your network (Hue API v1). Discovery happens only when you run `pair.py`; the plugin itself always uses the configured `bridge_host`, so if the bridge's address changes, update `bridge_host`. A DHCP reservation on your router avoids that.
