@@ -80,10 +80,16 @@ impl LocalApi {
                 };
                 Ok(json!(rt.dispatch(&p.target, mref, body, origin, p.timeout_ms).await?))
             }
-            "cloud/status" => Ok(json!({"linked": false, "state": "unlinked"})),
-            "cloud/link" | "cloud/unlink" => Err(RpcError::new(
+            // The stored link. No client connects yet (M3), so these read and
+            // change the home; with the transport they go through the client.
+            "cloud/status" => portos_cloud::stored_status(rt.home()),
+            "cloud/unlink" => {
+                let was_linked = portos_cloud::forget(rt.home())?;
+                Ok(json!({"linked": false, "wasLinked": was_linked, "revokedAtServer": false}))
+            }
+            "cloud/link" => Err(RpcError::new(
                 error_codes::UNSUPPORTED,
-                "the Port OS Cloud device client arrives in M3 (`portos cloud link` uses the device-code flow)",
+                "linking to Port OS Cloud arrives in M3 (`portos cloud link` will use the device-code flow)",
             )),
             other => Err(RpcError::method_not_found(other)),
         }

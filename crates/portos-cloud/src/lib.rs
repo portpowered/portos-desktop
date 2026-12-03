@@ -36,6 +36,33 @@ pub use grant::{FileGrantStore, Grant, GrantStore};
 pub use outbox::{Event, Outbox, OutboxLimits};
 pub use replay::{Begin, ReplayGuard};
 
+/// `cloud/status` fields for a grant. Never includes a token.
+fn status_of(grant: Option<&Grant>) -> Value {
+    match grant {
+        Some(g) => json!({"linked": true, "state": "linked-offline", "scope": g.scope, "accessTokenExpiresAt": g.expires_at}),
+        None => json!({"linked": false, "state": "unlinked"}),
+    }
+}
+
+/// The link stored in `home`, for `cloud/status` while no client runs.
+pub fn stored_status(home: &portos_config::Home) -> Result<Value, RpcError> {
+    Ok(status_of(FileGrantStore::new(home).load()?.as_ref()))
+}
+
+/// Removes the link stored in `home`: the grant and the events waiting to
+/// be sent for it, so none reaches a later link. True if there was one; an
+/// unreadable grant counts and is removed too. The server is not told:
+/// revoking there needs the HTTP transport, so until then the computer is
+/// also removed on the Port OS website. Use [`Client::unlink`] instead
+/// while a client is running.
+pub fn forget(home: &portos_config::Home) -> Result<bool, RpcError> {
+    let store = FileGrantStore::new(home);
+    let had = !matches!(store.load(), Ok(None));
+    store.clear()?;
+    files::remove(&outbox::path(home))?;
+    Ok(had)
+}
+
 /// The pre-registered public client for the desktop app
 /// (`port1/systems/zero`). Device-code and refresh grants only, no secret.
 pub const CLIENT_ID: &str = "port1/systems/zero/oauth-clients/desktop";
@@ -274,10 +301,7 @@ impl<H: Http, S: GrantStore> Tokens<H, S> {
 
     /// `cloud/status` fields. Never includes a token.
     pub async fn status(&self) -> Value {
-        match &*self.grant.lock().await {
-            Some(g) => json!({"linked": true, "state": "linked-offline", "scope": g.scope, "accessTokenExpiresAt": g.expires_at}),
-            None => json!({"linked": false, "state": "unlinked"}),
-        }
+        status_of(self.grant.lock().await.as_ref())
     }
 
     /// A current access token, refreshed first when it is about to expire.

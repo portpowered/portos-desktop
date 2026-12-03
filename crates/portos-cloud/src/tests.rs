@@ -662,3 +662,38 @@ fn f17_the_outbox_is_bounded_coalesces_and_survives_a_restart() {
     assert_eq!(Outbox::open(&home, limits).unwrap().len(), 2);
     assert!(reopened.pending(100).is_empty(), "expired after the TTL");
 }
+
+/// F15, I12 (the local half): without a running client, the stored link is
+/// read for status and removed by unlink, with the events waiting for it.
+/// Status never includes a token.
+#[test]
+fn the_stored_link_can_be_read_and_forgotten() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = portos_config::Home::new(dir.path());
+    assert_eq!(stored_status(&home).unwrap(), json!({"linked": false, "state": "unlinked"}));
+    assert!(!forget(&home).unwrap(), "nothing to unlink");
+
+    let reply = TokenReply {
+        access_token: "secret-at".into(),
+        refresh_token: Some("secret-rt".into()),
+        token_type: None,
+        expires_in: 3600,
+        scope: Some(SCOPES.join(" ")),
+    };
+    FileGrantStore::new(&home).save(&Grant::new(&reply, &DpopKey::from_seed([3; 32]), 1000)).unwrap();
+    let event = Event::Important { route: "r".into(), name: "n".into(), body: json!({}) };
+    Outbox::open(&home, OutboxLimits::default()).unwrap().push(event, unix_now()).unwrap();
+    let status = stored_status(&home).unwrap();
+    assert_eq!(status, json!({"linked": true, "state": "linked-offline", "scope": SCOPES.join(" "), "accessTokenExpiresAt": 4600}));
+
+    assert!(forget(&home).unwrap());
+    assert_eq!(stored_status(&home).unwrap()["linked"], false);
+    assert!(Outbox::open(&home, OutboxLimits::default()).unwrap().is_empty(), "no event reaches a later link");
+
+    // An unreadable grant is an error for status, and unlink removes it.
+    let path = home.private_dir().join("cloud").join("grant.json");
+    std::fs::write(&path, "{").unwrap();
+    assert!(stored_status(&home).is_err());
+    assert!(forget(&home).unwrap());
+    assert!(!path.exists());
+}

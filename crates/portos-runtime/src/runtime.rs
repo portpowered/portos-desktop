@@ -501,7 +501,7 @@ impl Runtime {
             "routes": self.routes().await.len(),
             "cloud": {
                 "enabled": config.as_ref().is_some_and(|c| c.device_client.enabled),
-                "linked": false,
+                "linked": portos_cloud::stored_status(&self.home).is_ok_and(|s| s["linked"] == true),
             },
         })
     }

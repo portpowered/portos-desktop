@@ -64,7 +64,7 @@ pub struct Outbox {
 impl Outbox {
     /// `private/cloud/outbox.json` in the home.
     pub fn open(home: &Home, limits: OutboxLimits) -> Result<Self, RpcError> {
-        let path = home.private_dir().join("cloud").join("outbox.json");
+        let path = path(home);
         let stored = files::load(&path)?.unwrap_or_default();
         Ok(Self { path: Some(path), limits, stored })
     }
@@ -133,6 +133,10 @@ impl Outbox {
     fn persist(&self) -> Result<(), RpcError> {
         self.path.as_ref().map_or(Ok(()), |p| files::save(p, &self.stored))
     }
+}
+
+pub(crate) fn path(home: &Home) -> PathBuf {
+    home.private_dir().join("cloud").join("outbox.json")
 }
 
 fn full(message: &str) -> RpcError {

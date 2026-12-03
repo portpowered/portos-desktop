@@ -496,3 +496,40 @@ fn log_level_in_portos_toml_sets_the_default_filter() {
     std::fs::write(&cfg, text.replace("log_level = \"info\"", "log_level = \"error\"")).unwrap();
     assert!(!mcp_stderr().contains("serving on stdio"), "log_level = error hides info lines");
 }
+
+/// I12 (the local half), F15: `cloud status` reads the stored link and
+/// `cloud unlink` removes it, without a daemon and without the network. No
+/// token is ever printed. Revoking at the server waits for the transport.
+#[test]
+fn cloud_status_and_unlink_use_the_stored_link() {
+    let th = TestHome::new();
+    let h = th.home.root();
+    let status = |args: &[&str]| -> Value { serde_json::from_slice(&run(h, args).stdout).unwrap() };
+    assert_eq!(status(&["--json", "cloud", "status"])["linked"], false);
+
+    let dir = th.home.private_dir().join("cloud");
+    std::fs::create_dir_all(&dir).unwrap();
+    let grant = dir.join("grant.json");
+    let seed = format!("{}=", "A".repeat(43));
+    let stored = json!({"accessToken": "secret-at", "refreshToken": "secret-rt", "expiresAt": 4_102_444_800u64, "scope": "endpoint:read", "dpopSeed": seed});
+    std::fs::write(&grant, stored.to_string()).unwrap();
+    let o = run(h, &["--json", "cloud", "status"]);
+    assert!(o.status.success());
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!((v["linked"].clone(), v["scope"].clone()), (json!(true), json!("endpoint:read")));
+    assert_eq!(status(&["--json", "status"])["cloud"]["linked"], true);
+    for o in [run(h, &["cloud", "status"]), run(h, &["status"])] {
+        assert!(!stdout(&o).contains("secret") && !stderr(&o).contains("secret"));
+    }
+
+    let o = run(h, &["--json", "cloud", "unlink"]);
+    assert!(o.status.success());
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v, json!({"linked": false, "wasLinked": true, "revokedAtServer": false}));
+    assert!(!grant.exists());
+    assert_eq!(status(&["--json", "cloud", "status"])["linked"], false);
+    assert_eq!(status(&["--json", "cloud", "unlink"])["wasLinked"], false);
+
+    let o = run(h, &["cloud", "link"]);
+    assert_eq!(o.status.code(), Some(1), "UNSUPPORTED until the transport lands");
+}
