@@ -107,7 +107,13 @@ fn replies_and_events_use_the_uplink_envelope() {
     let body = event_body(&attr).unwrap();
     assert_eq!(body["header"], json!({"namespace": power(), "name": "report-state", "version": "1.0"}));
     assert_eq!(body["payload"], json!({"state": "off"}));
-    assert!(event_body(&Event::Attribute { route: "r".into(), name: "flat".into(), value: json!(1) }).is_none());
+    // A bare interface name reports the interface's value.
+    let bare = |value| event_body(&Event::Attribute { route: "r".into(), name: "power".into(), value }).unwrap();
+    assert_eq!(bare(json!("off"))["payload"], json!({"value": "off"}));
+    assert_eq!(bare(json!({"value": "OFF"}))["payload"], json!({"value": "OFF"}));
+    assert_eq!(bare(json!(1))["header"]["namespace"], power());
+    assert!(event_body(&Event::Attribute { route: "r".into(), name: "/x".into(), value: json!(1) }).is_none());
+    assert!(event_body(&Event::Important { route: "r".into(), name: "flat".into(), body: json!({}) }).is_none());
 
     let key = idempotency_key("reply", "cmd-1");
     assert_eq!(key.len(), 32);

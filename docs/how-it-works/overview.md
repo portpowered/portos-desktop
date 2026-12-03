@@ -81,7 +81,7 @@ A daemon or an app-server holds the connection to the Port OS device gateway whi
 
 - The runtime starts the connection after local instances have started, and local control never waits for it.
 - Commands from Port OS Cloud arrive as WebSocket frames that name a local route ID. They take the same path as local commands, with the cloud origin, so this computer decides: the instance must be published (`[cloud] publish`), the device client enabled, and for desktop plugins `[desktop] remote_control` set.
-- Replies go to the Port OS API over HTTPS (`POST /messages`), not over the socket. Device events are not sent yet. The socket carries only commands and a keep-alive ping.
+- Replies go to the Port OS API over HTTPS (`POST /messages`), not over the socket, and so does the state of published instances' devices: their last known values when the connection opens, then each change. The socket carries only commands and a keep-alive ping.
 - While the connection is down, the client backs off and retries, up to a minute apart. A refused or revoked link stops it until the link or the settings change.
 
 Port OS Cloud does not accept links from this app at the gateway yet, so against the real service the connection reports `refused`. [Connecting to Port OS Cloud](../guides/connect-to-port-os.md) explains linking, sharing and the `connection` states, and [the cloud connection](cloud-connection.md) explains how it works.

@@ -855,11 +855,21 @@ fn m03_the_daemon_holds_the_gateway_connection_and_answers_commands() {
     let routes: Value = serde_json::from_slice(&run(h, &["--no-ephemeral", "--json", "devices", "list"]).stdout).unwrap();
     let kitchen = routes["routes"].as_array().unwrap().iter().find(|r| r["displayName"] == "Kitchen").expect("the Kitchen route");
     let id = kitchen["localRouteId"].as_str().unwrap().to_owned();
+    // Shared routes' state goes up as report-state events: every route's
+    // last known values on connect, then each change.
+    let report = |value: &str| {
+        service.messages().into_iter().find(|m| {
+            m["header"]["name"] == "report-state" && m["target"]["value"] == id.as_str() && m["payload"] == json!({"value": value})
+        })
+    };
+    let snapshot = wait_for(Duration::from_secs(20), "the snapshot", || report("on"));
+    assert_eq!(snapshot["header"]["namespace"], "port1/systems/zero/capability-interfaces/power", "{snapshot}");
     gateway.send_command("cmd-1", &id, "power/turn-off", &json!({}));
     let reply =
         wait_for(Duration::from_secs(20), "the reply", || service.messages().into_iter().find(|m| m["payload"]["requestId"] == "cmd-1"));
     assert_eq!(reply["target"], json!({"type": "ROUTE", "value": id}), "{reply}");
     assert_eq!(reply["payload"]["result"]["outcome"], "completed", "{reply}");
+    wait_for(Duration::from_secs(20), "the change event", || report("off"));
     let post = service.requests().into_iter().find(|r| r.path == "/messages").unwrap();
     assert_eq!(post.authorization, Some(format!("Bearer {token}")));
     assert!(post.idempotency_key.is_some());

@@ -86,7 +86,12 @@ Events wait in the outbox, `private/cloud/outbox.json`:
 - **Coalescing.** A new value of an attribute replaces the value still waiting for that route and attribute. When the outbox is full, the oldest attribute values are dropped first. Important events are never dropped to make room: queuing one into a full outbox fails with [`OUTBOX_FULL`](../reference/errors.md#outbox_full).
 - **Sent in order.** Waiting events are sent oldest first as soon as the connection opens, then as they arrive. An event leaves the outbox once the API has answered. If the API does not answer, the event stays, and the client reconnects after a wait and tries again.
 
-Not there yet: the runtime does not put device events into the outbox, so today only command replies are sent.
+What goes into the outbox is the state of shared devices. Only routes of instances published with `[cloud] publish` are sent, and only their attributes named for one of the route's capability interfaces, such as `power`, or written as `interface/attribute`. Other attributes are the plugin's own and stay on the computer.
+
+- **On connect**, the last known values of every available shared route, so Port OS Cloud starts from the current state.
+- **On change**, each value a plugin reports with `attributes/changed`.
+
+Each value is a `report-state` message for the route and interface. Like the reply format, it is provisional.
 
 ## Reconnecting and close codes
 
@@ -120,7 +125,7 @@ If the computer is removed from your account on the Port OS website instead, thi
 
 - Port OS Cloud accepting this app's links at the gateway. Until then the connection is `refused`.
 - Declaring routes to Port OS Cloud. Publishing is only a local rule.
-- Sending device events. The outbox exists, but nothing fills it.
+- Important events from plugins (`message/publish`). Only attribute values are sent.
 - Messages from the device over the socket. Replies use `POST /messages` only.
 - Images for Port OS Cloud by URL. The media relay is not built; a remote caller must ask for inline (`BASE64`) images. See [computer use](computer-use.md#snapshots-and-media).
 - Keeping the link in the operating system's key store.

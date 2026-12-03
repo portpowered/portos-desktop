@@ -280,8 +280,98 @@ fn start(rt: &Arc<Runtime>, config: portos_config::model::DeviceClientSection) -
     let stop = tokio_util::sync::CancellationToken::new();
     let task = {
         let (client, stop) = (client.clone(), stop.clone());
-        tokio::spawn(async move { client.run(stop).await })
+        // Subscribed before the client runs, so no change is missed between
+        // the first snapshot and the first event.
+        let forward = forward_events(Arc::downgrade(rt), rt.subscribe_shared(), client.state(), client.clone(), stop.clone());
+        tokio::spawn(async move {
+            tokio::join!(client.run(stop), forward);
+        })
     };
     tracing::info!("connecting to Port OS Cloud");
     Ok(Running { client, stop, task, config })
+}
+
+/// Sends the attributes of shared routes to Port OS Cloud (architecture
+/// plan §8): every change as it happens, and every shared route's last
+/// known values each time the connection comes online, so the cloud starts
+/// from current state rather than from whatever happened while offline.
+/// The outbox coalesces, so a value is sent once even if both carry it.
+async fn forward_events(
+    rt: std::sync::Weak<Runtime>,
+    mut changes: tokio::sync::broadcast::Receiver<crate::SharedAttributes>,
+    mut state: tokio::sync::watch::Receiver<portos_cloud::State>,
+    client: Arc<DeviceClient>,
+    stop: tokio_util::sync::CancellationToken,
+) {
+    use tokio::sync::broadcast::error::RecvError;
+    loop {
+        let batch = tokio::select! {
+            () = stop.cancelled() => return,
+            changed = state.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+                if *state.borrow_and_update() != portos_cloud::State::Online {
+                    continue;
+                }
+                let Some(rt) = rt.upgrade() else { return };
+                rt.shared_snapshot().await
+            }
+            change = changes.recv() => match change {
+                Ok(change) => vec![change],
+                // Changes were dropped: the current values replace them.
+                Err(RecvError::Lagged(_)) => {
+                    let Some(rt) = rt.upgrade() else { return };
+                    rt.shared_snapshot().await
+                }
+                Err(RecvError::Closed) => return,
+            },
+        };
+        for event in batch.iter().flat_map(events) {
+            if let Err(e) = client.publish(event) {
+                tracing::warn!(error = %e.message, "cannot queue an event for Port OS Cloud");
+            }
+        }
+    }
+}
+
+/// The outbox events for one route's attributes. An attribute is sent when
+/// it is named for a capability interface the route has (`power`), or as
+/// `interface/attribute`; anything else is the plugin's own and stays local.
+fn events(shared: &crate::SharedAttributes) -> Vec<portos_cloud::Event> {
+    shared
+        .attributes
+        .iter()
+        .filter(|(name, _)| {
+            name.contains('/') || shared.interfaces.iter().any(|i| i.strip_prefix(portos_domain::CAPABILITY_PREFIX) == Some(name.as_str()))
+        })
+        .map(|(name, value)| portos_cloud::Event::Attribute { route: shared.route.clone(), name: name.clone(), value: value.clone() })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn only_attributes_of_the_routes_interfaces_are_sent() {
+        let shared = crate::SharedAttributes {
+            route: "r1".into(),
+            interfaces: vec![format!("{}power", portos_domain::CAPABILITY_PREFIX)],
+            attributes: serde_json::from_value(json!({"power": "on", "brightness": 5, "power/state": "on", "vendor": 1})).unwrap(),
+        };
+        let names: Vec<String> = events(&shared)
+            .into_iter()
+            .map(|e| match e {
+                portos_cloud::Event::Attribute { route, name, .. } => {
+                    assert_eq!(route, "r1");
+                    name
+                }
+                other @ portos_cloud::Event::Important { .. } => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(names, ["power", "power/state"]);
+    }
 }

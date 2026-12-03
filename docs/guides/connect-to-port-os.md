@@ -56,6 +56,8 @@ A new link shares nothing. Two settings decide what Port OS Cloud may control, a
 
    A running daemon applies the change before the command returns, so a request from Port OS Cloud right after `unpublish` is already refused.
 
+   While connected, the state of a shared instance's devices, such as whether a light is on, is sent to Port OS Cloud when the connection opens and whenever it changes. Nothing about an instance that is not shared is sent.
+
 Desktop control (computer use) needs a third setting, `[desktop] remote_control = true`, on top of sharing the computer-use instance. See [the configuration reference](../reference/config.md).
 
 `portos doctor` warns when the computer is linked but Port OS Cloud could reach nothing because the device client is off or no instance is shared.

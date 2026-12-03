@@ -320,16 +320,25 @@ fn reply_body(pending: &Pending, request_id: &str, result: &Result<Value, RpcErr
 }
 
 /// The `POST /messages` body for an event (provisional; see the module
-/// docs): an attribute is a `report-state` of the route, `name` being
-/// `interface/attribute`.
+/// docs). An attribute is a `report-state` of the route: `interface/name`
+/// reports `{name: value}`, and a bare interface name reports the value
+/// itself when it is an object, or `{"value": value}`. An important event
+/// is named `interface/message`.
 fn event_body(event: &Event) -> Option<Value> {
-    let (route, name, payload, report) = match event {
-        Event::Attribute { route, name, value } => (route, name, value, true),
-        Event::Important { route, name, body } => (route, name, body, false),
+    let (route, interface, message, payload) = match event {
+        Event::Attribute { route, name, value } => match name.split_once('/') {
+            Some((interface, item)) => (route, interface, "report-state", json!({ item: value })),
+            None if value.is_object() => (route, name.as_str(), "report-state", value.clone()),
+            None => (route, name.as_str(), "report-state", json!({ "value": value })),
+        },
+        Event::Important { route, name, body } => {
+            let (interface, item) = name.split_once('/')?;
+            (route, interface, item, body.clone())
+        }
     };
-    let (interface, item) = name.split_once('/')?;
-    let (message, payload) =
-        if report { ("report-state".to_owned(), json!({ item: payload })) } else { (item.to_owned(), payload.clone()) };
+    if interface.is_empty() {
+        return None;
+    }
     Some(json!({
         "header": {"namespace": format!("{CAPABILITY_PREFIX}{interface}"), "name": message, "version": VERSION},
         "target": {"type": "ROUTE", "value": route},
@@ -468,7 +477,7 @@ impl GatewaySession for WsSession {
             }
             Outbound::Event { seq, event } => {
                 let Some(body) = event_body(&event) else {
-                    tracing::debug!("dropping an event whose name is not interface/name");
+                    tracing::debug!("dropping an event that names no interface");
                     return Ok(());
                 };
                 // The body is part of the key: sequence numbers start again

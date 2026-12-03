@@ -11,7 +11,7 @@ use portos_jsonrpc::{Limits, RpcError, error_codes};
 use portos_plugin_host::{Worker, WorkerEvent, WorkerSpec};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
-use tokio::sync::{Mutex, RwLock, mpsc};
+use tokio::sync::{Mutex, RwLock, broadcast, mpsc};
 
 use crate::deps::RuntimeDeps;
 
@@ -86,6 +86,18 @@ pub struct DispatchReport {
     pub response: Option<Message>,
 }
 
+/// Attribute values of a route of an instance shared with Port OS Cloud
+/// (`[cloud] publish`), for the device client to send on (architecture
+/// plan §8). Routes of instances that are not shared never appear here.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SharedAttributes {
+    pub route: String,
+    /// The route's capability interfaces, as full namespaces.
+    pub interfaces: Vec<String>,
+    /// Changed values (an event) or all known values (a snapshot).
+    pub attributes: Map<String, Value>,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum RuntimeError {
     #[error("invalid configuration:\n{0}")]
@@ -115,6 +127,7 @@ pub struct Runtime {
     reconcile_lock: Mutex<()>,
     lanes: std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>,
     events_tx: mpsc::Sender<WorkerEvent>,
+    shared_tx: broadcast::Sender<SharedAttributes>,
     shutting_down: AtomicBool,
     started: Instant,
     linker: crate::cloud::Linker,
@@ -142,6 +155,7 @@ impl Runtime {
             reconcile_lock: Mutex::new(()),
             lanes: std::sync::Mutex::new(HashMap::new()),
             events_tx,
+            shared_tx: broadcast::channel(256).0,
             shutting_down: AtomicBool::new(false),
             started: Instant::now(),
             linker: crate::cloud::Linker::default(),
@@ -187,6 +201,30 @@ impl Runtime {
         if let Some(rt) = self.weak.upgrade() {
             self.connection.sync(&rt).await;
         }
+    }
+
+    /// Attribute changes of shared routes from now on. A receiver that lags
+    /// behind should take a fresh [`shared_snapshot`](Self::shared_snapshot).
+    #[must_use]
+    pub fn subscribe_shared(&self) -> broadcast::Receiver<SharedAttributes> {
+        self.shared_tx.subscribe()
+    }
+
+    /// The last known attributes of every available route of every shared
+    /// instance.
+    pub async fn shared_snapshot(&self) -> Vec<SharedAttributes> {
+        let records = self.records.read().await;
+        let mut out = Vec::new();
+        for (id, r) in records.iter().filter(|(_, r)| r.desired.spec.cloud.publish && r.worker.as_ref().is_some_and(|w| w.is_alive())) {
+            for wr in r.routes.iter().filter(|wr| wr.availability != Availability::Unavailable && !wr.attributes.is_empty()) {
+                out.push(SharedAttributes {
+                    route: local_route_id(&self.installation_id, id, &wr.native_id),
+                    interfaces: wr.interfaces.iter().map(|i| i.name.clone()).collect(),
+                    attributes: wr.attributes.clone(),
+                });
+            }
+        }
+        out
     }
 
     #[must_use]
@@ -569,6 +607,14 @@ impl Runtime {
                 if let Some(r) = records.get_mut(&instance_id).filter(|r| r.generation.as_deref() == Some(&generation_id))
                     && let Some(route) = r.routes.iter_mut().find(|rt| rt.native_id == change.native_id)
                 {
+                    if r.desired.spec.cloud.publish && !change.attributes.is_empty() {
+                        // No receiver (no cloud connection) is not an error.
+                        let _ = self.shared_tx.send(SharedAttributes {
+                            route: local_route_id(&self.installation_id, &instance_id, &route.native_id),
+                            interfaces: route.interfaces.iter().map(|i| i.name.clone()).collect(),
+                            attributes: change.attributes.clone(),
+                        });
+                    }
                     route.attributes.extend(change.attributes);
                 }
             }

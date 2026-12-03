@@ -632,6 +632,51 @@ async fn f21_events_from_an_old_generation_are_ignored() {
     e.rt.shutdown().await;
 }
 
+/// Only instances shared with Port OS Cloud feed the device client:
+/// their attribute changes are broadcast and their last known values are
+/// in the snapshot; an unshared instance's never are.
+#[tokio::test]
+async fn only_shared_instances_report_attributes_to_the_cloud() {
+    let e = env();
+    e.th.add_mock_instance("private", "");
+    e.th.add_mock_instance(
+        "shared",
+        "[cloud]
+publish = true
+",
+    );
+    assert!(e.rt.reconcile(None).await.unwrap().all_ok());
+    let snapshot = e.rt.shared_snapshot().await;
+    assert_eq!(snapshot.len(), 2, "{snapshot:?}");
+    assert!(snapshot.iter().all(|s| s.route.contains(":shared:") && s.attributes["power"] == "on"), "{snapshot:?}");
+
+    let mut changes = e.rt.subscribe_shared();
+    let generation = |id: &str| {
+        let rt = e.rt.clone();
+        let id = id.to_owned();
+        async move { rt.instances().await.into_iter().find(|i| i.id == id).and_then(|i| i.generation_id).unwrap() }
+    };
+    for id in ["private", "shared"] {
+        e.rt.on_event(WorkerEvent::AttributesChanged {
+            instance_id: id.into(),
+            generation_id: generation(id).await,
+            change: portos_domain::protocol::AttributesChanged {
+                instance_id: id.into(),
+                native_id: "kitchen".into(),
+                revision: 100,
+                attributes: serde_json::from_value(json!({"power": "off"})).unwrap(),
+            },
+        })
+        .await;
+    }
+    let change = changes.try_recv().unwrap();
+    assert!(change.route.ends_with(":shared:kitchen"), "{change:?}");
+    assert_eq!(change.attributes["power"], "off");
+    assert_eq!(change.interfaces, [format!("{}power", portos_domain::CAPABILITY_PREFIX)]);
+    assert!(changes.try_recv().is_err(), "the unshared instance's change was broadcast");
+    e.rt.shutdown().await;
+}
+
 /// Pins the mock worker's digest in its manifest; returns the worker path.
 fn pin_worker_digest(th: &TestHome) -> std::path::PathBuf {
     let pdir = th.home.plugin_dir("mock-light", "0.1.0");
