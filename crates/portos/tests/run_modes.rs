@@ -210,6 +210,56 @@ fn init_and_plugin_install() {
 }
 
 #[test]
+fn signed_plugins_load_only_from_trusted_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = dir.path().join("h");
+    assert!(run(&h, &["init"]).status.success());
+    let key_file = dir.path().join("signing.key");
+    let key_arg = key_file.to_str().unwrap();
+
+    let o = run(&h, &["--json", "plugin", "keygen", "--out", key_arg]);
+    assert!(o.status.success());
+    let public = serde_json::from_slice::<Value>(&o.stdout).unwrap()["publicKey"].as_str().unwrap().to_owned();
+    assert!(public.starts_with("ed25519:"));
+    assert_eq!(run(&h, &["plugin", "keygen", "--out", key_arg]).status.code(), Some(1), "keygen must not overwrite a key");
+
+    let src = home_with_lights();
+    let release = src.home.plugin_dir("mock-light", "0.1.0");
+    let o = run(&h, &["plugin", "sign", "--key", key_arg, release.to_str().unwrap()]);
+    assert!(o.status.success() && stdout(&o).contains(&public), "{}", stderr(&o));
+    assert!(run(&h, &["plugin", "install", "--from", release.to_str().unwrap()]).status.success());
+    let config = h.join("config");
+    std::fs::write(
+        config.join("instances.d/lights.toml"),
+        "schema_version = 1
+[instance]
+id = \"lights\"
+plugin = \"mock-light\"
+version = \"0.1.0\"
+",
+    )
+    .unwrap();
+
+    // Signed by a key the home does not trust yet.
+    let o = run(&h, &["config", "validate"]);
+    assert_eq!(o.status.code(), Some(3));
+    assert!(stderr(&o).contains("is signed by") || stdout(&o).contains("is signed by"));
+
+    let toml = std::fs::read_to_string(config.join("portos.toml")).unwrap();
+    std::fs::write(config.join("portos.toml"), toml.replace("trusted_keys = []", &format!("trusted_keys = [{public:?}]"))).unwrap();
+    assert!(run(&h, &["config", "validate"]).status.success());
+    let list: Value = serde_json::from_slice(&run(&h, &["--json", "plugin", "list"]).stdout).unwrap();
+    assert_eq!(list["plugins"][0]["signature"], "trusted");
+
+    // Changing an installed file breaks the signature.
+    let installed = h.join("plugins/mock-light/0.1.0");
+    std::fs::write(installed.join("extra.txt"), "x").unwrap();
+    let o = run(&h, &["config", "validate"]);
+    assert_eq!(o.status.code(), Some(3));
+    assert!(format!("{}{}", stdout(&o), stderr(&o)).contains("does not match the package contents"));
+}
+
+#[test]
 fn m01_m04_m06_daemon_serves_one_shots_and_owns_the_home() {
     let th = home_with_lights();
     let h = th.home.root();

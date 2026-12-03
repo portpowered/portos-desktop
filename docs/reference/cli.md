@@ -298,6 +298,8 @@ Usage: portos plugin [OPTIONS] <COMMAND>
 Commands:
   list     List installed plugin releases
   install  Install a plugin release from a local directory containing plugin.toml
+  keygen   Create a plugin signing key; prints the public key for `[plugins] trusted_keys`
+  sign     Sign a plugin release directory, writing its plugin.sig
   help     Print this message or the help of the given subcommand(s)
 
 Options:
@@ -332,6 +334,39 @@ Options:
       --from <DIR>
       --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
       --force         Replace an installed release with the same version
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos plugin keygen`
+
+```text
+Create a plugin signing key; prints the public key for `[plugins] trusted_keys`
+
+Usage: portos plugin keygen [OPTIONS] --out <FILE>
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --out <FILE>    Where to write the private key. It must not exist
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos plugin sign`
+
+```text
+Sign a plugin release directory, writing its plugin.sig
+
+Usage: portos plugin sign [OPTIONS] --key <FILE> <DIR>
+
+Arguments:
+  <DIR>  Release directory containing plugin.toml
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --key <FILE>    Private key file from `portos plugin keygen`
       --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
       --json          Print machine-readable JSON
   -h, --help          Print help

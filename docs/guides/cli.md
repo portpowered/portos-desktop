@@ -2,7 +2,7 @@
 
 `portos` is one binary. It is the background daemon, the administration CLI, an embedded app-server for other programs, and a local MCP server for AI coding tools. This guide covers all four.
 
-> **Status (M1–M2 development builds).** Everything here works in development builds. Not available yet: the Port OS Cloud link (`portos cloud link`, M3), plugin signatures and OS service registration (M4), and the native computer-use backend (the bundled plugin currently ships a deterministic `fake` backend for testing). Commands for those features return a clear error.
+> **Status (M1–M2 development builds).** Everything here works in development builds. Not available yet: the Port OS Cloud link (`portos cloud link`, M3), OS service registration and installers (M4), built-in Port OS release keys, and the native computer-use backend (the bundled plugin currently ships a deterministic `fake` backend for testing). Commands for those features return a clear error.
 
 ## Install
 
@@ -42,7 +42,7 @@ Install a plugin from a directory that contains `plugin.toml` and its executable
 portos plugin install --from ./computer-use
 ```
 
-Plugins are unsigned until M4, so the runtime only loads them after you opt in. In `config/portos.toml` set:
+The runtime only loads plugins signed by a key you trust (see [Plugin signatures](#plugin-signatures)). For a plugin you built yourself, either sign it or opt in to unsigned plugins in `config/portos.toml`:
 
 ```toml
 [plugins]
@@ -113,6 +113,8 @@ The full `--help` text of every command is in the [CLI reference](../reference/c
 | `portos devices control <TARGET> <CAPABILITY> <MESSAGE> [--body JSON] [--timeout-ms N]` | Sends a capability message, e.g. `portos devices control "Living room" power turn-off`. |
 | `portos plugin list` | Installed plugin releases. |
 | `portos plugin install --from <DIR> [--force]` | Installs a release; `--force` replaces the same version. |
+| `portos plugin keygen --out <FILE>` | Creates a signing key and prints its public key. |
+| `portos plugin sign --key <FILE> <DIR>` | Signs a release directory (writes `plugin.sig`). |
 | `portos cloud status \| link \| unlink` | Port OS Cloud connection (link and unlink arrive in M3). |
 
 A `<TARGET>` may be a route ID, `instance/native-id`, a native ID, or an exact display name. If a name matches more than one device, the command fails with exit code 7 and lists the candidates.
@@ -157,6 +159,31 @@ allow_computer_use = false    # offer computer use to local MCP clients
 ```
 
 MCP clients are refused computer use (exit code 8, or an MCP tool error) until `allow_computer_use = true`. The computer-use plugin also has its own allowlist. With an empty `allowed_apps`, every session is refused with `CONSENT_REQUIRED`. See [the computer-use contract](../computer-use-contract.md) for the full rules.
+
+## Plugin signatures
+
+A plugin release may carry a `plugin.sig` file: an Ed25519 signature over the SHA-256 of every other file in the release. The runtime loads a plugin only if:
+
+- its signature is valid and made by a key in `[plugins] trusted_keys`, or
+- `[plugins] allow_unsigned = true` (development only), which also admits unsigned plugins and plugins signed by other keys.
+
+A signature that does not match the files is always refused: a file was changed, added or removed after signing. `portos plugin list` shows each release as `trusted`, `untrusted` or `unsigned`.
+
+To sign plugins you build:
+
+```sh
+portos plugin keygen --out ~/portos-signing.key     # prints ed25519:...; keep the key file secret
+portos plugin sign --key ~/portos-signing.key ./my-plugin
+```
+
+Then add the printed public key on each computer that should load your plugins:
+
+```toml
+[plugins]
+trusted_keys = ["ed25519:..."]
+```
+
+Sign last: any change to the directory afterwards, including rebuilding the executable, invalidates the signature. Official Port OS release keys are not built in yet; until they are, trust is only what you list.
 
 ## Use from an AI coding tool (`portos mcp`)
 

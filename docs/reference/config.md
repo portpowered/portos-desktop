@@ -11,7 +11,8 @@ A drift test (`crates/portos-config/tests/reference_docs.rs`) fails if a key in 
 | `schema_version` | integer | required | Must be `1`. |
 | `daemon.name` | string | `"Port OS"` | Display name of this installation. |
 | `daemon.log_level` | string | `"info"` | Default log filter for `daemon`, `app-server` and `mcp` when `PORTOS_LOG` is unset. Any [`tracing` filter](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html) works, e.g. `"debug"` or `"warn,portos_runtime=debug"`. Other commands log at `warn`. |
-| `plugins.allow_unsigned` | bool | `false` | Load plugins without a signature. For development only; signatures arrive in M4. |
+| `plugins.trusted_keys` | list of strings | `[]` | Public keys (`ed25519:<base64>`) whose signed plugins load. See [plugin signatures](../guides/cli.md#plugin-signatures). Official Port OS release keys are not built in yet. |
+| `plugins.allow_unsigned` | bool | `false` | Also load unsigned plugins and plugins signed by keys not in `trusted_keys`. For development only. A signature that does not match the files is refused either way. |
 | `runtimes.python.manager` | string | `"uv"` | Python environment manager (Release 2, M6). |
 | `runtimes.python.default_version` | string | `"3.13"` | Python version for plugins that do not pin one (M6). |
 | `runtimes.python.allow_system_python` | bool | `false` | Allow a system Python instead of the managed one (M6). |
@@ -95,3 +96,15 @@ Written by plugin authors; read when an instance uses the plugin.
 | `permissions.secrets` | array of strings | `[]` | Secret names the worker may request from the host. |
 | `permissions.desktop` | bool | `false` | The worker controls the desktop; subject to the `desktop` and `mcp` policy above. |
 | `artifacts` | table | `{}` | `"relative/path" = "sha256:<hex>"`; each file is verified when the plugin loads. |
+
+## `plugins/<id>/<version>/plugin.sig`
+
+Written by `portos plugin sign`; optional. A TOML file with three keys:
+
+| Key | Meaning |
+|---|---|
+| `format` | `"portos-plugin-signature-v1"`. |
+| `key` | The signer's public key, `ed25519:<base64>`. |
+| `signature` | Base64 Ed25519 signature over the signed statement. |
+
+The signed statement is the line `portos-plugin-signature-v1`, then one line `<sha256 hex> <path>` for every file in the release except `plugin.sig`, sorted by path, with `/` separators. Symbolic links are not allowed in a signed release. Whether the key is trusted is decided by `plugins.trusted_keys`.

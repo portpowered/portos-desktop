@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use portos_config::{Home, load_snapshot, plan, read_plugin};
+use portos_config::{Home, SignatureStatus, Trust, load_snapshot, plan, read_plugin, signing};
 use serde_json::{Value, json};
 
 use crate::client::{Client, Need};
@@ -80,6 +80,8 @@ pub async fn run(cli: Cli) -> Result<(), Failure> {
             Ok(())
         }
         Command::Plugin(PluginCmd::Install { from, force }) => install_plugin(&home, &from, force, out),
+        Command::Plugin(PluginCmd::Keygen { out: file }) => keygen(&file, out),
+        Command::Plugin(PluginCmd::Sign { key, dir }) => sign_plugin(&key, &dir, out),
         Command::Cloud(CloudCmd::Status) => one_shot(&home, ne, Need::Nothing, "cloud/status", Value::Null, |v, _| out.value(v)).await,
         Command::Cloud(CloudCmd::Link) => one_shot(&home, ne, Need::Nothing, "cloud/link", Value::Null, |v, _| out.value(v)).await,
         Command::Cloud(CloudCmd::Unlink) => one_shot(&home, ne, Need::Nothing, "cloud/unlink", Value::Null, |v, _| out.value(v)).await,
@@ -157,18 +159,23 @@ async fn config_plan(home: &Home, out: Out) -> Result<(), Failure> {
 
 fn list_plugins(home: &Home) -> Vec<Value> {
     let mut found = Vec::new();
+    let trust = Trust::of_home(home);
     let Ok(ids) = std::fs::read_dir(home.plugins_dir()) else { return found };
     for id in ids.filter_map(Result::ok) {
         let Ok(versions) = std::fs::read_dir(id.path()) else { continue };
         for v in versions.filter_map(Result::ok) {
-            found.push(match read_plugin(&v.path()) {
-                Ok(p) => json!({
-                    "id": p.manifest.plugin.id,
-                    "version": p.manifest.plugin.version,
-                    "name": p.manifest.plugin.name,
-                    "signed": p.signed,
-                    "path": p.dir.display().to_string(),
-                }),
+            found.push(match read_plugin(&v.path(), &trust.keys) {
+                Ok(p) => {
+                    let (signature, key) = signature_json(&p.signature);
+                    json!({
+                        "id": p.manifest.plugin.id,
+                        "version": p.manifest.plugin.version,
+                        "name": p.manifest.plugin.name,
+                        "signature": signature,
+                        "key": key,
+                        "path": p.dir.display().to_string(),
+                    })
+                }
                 Err(e) => json!({
                     "id": id.file_name().to_string_lossy(),
                     "version": v.file_name().to_string_lossy(),
@@ -181,8 +188,50 @@ fn list_plugins(home: &Home) -> Vec<Value> {
     found
 }
 
+/// `("trusted" | "untrusted" | "unsigned", key)`.
+fn signature_json(status: &SignatureStatus) -> (&'static str, Option<&str>) {
+    match status {
+        SignatureStatus::Unsigned => ("unsigned", None),
+        SignatureStatus::Trusted { key } => ("trusted", Some(key)),
+        SignatureStatus::UntrustedKey { key } => ("untrusted", Some(key)),
+    }
+}
+
+fn keygen(file: &Path, out: Out) -> Result<(), Failure> {
+    let key = signing::generate_key().map_err(|e| Failure::new(exit::FAILURE, e))?;
+    write_private(file, signing::format_secret_key(&key).as_bytes())
+        .map_err(|e| Failure::new(exit::FAILURE, format!("{}: {e}", file.display())))?;
+    out.keygen(file, &signing::format_public_key(&key.verifying_key()));
+    Ok(())
+}
+
+/// Creates `file` (never overwriting), readable only by the owner on Unix.
+fn write_private(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(file)?.write_all(bytes)
+}
+
+fn sign_plugin(key_file: &Path, dir: &Path, out: Out) -> Result<(), Failure> {
+    let text = std::fs::read_to_string(key_file).map_err(|e| Failure::new(exit::FAILURE, format!("{}: {e}", key_file.display())))?;
+    let key = signing::parse_secret_key(&text).map_err(|e| Failure::new(exit::FAILURE, format!("{}: {e}", key_file.display())))?;
+    // Re-signing replaces the old signature; the release must be valid first.
+    match std::fs::remove_file(dir.join(signing::SIGNATURE_FILE)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+        _ => {}
+    }
+    let plugin = read_plugin(dir, &[]).map_err(|e| Failure::new(exit::FAILURE, format!("{}: {e}", dir.display())))?;
+    let public = signing::sign(dir, &key).map_err(|e| Failure::new(exit::FAILURE, format!("{}: {e}", dir.display())))?;
+    out.signed(&plugin.manifest.plugin.id, &plugin.manifest.plugin.version, &public);
+    Ok(())
+}
+
 fn install_plugin(home: &Home, from: &Path, force: bool, out: Out) -> Result<(), Failure> {
-    let plugin = read_plugin(from).map_err(|e| Failure::new(exit::FAILURE, format!("{}: {e}", from.display())))?;
+    let trust = Trust::of_home(home);
+    let plugin = read_plugin(from, &trust.keys).map_err(|e| Failure::new(exit::FAILURE, format!("{}: {e}", from.display())))?;
     let (id, version) = (&plugin.manifest.plugin.id, &plugin.manifest.plugin.version);
     portos_domain::validate_name("plugin id", id).map_err(|e| Failure::new(exit::FAILURE, e.to_string()))?;
     let dest = home.plugin_dir(id, version);
@@ -196,12 +245,12 @@ fn install_plugin(home: &Home, from: &Path, force: bool, out: Out) -> Result<(),
     let staging = parent.join(format!(".{version}.installing"));
     let _ = std::fs::remove_dir_all(&staging);
     copy_dir(from, &staging)?;
-    read_plugin(&staging).map_err(|e| Failure::new(exit::FAILURE, format!("copied plugin does not verify: {e}")))?;
+    read_plugin(&staging, &trust.keys).map_err(|e| Failure::new(exit::FAILURE, format!("copied plugin does not verify: {e}")))?;
     if dest.exists() {
         std::fs::remove_dir_all(&dest)?;
     }
     std::fs::rename(&staging, &dest)?;
-    out.installed(id, version, &dest);
+    out.installed(id, version, &dest, signature_json(&plugin.signature));
     Ok(())
 }
 

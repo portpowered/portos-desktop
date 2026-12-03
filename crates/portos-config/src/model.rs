@@ -18,8 +18,11 @@ name = "Port OS"
 log_level = "info"
 
 [plugins]
-# Only signed plugins load unless this is true. Turn it on only for
-# development with plugins you built yourself.
+# Only plugins signed by one of these keys load (`ed25519:<base64>`, as
+# printed by `portos plugin keygen`).
+trusted_keys = []
+# Load unsigned plugins and plugins signed by other keys. Turn it on only
+# for development with plugins you built yourself.
 allow_unsigned = false
 
 [device_client]
@@ -81,6 +84,9 @@ fn default_log_level() -> String {
 pub struct PluginsSection {
     #[serde(default)]
     pub allow_unsigned: bool,
+    /// Public keys (`ed25519:<base64>`) whose signed plugins load.
+    #[serde(default)]
+    pub trusted_keys: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]

@@ -110,23 +110,60 @@ fn unsigned_plugins_need_opt_in() {
     assert!(text.contains("unsigned"), "{text}");
 }
 
+fn trust_key(f: &Fixture, key: &str) {
+    let cfg = std::fs::read_to_string(f.home.config_file()).unwrap();
+    std::fs::write(f.home.config_file(), cfg.replace("trusted_keys = []", &format!("trusted_keys = [{key:?}]"))).unwrap();
+}
+
+#[test]
+fn signed_plugins_load_only_with_a_trusted_key() {
+    let f = fixture(false);
+    write_instance(&f, "a.toml", &instance("a", ""));
+    let pdir = f.home.plugin_dir("mock-light", "0.1.0");
+    let key = signing::generate_key().unwrap();
+    let public = signing::sign(&pdir, &key).unwrap();
+
+    // Signed, but by a key nobody listed.
+    let text = load_snapshot(&f.home).unwrap_err().to_string();
+    assert!(text.contains(&format!("is signed by {public}")), "{text}");
+
+    trust_key(&f, &public);
+    let s = load_snapshot(&f.home).unwrap();
+    assert_eq!(s.instances["a"].plugin.signature, SignatureStatus::Trusted { key: public });
+
+    // Tampering is fatal, even where unsigned plugins are allowed.
+    std::fs::write(pdir.join("config.schema.json"), "{}").unwrap();
+    let cfg = std::fs::read_to_string(f.home.config_file()).unwrap();
+    std::fs::write(f.home.config_file(), cfg.replace("allow_unsigned = false", "allow_unsigned = true")).unwrap();
+    let text = load_snapshot(&f.home).unwrap_err().to_string();
+    assert!(text.contains("does not match the package contents"), "{text}");
+}
+
+#[test]
+fn an_invalid_trusted_key_is_a_config_issue() {
+    let f = fixture(true);
+    trust_key(&f, "ed25519:not-a-key");
+    let text = load_snapshot(&f.home).unwrap_err().to_string();
+    assert!(text.contains("trusted_keys[0]"), "{text}");
+}
+
 #[test]
 fn rejects_escaping_executable_and_bad_digest() {
     let f = fixture(true);
     let pdir = f.home.plugin_dir("mock-light", "0.1.0");
     let manifest = MANIFEST.replace("bin/worker", "../../evil");
     std::fs::write(pdir.join("plugin.toml"), &manifest).unwrap();
-    assert!(read_plugin(&pdir).unwrap_err().contains("stay inside the plugin directory"));
+    assert!(read_plugin(&pdir, &[]).unwrap_err().contains("stay inside the plugin directory"));
 
     let exe = format!("bin/worker{}", std::env::consts::EXE_SUFFIX);
     let manifest = format!("{MANIFEST}[artifacts]\n\"{exe}\" = \"sha256:00\"\n");
     std::fs::write(pdir.join("plugin.toml"), &manifest).unwrap();
-    assert!(read_plugin(&pdir).unwrap_err().contains("digest mismatch"));
+    assert!(read_plugin(&pdir, &[]).unwrap_err().contains("digest mismatch"));
 
     let good = artifact_digest(&pdir.join(&exe)).unwrap();
     let manifest = format!("{MANIFEST}[artifacts]\n\"{exe}\" = \"{good}\"\n");
     std::fs::write(pdir.join("plugin.toml"), &manifest).unwrap();
-    assert!(read_plugin(&pdir).is_ok());
+    assert!(read_plugin(&pdir, &[]).is_ok());
 }
 
 #[test]
@@ -135,7 +172,7 @@ fn python_runtime_is_reported_as_not_yet_available() {
     let pdir = f.home.plugin_dir("mock-light", "0.1.0");
     let manifest = MANIFEST.replace("kind = \"native\"", "kind = \"python\"");
     std::fs::write(pdir.join("plugin.toml"), manifest).unwrap();
-    assert!(read_plugin(&pdir).unwrap_err().contains("M6"));
+    assert!(read_plugin(&pdir, &[]).unwrap_err().contains("M6"));
 }
 
 fn observed(entries: &[(&str, &str, bool)]) -> BTreeMap<String, ObservedInstance> {

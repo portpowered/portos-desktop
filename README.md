@@ -41,7 +41,7 @@ portos daemon                             # foreground; Ctrl-C to stop
 portos devices list
 portos devices control "Living room" power turn-off
 portos mcp                                # for Codex, Claude Code and other MCP clients
-# Coming: cloud link (M3), signed plugins and services (M4), Philips Hue (Release 2)
+# Coming: cloud link (M3), OS services and installers (M4), Philips Hue (Release 2)
 portos cloud link                         # shows a code to approve on the Port OS website
 portos plugin install philips-hue
 ```

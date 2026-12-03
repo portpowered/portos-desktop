@@ -12,10 +12,14 @@ mod load;
 pub mod model;
 mod plan;
 mod schema;
+pub mod signing;
 mod write;
 
 pub use home::{HOME_ENV, Home};
-pub use load::{ConfigIssue, ConfigIssues, DesiredInstance, DesiredState, InstalledPlugin, artifact_digest, load_snapshot, read_plugin};
+pub use load::{
+    ConfigIssue, ConfigIssues, DesiredInstance, DesiredState, InstalledPlugin, Trust, artifact_digest, load_snapshot, read_plugin,
+};
 pub use plan::{Action, ObservedInstance, Plan, plan};
 pub use schema::validate_against_schema;
+pub use signing::SignatureStatus;
 pub use write::atomic_write;

@@ -194,19 +194,44 @@ impl Out {
             println!("No plugins installed.");
             return;
         }
-        let mut rows = vec![vec!["PLUGIN".into(), "VERSION".into(), "NAME".into(), "SIGNED".into()]];
+        let mut rows = vec![vec!["PLUGIN".into(), "VERSION".into(), "NAME".into(), "SIGNATURE".into()]];
         for p in list {
             let name = p["error"].as_str().map_or_else(|| s(&p["name"]).to_owned(), |e| format!("INVALID: {e}"));
-            rows.push(vec![s(&p["id"]).into(), s(&p["version"]).into(), name, if p["signed"] == true { "yes" } else { "no" }.into()]);
+            rows.push(vec![s(&p["id"]).into(), s(&p["version"]).into(), name, s(&p["signature"]).into()]);
         }
         print!("{}", table(&rows));
     }
 
-    pub fn installed(self, id: &str, version: &str, dir: &Path) {
+    pub fn installed(self, id: &str, version: &str, dir: &Path, (signature, key): (&str, Option<&str>)) {
         if self.json {
-            self.print_json(&json!({"id": id, "version": version, "path": dir.display().to_string()}));
+            self.print_json(&json!({"id": id, "version": version, "path": dir.display().to_string(), "signature": signature, "key": key}));
         } else {
             println!("Installed {id} {version} in {}", dir.display());
+            match signature {
+                "trusted" => {}
+                "untrusted" => eprintln!(
+                    "note: signed by {}, which is not in [plugins] trusted_keys; it loads only with allow_unsigned = true",
+                    key.unwrap_or("?")
+                ),
+                _ => eprintln!("note: the plugin is unsigned; it loads only with [plugins] allow_unsigned = true"),
+            }
+        }
+    }
+
+    pub fn keygen(self, file: &Path, public: &str) {
+        if self.json {
+            self.print_json(&json!({"privateKeyFile": file.display().to_string(), "publicKey": public}));
+        } else {
+            println!("Wrote the private key to {}. Keep it secret.", file.display());
+            println!("Public key (add to [plugins] trusted_keys):\n{public}");
+        }
+    }
+
+    pub fn signed(self, id: &str, version: &str, key: &str) {
+        if self.json {
+            self.print_json(&json!({"id": id, "version": version, "key": key}));
+        } else {
+            println!("Signed {id} {version} with {key}");
         }
     }
 }

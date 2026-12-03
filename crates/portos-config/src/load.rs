@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use crate::home::Home;
 use crate::model::{InstanceFile, MANIFEST_VERSION, PluginManifest, PortosConfig, RuntimeKind, SCHEMA_VERSION};
 use crate::schema::validate_against_schema;
+use crate::signing::{self, SignatureStatus};
 
 /// One validation problem, tied to the file that caused it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,8 +55,49 @@ pub struct InstalledPlugin {
     pub manifest: PluginManifest,
     /// Absolute path of the native worker, verified to be inside `dir`.
     pub executable: PathBuf,
-    /// Signature verification ships with packaging (M4); always `false` now.
-    pub signed: bool,
+    /// Result of checking `plugin.sig` against the trusted keys.
+    pub signature: SignatureStatus,
+}
+
+impl InstalledPlugin {
+    /// Signed by a key this installation trusts.
+    #[must_use]
+    pub fn trusted(&self) -> bool {
+        matches!(self.signature, SignatureStatus::Trusted { .. })
+    }
+}
+
+/// Which plugins may load.
+#[derive(Debug, Clone, Default)]
+pub struct Trust {
+    pub keys: Vec<ed25519_dalek::VerifyingKey>,
+    pub allow_unsigned: bool,
+}
+
+impl Trust {
+    /// From `[plugins]`; invalid keys are returned as messages.
+    pub fn from_config(config: &PortosConfig) -> Result<Self, Vec<String>> {
+        let mut keys = Vec::new();
+        let mut errors = Vec::new();
+        for (i, k) in config.plugins.trusted_keys.iter().enumerate() {
+            match signing::parse_public_key(k) {
+                Ok(key) => keys.push(key),
+                Err(e) => errors.push(format!("[plugins] trusted_keys[{i}]: {e}")),
+            }
+        }
+        if errors.is_empty() { Ok(Self { keys, allow_unsigned: config.plugins.allow_unsigned }) } else { Err(errors) }
+    }
+
+    /// Best effort for commands that only inspect plugins: the home's
+    /// `portos.toml` if it parses, otherwise no trusted keys.
+    #[must_use]
+    pub fn of_home(home: &Home) -> Self {
+        std::fs::read_to_string(home.config_file())
+            .ok()
+            .and_then(|t| toml::from_str::<PortosConfig>(&t).ok())
+            .and_then(|c| Self::from_config(&c).ok())
+            .unwrap_or_default()
+    }
 }
 
 /// One configured instance, fully validated.
@@ -113,12 +155,21 @@ pub fn load_snapshot(home: &Home) -> Result<DesiredState, ConfigIssues> {
             None
         }
     };
-    let allow_unsigned = config.as_ref().is_some_and(|c| c.plugins.allow_unsigned);
+    let trust = match config.as_ref().map(Trust::from_config) {
+        Some(Ok(t)) => t,
+        Some(Err(errors)) => {
+            for e in errors {
+                issues.push(&config_file, e);
+            }
+            Trust::default()
+        }
+        None => Trust::default(),
+    };
 
     let mut instances = BTreeMap::new();
     let mut seen: BTreeMap<String, PathBuf> = BTreeMap::new();
     for file in instance_files(&home.instances_dir(), &mut issues) {
-        let Some(inst) = load_instance(home, &file, allow_unsigned, &mut issues) else { continue };
+        let Some(inst) = load_instance(home, &file, &trust, &mut issues) else { continue };
         let id = inst.id().to_owned();
         if let Some(first) = seen.get(&id) {
             issues.push(&file, format!("duplicate instance id {id:?} (also in {})", first.display()));
@@ -152,7 +203,7 @@ fn instance_files(dir: &Path, issues: &mut ConfigIssues) -> Vec<PathBuf> {
     files
 }
 
-fn load_instance(home: &Home, file: &Path, allow_unsigned: bool, issues: &mut ConfigIssues) -> Option<DesiredInstance> {
+fn load_instance(home: &Home, file: &Path, trust: &Trust, issues: &mut ConfigIssues) -> Option<DesiredInstance> {
     let text = match std::fs::read_to_string(file) {
         Ok(t) => t,
         Err(e) => {
@@ -186,7 +237,7 @@ fn load_instance(home: &Home, file: &Path, allow_unsigned: bool, issues: &mut Co
         return None;
     }
     let plugin_dir = home.plugin_dir(&spec.instance.plugin, &spec.instance.version);
-    let plugin = match read_plugin(&plugin_dir) {
+    let plugin = match read_plugin(&plugin_dir, &trust.keys) {
         Ok(p) => p,
         Err(e) => {
             issues.push(file, format!("plugin {}@{}: {e}", spec.instance.plugin, spec.instance.version));
@@ -207,11 +258,18 @@ fn load_instance(home: &Home, file: &Path, allow_unsigned: bool, issues: &mut Co
         );
         return None;
     }
-    if !plugin.signed && !allow_unsigned {
-        issues.push(file, format!(
-            "plugin {} is unsigned. Signature verification ships with packaging (M4); to load a development plugin set `[plugins] allow_unsigned = true` in portos.toml",
-            plugin.manifest.plugin.id
-        ));
+    if !plugin.trusted() && !trust.allow_unsigned {
+        let why = match &plugin.signature {
+            SignatureStatus::UntrustedKey { key } => format!("is signed by {key}, which is not in `[plugins] trusted_keys`"),
+            _ => "is unsigned".to_owned(),
+        };
+        issues.push(
+            file,
+            format!(
+                "plugin {} {why}. Add its key to `[plugins] trusted_keys`, or set `[plugins] allow_unsigned = true` to load development plugins",
+                plugin.manifest.plugin.id
+            ),
+        );
         return None;
     }
     let config = match serde_json::to_value(&spec.config) {
@@ -248,8 +306,10 @@ fn read_schema(dir: &Path, rel: &str) -> Result<Value, String> {
     serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Reads and verifies one plugin release directory.
-pub fn read_plugin(dir: &Path) -> Result<InstalledPlugin, String> {
+/// Reads and verifies one plugin release directory: manifest, executable,
+/// `[artifacts]` digests and `plugin.sig`. A signature that does not match
+/// the files is an error whatever the trust settings.
+pub fn read_plugin(dir: &Path, trusted_keys: &[ed25519_dalek::VerifyingKey]) -> Result<InstalledPlugin, String> {
     let manifest_path = dir.join("plugin.toml");
     let text = std::fs::read_to_string(&manifest_path).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => format!("not installed (no {})", manifest_path.display()),
@@ -294,7 +354,8 @@ pub fn read_plugin(dir: &Path) -> Result<InstalledPlugin, String> {
             return Err(format!("artifact {rel} digest mismatch: manifest {expected}, file {actual}"));
         }
     }
-    Ok(InstalledPlugin { dir: dir.to_path_buf(), manifest, executable, signed: false })
+    let signature = signing::verify(dir, trusted_keys)?;
+    Ok(InstalledPlugin { dir: dir.to_path_buf(), manifest, executable, signature })
 }
 
 /// Joins a manifest-relative path, rejecting absolute paths, `..`, and
@@ -331,7 +392,7 @@ fn revision(spec: &InstanceFile, manifest: &PluginManifest, config: &Value) -> S
     format!("sha256:{}", hex(&Sha256::digest(canonical.to_string().as_bytes())))
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
     bytes.iter().fold(String::with_capacity(bytes.len() * 2), |mut s, b| {
         let _ = write!(s, "{b:02x}");

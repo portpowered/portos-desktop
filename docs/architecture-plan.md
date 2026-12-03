@@ -234,6 +234,7 @@ schema_version = 1
 name = "Living Room Computer"
 log_level = "info"
 [plugins]
+trusted_keys = []          # ed25519:<base64> keys whose plugin.sig is accepted
 allow_unsigned = false
 [runtimes.python]
 manager = "uv"

@@ -132,6 +132,20 @@ pub enum PluginCmd {
         #[arg(long)]
         force: bool,
     },
+    /// Create a plugin signing key; prints the public key for `[plugins] trusted_keys`.
+    Keygen {
+        /// Where to write the private key. It must not exist.
+        #[arg(long, value_name = "FILE")]
+        out: PathBuf,
+    },
+    /// Sign a plugin release directory, writing its plugin.sig.
+    Sign {
+        /// Private key file from `portos plugin keygen`.
+        #[arg(long, value_name = "FILE")]
+        key: PathBuf,
+        /// Release directory containing plugin.toml.
+        dir: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
