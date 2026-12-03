@@ -1242,3 +1242,43 @@ speaker = true
         assert!(!stdout(&o).contains(&token) && !stderr(&o).contains(&token));
     }
 }
+
+/// M3: a new link is paired with Port OS Cloud's Port OS Device plugin
+/// before the daemon connects. The exchange is made with the link's access
+/// token and the installation ID; the refreshed token carries the auth link
+/// the gateway connection uses.
+#[test]
+fn m03_a_new_link_is_paired_before_it_connects() {
+    let th = home_with_lights();
+    let h = th.home.root();
+    let service = FakeTokenService::start();
+    service.configure(&th);
+    service.set_paired_access_token(&device_token());
+    let gateway = FakeGateway::start();
+    gateway.configure(&th);
+    set_device_client(&th, true, None);
+    let dir = th.home.private_dir().join("cloud");
+    std::fs::create_dir_all(&dir).unwrap();
+    let seed = format!("{}=", "A".repeat(43));
+    let grant = json!({"accessToken": "at-unpaired", "refreshToken": "rt-unpaired", "expiresAt": 4_102_444_800u64, "scope": "endpoint:read", "dpopSeed": seed});
+    std::fs::write(dir.join("grant.json"), grant.to_string()).unwrap();
+
+    let _daemon = start_daemon(h);
+    let upgrade = wait_for(Duration::from_secs(20), "the upgrade", || gateway.upgrades().into_iter().next());
+    assert_eq!(upgrade.authorization, Some(format!("Bearer {}", device_token())), "connected with the paired token");
+
+    let requests = service.requests();
+    let exchange = requests.iter().position(|r| r.path == "/plugin-auth-code-exchanges").expect("the pairing exchange");
+    let refresh = requests.iter().position(|r| r.form.get("grant_type").map(String::as_str) == Some("refresh_token"));
+    assert!(refresh.is_some_and(|r| r > exchange), "a refresh follows the exchange: {requests:?}");
+    let exchange = &requests[exchange];
+    assert_eq!(exchange.authorization.as_deref(), Some("Bearer at-unpaired"));
+    assert!(exchange.idempotency_key.is_some());
+    let installation: Value = serde_json::from_str(&std::fs::read_to_string(h.join("state").join("installation.json")).unwrap()).unwrap();
+    let body: Value = serde_json::from_str(&exchange.body).unwrap();
+    assert_eq!(body["principalId"], "~self");
+    assert_eq!(body["pluginId"], "port1/systems/zero/plugins/ba3ab3a3-c7ea-4eaa-90a7-4ecd28fe856f");
+    let data = &body["pluginAuthenticationData"];
+    assert_eq!((&data["deviceId"], &data["model"]), (&installation["installationId"], &json!("Port OS Desktop")), "{body}");
+    assert_eq!(requests.iter().filter(|r| r.path == "/plugin-auth-code-exchanges").count(), 1);
+}

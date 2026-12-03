@@ -41,6 +41,22 @@ impl Http for HttpsClient {
         let body = response.bytes().await.map_err(|e| describe(&e))?.to_vec();
         Ok(HttpReply { status, body })
     }
+
+    async fn post_json(&self, url: &str, body: &serde_json::Value, bearer: &str, idempotency_key: &str) -> Result<HttpReply, String> {
+        let response = self
+            .client
+            .post(url)
+            .bearer_auth(bearer)
+            .header("Idempotency-Key", idempotency_key)
+            .header("Content-Type", "application/json")
+            .body(serde_json::to_vec(body).map_err(|e| e.to_string())?)
+            .send()
+            .await
+            .map_err(|e| describe(&e))?;
+        let status = response.status().as_u16();
+        let body = response.bytes().await.map_err(|e| describe(&e))?.to_vec();
+        Ok(HttpReply { status, body })
+    }
 }
 
 /// The error and its causes on one line (reqwest's own message is terse).

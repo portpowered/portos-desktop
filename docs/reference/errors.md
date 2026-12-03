@@ -28,7 +28,7 @@ Standard JSON-RPC errors carry no `data.type`. Invalid parameters (-32602) exit 
 The instance, helper or device that should handle the request is not running or cannot be reached. Nothing was sent.
 
 - `portos instances list` shows each instance's status. An instance that failed to start is listed with the reason, and `portos doctor` reports missing keys and invalid settings.
-- Reasons: [`SESSION_UNAVAILABLE`](#session_unavailable), [`BRIDGE_UNREACHABLE`](#bridge_unreachable), [`DEVICE_UNREACHABLE`](#device_unreachable), [`CLOUD_UNREACHABLE`](#cloud_unreachable), [`CLOUD_REJECTED`](#cloud_rejected), [`UPDATE_SOURCE_UNREACHABLE`](#update_source_unreachable).
+- Reasons: [`SESSION_UNAVAILABLE`](#session_unavailable), [`BRIDGE_UNREACHABLE`](#bridge_unreachable), [`DEVICE_UNREACHABLE`](#device_unreachable), [`CLOUD_UNREACHABLE`](#cloud_unreachable), [`CLOUD_REJECTED`](#cloud_rejected), [`PAIRING_INCOMPLETE`](#pairing_incomplete), [`UPDATE_SOURCE_UNREACHABLE`](#update_source_unreachable).
 
 ### `OVERLOADED`
 
@@ -44,7 +44,7 @@ Policy refused the request before anything was done. The message names the rule.
 - a cloud command arrived without `[desktop] remote_control = true`;
 - a plugin refused the request: see the reasons below.
 
-Reasons: [`CONSENT_REQUIRED`](#consent_required), [`TARGET_NOT_ALLOWED`](#target_not_allowed), [`PERMISSION_DENIED`](#permission_denied), [`UNAUTHORIZED`](#unauthorized), [`LINK_DENIED`](#link_denied), [`GRANT_REVOKED`](#grant_revoked), [`UPDATE_SIGNATURE_INVALID`](#update_signature_invalid), [`UPDATE_EXPIRED`](#update_expired), [`UPDATE_DOWNGRADE`](#update_downgrade), [`UPDATE_CHECKSUM_MISMATCH`](#update_checksum_mismatch), [`UPDATE_TOO_LARGE`](#update_too_large), [`UPDATE_MANAGED_INSTALL`](#update_managed_install). See [Policy](../guides/cli.md#policy).
+Reasons: [`CONSENT_REQUIRED`](#consent_required), [`TARGET_NOT_ALLOWED`](#target_not_allowed), [`PERMISSION_DENIED`](#permission_denied), [`UNAUTHORIZED`](#unauthorized), [`LINK_DENIED`](#link_denied), [`GRANT_REVOKED`](#grant_revoked), [`PAIRING_REFUSED`](#pairing_refused), [`UPDATE_SIGNATURE_INVALID`](#update_signature_invalid), [`UPDATE_EXPIRED`](#update_expired), [`UPDATE_DOWNGRADE`](#update_downgrade), [`UPDATE_CHECKSUM_MISMATCH`](#update_checksum_mismatch), [`UPDATE_TOO_LARGE`](#update_too_large), [`UPDATE_MANAGED_INSTALL`](#update_managed_install). See [Policy](../guides/cli.md#policy).
 
 ### `TIMEOUT`
 
@@ -229,6 +229,14 @@ Type `UNAVAILABLE`. No reply from Port OS Cloud: no network, a proxy or a firewa
 #### `CLOUD_REJECTED`
 
 Type `UNAVAILABLE`. Port OS Cloud refused the request or sent a reply the client cannot read. `data.oauthError` has the server's error code when there is one.
+
+#### `PAIRING_REFUSED`
+
+Type `DENIED`. Port OS Cloud refused to pair this computer's link with the plugin in `[device_client] device_plugin_id`, for example because that plugin is not installed for the account. The link is kept and the connection stops as `refused`. Check `device_plugin_id`, then restart the daemon. See [pairing](../how-it-works/cloud-connection.md#pairing).
+
+#### `PAIRING_INCOMPLETE`
+
+Type `UNAVAILABLE`. Port OS Cloud accepted the pairing, but the refreshed access token still names no auth link, so there is nothing to connect through. The connection stops as `refused`; restart the daemon to try again.
 
 #### `COMMAND_EXPIRED`
 

@@ -51,13 +51,22 @@ Every part of Port OS that needs an access token gets it from one owner, so a re
 
 A new link shares nothing. `portos cloud publish <instance>` sets `[cloud] publish = true` in that instance's file, and a running daemon applies it before the command returns. See [choosing what Port OS Cloud can reach](../guides/connect-to-port-os.md#choose-what-port-os-cloud-can-reach).
 
-Publishing is a local rule that this computer checks on every remote command. Nothing is sent to Port OS Cloud when you publish: this build does not declare its routes to Port OS Cloud yet, because the cloud side for device-declared routes does not exist yet ([plan validation §4](../plan-validation.md#4-route-registration-the-owners-direction)).
+Publishing is a local rule that this computer checks on every remote command. While connected, the published instances' routes are also declared to Port OS Cloud, so they appear there as devices of this computer; see [replies and events](#replies-and-events).
+
+## Pairing
+
+A link only signs this computer in. Before the first connection, the client pairs the link with Port OS Cloud's Port OS Device plugin (`[device_client] device_plugin_id`), the plugin that takes devices which declare their own routes:
+
+1. It posts `{api_url}/plugin-auth-code-exchanges` with the access token as a Bearer token and `{principalId: "~self", pluginId, pluginAuthenticationData: {deviceId, deviceName, model}}`. `deviceId` is the installation ID, `deviceName` the computer's host name (at most 64 characters, left out when there is none) and `model` is `Port OS Desktop`. The `Idempotency-Key` is made from the link's key, so a retry is applied once and a new link pairs anew.
+2. It refreshes the token. Only the refreshed token carries the auth link the gateway and `POST /messages` need.
+
+Pairing runs again only while the access token has no auth link, so a paired link is never paired twice. A 409 (an exchange in flight, or this sign-in paired already) is followed by the refresh, which shows whether the pairing took. A refusal ([`PAIRING_REFUSED`](../reference/errors.md#pairing_refused)) or a refreshed token that still has no auth link ([`PAIRING_INCOMPLETE`](../reference/errors.md#pairing_incomplete)) stops the connection as `refused`; no network or a server error is retried after a wait. With `device_plugin_id = ""` there is no pairing.
 
 ## The gateway connection
 
 While the home is linked and `[device_client] enabled = true`, the runtime opens a WebSocket to `gateway_url`. `{authLinkId}` in the URL is replaced by the auth link named in the access token (its `https://portpowered.com/auth-link` claim), and the access token goes in the `Authorization` header.
 
-- If the access token names no auth link, the connection is `refused` without dialling. This is what happens against the real service today: Port OS Cloud does not yet give this app's links the auth link the gateway needs.
+- If the access token names no auth link even after [pairing](#pairing), the connection is `refused` without dialling.
 - Every 45 seconds the client sends the text `ping`; the gateway answers `pong`. Nothing else goes up the socket.
 - A command frame may be at most 64 KiB.
 - When `[device_client]` changes or the link changes, a running daemon starts, stops or restarts the connection to match. It follows the configuration the runtime has accepted: an edit that leaves `portos.toml` invalid is rejected like any other bad edit, and the connection keeps going with the last valid settings.
@@ -146,8 +155,8 @@ If the computer is removed from your account on the Port OS website instead, thi
 
 ## Not there yet
 
-- Port OS Cloud accepting this app's links at the gateway. Until then the connection is `refused`.
-- Pairing this computer with Port OS Cloud's Port OS Device plugin (`POST /plugin-auth-code-exchanges` after linking), and so the routes and state above reaching a real account.
+- Port OS Cloud's side of the Port OS Device plugin and its pairing in production. Until it is deployed, pairing is refused and the connection is `refused`.
+- Renaming a paired computer. Pairing sends the name once.
 - Profiles for other kinds of devices, such as lights.
 - Messages from the device over the socket. Replies use `POST /messages` only.
 - Images for Port OS Cloud by URL. The media relay is not built; a remote caller must ask for inline (`BASE64`) images. See [computer use](computer-use.md#snapshots-and-media).

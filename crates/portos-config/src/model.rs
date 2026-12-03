@@ -132,6 +132,9 @@ pub struct DeviceClientSection {
     /// The device gateway, ending in `{authLinkId}`.
     #[serde(default = "default_gateway_url")]
     pub gateway_url: String,
+    /// The Port OS Cloud plugin the link is paired with; empty: no pairing.
+    #[serde(default = "default_device_plugin_id")]
+    pub device_plugin_id: String,
 }
 
 impl Default for DeviceClientSection {
@@ -142,6 +145,7 @@ impl Default for DeviceClientSection {
             auth_url: default_auth_url(),
             api_url: default_api_url(),
             gateway_url: default_gateway_url(),
+            device_plugin_id: default_device_plugin_id(),
         }
     }
 }
@@ -157,6 +161,14 @@ pub const DEFAULT_API_URL: &str = "https://api.portoperatingsystem.com";
 
 /// Port OS Cloud's device gateway.
 pub const DEFAULT_GATEWAY_URL: &str = "wss://devices.portoperatingsystem.com/devices/{authLinkId}";
+
+/// Port OS Cloud's Port OS Device plugin, which takes devices that declare
+/// their own routes.
+pub const DEFAULT_DEVICE_PLUGIN_ID: &str = "port1/systems/zero/plugins/ba3ab3a3-c7ea-4eaa-90a7-4ecd28fe856f";
+
+fn default_device_plugin_id() -> String {
+    DEFAULT_DEVICE_PLUGIN_ID.to_owned()
+}
 
 fn default_gateway_url() -> String {
     DEFAULT_GATEWAY_URL.to_owned()

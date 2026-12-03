@@ -185,6 +185,38 @@ pub trait Http: Send + Sync + 'static {
     /// POSTs `form` as `application/x-www-form-urlencoded`, with a `DPoP`
     /// header when given.
     fn post_form(&self, url: &str, form: &[(&str, &str)], dpop: Option<&str>) -> impl Future<Output = Result<HttpReply, String>> + Send;
+
+    /// POSTs `body` as `application/json` to the REST API, with the access
+    /// token as a Bearer token and an `Idempotency-Key`.
+    fn post_json(
+        &self,
+        url: &str,
+        body: &Value,
+        bearer: &str,
+        idempotency_key: &str,
+    ) -> impl Future<Output = Result<HttpReply, String>> + Send;
+}
+
+/// What pairing tells Port OS Cloud's Port OS Device plugin about this
+/// computer (its `pluginAuthenticationData`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pairing {
+    /// The plugin to pair with, `port1/systems/zero/plugins/<uuid>`.
+    pub plugin_id: String,
+    /// The installation ID: a canonical UUID that stays with this install.
+    pub device_id: String,
+    /// The computer's name, 1 to 64 characters.
+    pub device_name: Option<String>,
+    pub model: String,
+}
+
+/// The error body of the REST API.
+#[derive(Deserialize)]
+struct ApiError {
+    #[serde(default)]
+    code: String,
+    #[serde(default)]
+    message: String,
 }
 
 fn fail(code: i64, reason: &str, message: impl Into<String>) -> RpcError {
@@ -395,6 +427,69 @@ impl<H: Http, S: GrantStore> Tokens<H, S> {
             return Ok(grant.access_token.clone());
         }
         self.refresh_locked(&mut slot).await
+    }
+
+    /// Pairs the link with Port OS Cloud's Port OS Device plugin unless its
+    /// access token already carries an auth link, and returns the access
+    /// token to connect with. Pairing is the plugin-auth code exchange
+    /// (`POST {api}/plugin-auth-code-exchanges` with the access token) and
+    /// then a refresh: only the refreshed token carries the auth link the
+    /// gateway and `/messages` need. The `Idempotency-Key` is made from the
+    /// link's DPoP key, so a retry of the same link's pairing is applied
+    /// once and a new link pairs anew. A 409 (an exchange in flight, or this
+    /// sign-in already paired) is followed by the refresh, which shows
+    /// whether the pairing took.
+    pub async fn pair(&self, pairing: &Pairing) -> Result<String, RpcError> {
+        use sha2::Digest as _;
+        use std::fmt::Write as _;
+        let token = self.access_token().await?;
+        if auth_link_of(&token).is_some() {
+            return Ok(token);
+        }
+        let pubkey = self.grant.lock().await.as_ref().ok_or_else(not_linked)?.key()?.device_pubkey();
+        let seed = format!("portos-desktop:pair:{pubkey}:{}:{}", pairing.plugin_id, pairing.device_id);
+        let key = sha2::Sha256::digest(seed.as_bytes())[..16].iter().fold(String::with_capacity(32), |mut s, b| {
+            let _ = write!(s, "{b:02x}");
+            s
+        });
+        let mut data = json!({"deviceId": pairing.device_id, "model": pairing.model});
+        if let Some(name) = &pairing.device_name {
+            data["deviceName"] = json!(name);
+        }
+        let body = json!({"principalId": "~self", "pluginId": pairing.plugin_id, "pluginAuthenticationData": data});
+        let url = format!("{}/plugin-auth-code-exchanges", self.endpoints.resource.trim_end_matches('/'));
+        let reply = self.http.post_json(&url, &body, &token, &key).await.map_err(|e| unreachable_cloud(&e))?;
+        let why = || {
+            serde_json::from_slice::<ApiError>(&reply.body)
+                .map_or_else(|_| format!("HTTP {}", reply.status), |e| format!("HTTP {} {}: {}", reply.status, e.code, e.message))
+        };
+        match reply.status {
+            200 => tracing::info!("paired with Port OS Cloud"),
+            409 => tracing::debug!(reply = %why(), "pairing in flight or already done; refreshing to see"),
+            500.. => {
+                return Err(fail(
+                    error_codes::UNAVAILABLE,
+                    "CLOUD_REJECTED",
+                    format!("Port OS Cloud could not pair this computer ({})", why()),
+                ));
+            }
+            _ => {
+                return Err(fail(
+                    error_codes::DENIED,
+                    "PAIRING_REFUSED",
+                    format!("Port OS Cloud refused to pair this computer ({}); check [device_client] device_plugin_id", why()),
+                ));
+            }
+        }
+        let fresh = self.refresh_after_unauthorized(&token).await?;
+        if auth_link_of(&fresh).is_none() {
+            return Err(fail(
+                error_codes::UNAVAILABLE,
+                "PAIRING_INCOMPLETE",
+                "Port OS Cloud paired this computer but its new access token has no auth link to connect through",
+            ));
+        }
+        Ok(fresh)
     }
 
     /// Revokes the grant where the server is reachable, then forgets it

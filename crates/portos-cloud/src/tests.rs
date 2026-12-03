@@ -34,6 +34,18 @@ struct SvcState {
     revoked: bool,
     revoke_unavailable: bool,
     offline: bool,
+    pairing: PairingState,
+}
+
+/// `/plugin-auth-code-exchanges`.
+#[derive(Default)]
+struct PairingState {
+    /// How it answers, and whether it pairs.
+    reply: (u16, bool),
+    /// Each exchange: its body, Bearer token and `Idempotency-Key`.
+    exchanges: Vec<(Value, String, String)>,
+    /// Paired: tokens issued from now on carry an auth link.
+    paired: bool,
 }
 
 struct TokenService(StdMutex<SvcState>);
@@ -54,6 +66,7 @@ fn service(poll_script: &[&'static str]) -> Svc {
         revoked: false,
         revoke_unavailable: false,
         offline: false,
+        pairing: PairingState { reply: (200, true), ..PairingState::default() },
     })))
 }
 
@@ -174,9 +187,15 @@ impl SvcState {
     fn issue(&mut self) -> HttpReply {
         self.issued += 1;
         self.refresh_token = format!("rt-{}", self.issued);
+        let access_token = if self.pairing.paired {
+            let claims = json!({crate::ws::AUTH_LINK_CLAIM: "port1/principals/p1/auth-links/l1", "n": self.issued});
+            format!("e30.{}.sig", B64URL.encode(claims.to_string()))
+        } else {
+            format!("at-{}", self.issued)
+        };
         reply(
             200,
-            &json!({"access_token": format!("at-{}", self.issued), "refresh_token": self.refresh_token, "token_type": "Bearer",
+            &json!({"access_token": access_token, "refresh_token": self.refresh_token, "token_type": "Bearer",
                     "expires_in": self.expires_in, "scope": SCOPES.join(" ")}),
         )
     }
@@ -195,6 +214,98 @@ impl Http for Svc {
             result
         }
     }
+
+    fn post_json(
+        &self,
+        url: &str,
+        body: &Value,
+        bearer: &str,
+        idempotency_key: &str,
+    ) -> impl Future<Output = Result<HttpReply, String>> + Send {
+        let mut s = self.state();
+        let result = if s.offline {
+            Err("connection refused".to_owned())
+        } else if url != format!("{RESOURCE}/plugin-auth-code-exchanges") {
+            Ok(reply(404, &json!({"code": "NOT_FOUND"})))
+        } else {
+            s.pairing.exchanges.push((body.clone(), bearer.to_owned(), idempotency_key.to_owned()));
+            let (status, pairs) = s.pairing.reply;
+            s.pairing.paired |= pairs;
+            Ok(match status {
+                200 => reply(200, &json!({"status": "SUCCEEDED", "authLinkId": "port1/principals/p1/auth-links/l1"})),
+                409 => reply(409, &json!({"family": "CONFLICT", "code": "IDEMPOTENCY_KEY_IN_FLIGHT", "message": "in flight"})),
+                other => reply(other, &json!({"family": "FORBIDDEN", "code": "FORBIDDEN", "message": "no"})),
+            })
+        };
+        async move { result }
+    }
+}
+
+fn pairing() -> Pairing {
+    Pairing {
+        plugin_id: "port1/systems/zero/plugins/ba3ab3a3-c7ea-4eaa-90a7-4ecd28fe856f".into(),
+        device_id: "7d2e4f60-1a3b-4c5d-8e9f-0a1b2c3d4e5f".into(),
+        device_name: Some("Studio PC".into()),
+        model: "Port OS Desktop".into(),
+    }
+}
+
+#[tokio::test]
+async fn pairing_exchanges_the_link_then_refreshes_for_a_token_with_an_auth_link() {
+    let f = Fixture::new(&[]);
+    let tokens = linked(&f).await;
+    let token = tokens.pair(&pairing()).await.unwrap();
+    assert!(auth_link_of(&token).is_some(), "{token}");
+    f.assert_no_violations();
+    let exchanges = f.svc.state().pairing.exchanges.clone();
+    let refreshes = f.svc.state().refreshes;
+    assert_eq!(exchanges.len(), 1);
+    let (body, bearer, key) = &exchanges[0];
+    assert_eq!(
+        body,
+        &json!({"principalId": "~self", "pluginId": "port1/systems/zero/plugins/ba3ab3a3-c7ea-4eaa-90a7-4ecd28fe856f",
+                "pluginAuthenticationData": {"deviceId": "7d2e4f60-1a3b-4c5d-8e9f-0a1b2c3d4e5f", "deviceName": "Studio PC", "model": "Port OS Desktop"}})
+    );
+    assert_eq!(bearer, "at-1", "the exchange is made with the link's access token");
+    assert!(key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()), "{key}");
+    assert_eq!(refreshes, 1);
+    assert_eq!(f.stored().unwrap().access_token, token, "the paired token is stored");
+
+    // Paired: nothing more to do, also after a restart.
+    assert_eq!(f.tokens().pair(&pairing()).await.unwrap(), token);
+    assert_eq!(f.svc.state().pairing.exchanges.len(), 1);
+}
+
+#[tokio::test]
+async fn pairing_that_is_refused_or_does_not_take_is_a_typed_error() {
+    // An exchange in flight, or a sign-in paired already: the refresh shows it took.
+    let f = Fixture::new(&[]);
+    let tokens = linked(&f).await;
+    f.svc.state().pairing.reply = (409, true);
+    assert!(auth_link_of(&tokens.pair(&pairing()).await.unwrap()).is_some());
+
+    // Refused: no refresh, and the link is kept.
+    let f = Fixture::new(&[]);
+    let tokens = linked(&f).await;
+    f.svc.state().pairing.reply = (403, false);
+    let e = tokens.pair(&pairing()).await.unwrap_err();
+    assert_eq!(reason(&e), ("DENIED", "PAIRING_REFUSED"), "{e:?}");
+    assert_eq!(f.svc.state().refreshes, 0);
+    assert!(tokens.is_linked().await);
+
+    // Accepted, but the refreshed token still has no auth link. Trying
+    // again sends the same request under the same key.
+    f.svc.state().pairing.reply = (200, false);
+    let e = tokens.pair(&pairing()).await.unwrap_err();
+    assert_eq!(reason(&e), ("UNAVAILABLE", "PAIRING_INCOMPLETE"), "{e:?}");
+    let _ = tokens.pair(&pairing()).await.unwrap_err();
+    let exchanges = f.svc.state().pairing.exchanges.clone();
+    assert_eq!(exchanges.len(), 3);
+    assert_eq!(exchanges[1].2, exchanges[2].2, "a retry reuses the key");
+
+    // A server error is not a refusal.
+    f.svc.state().pairing.reply = (503, false);
+    assert_eq!(reason(&tokens.pair(&pairing()).await.unwrap_err()), ("UNAVAILABLE", "CLOUD_REJECTED"));
 }
 
 struct Fixture {

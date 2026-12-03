@@ -1,8 +1,11 @@
 //! A fake Port OS token service over real HTTP on `127.0.0.1`, for testing
 //! the `portos` binary's cloud commands end to end without the internet.
 //! It approves the device code on the first poll and records every
-//! request. It also takes `POST /messages` (the API's uplink) with 202. DPoP proofs and form rules are verified by `portos-cloud`'s own
-//! scripted service; this one checks only what the binary must send.
+//! request. It also takes `POST /messages` (the API's uplink) with 202, and
+//! the pairing exchange (`POST /plugin-auth-code-exchanges`) with 200, after
+//! which a refresh issues the paired access token. DPoP proofs and form
+//! rules are verified by `portos-cloud`'s own scripted service; this one
+//! checks only what the binary must send.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -19,7 +22,7 @@ pub struct Request {
     pub path: String,
     pub form: BTreeMap<String, String>,
     pub dpop: bool,
-    /// The raw body (JSON for `/messages`).
+    /// The raw body (JSON for `/messages` and the pairing exchange).
     pub body: String,
     pub authorization: Option<String>,
     pub idempotency_key: Option<String>,
@@ -31,6 +34,8 @@ struct State {
     revoke_status: Option<u16>,
     device_code_error: Option<String>,
     access_token: Option<String>,
+    paired_access_token: Option<String>,
+    paired: bool,
 }
 
 /// The running service; stopped when dropped.
@@ -116,6 +121,12 @@ api_url = \"{url}\"
         lock(&self.state).access_token = Some(token.to_owned());
     }
 
+    /// The access token a refresh issues once the pairing exchange was
+    /// made (default: the same as before it).
+    pub fn set_paired_access_token(&self, token: &str) {
+        lock(&self.state).paired_access_token = Some(token.to_owned());
+    }
+
     /// The `POST /messages` bodies received so far, as JSON.
     #[must_use]
     pub fn messages(&self) -> Vec<Value> {
@@ -167,7 +178,8 @@ fn serve(stream: TcpStream, state: &Mutex<State>, url: &str) -> std::io::Result<
     let mut body = vec![0; length];
     reader.read_exact(&mut body)?;
     let body = String::from_utf8_lossy(&body).into_owned();
-    let form = if path == "/messages" { BTreeMap::new() } else { parse_form(&body) };
+    let json = path == "/messages" || path == EXCHANGES;
+    let form = if json { BTreeMap::new() } else { parse_form(&body) };
     let (status, reply) = respond(&path, &form, state, url);
     lock(state).requests.push(Request { path, form, dpop, body, authorization, idempotency_key });
     let text = reply.to_string();
@@ -180,8 +192,14 @@ fn serve(stream: TcpStream, state: &Mutex<State>, url: &str) -> std::io::Result<
     stream.flush()
 }
 
+const EXCHANGES: &str = "/plugin-auth-code-exchanges";
+
 fn respond(path: &str, form: &BTreeMap<String, String>, state: &Mutex<State>, url: &str) -> (u16, Value) {
-    let access_token = lock(state).access_token.clone().unwrap_or_else(|| "at-test".to_owned());
+    let access_token = {
+        let s = lock(state);
+        let paired = if s.paired { s.paired_access_token.clone() } else { None };
+        paired.or_else(|| s.access_token.clone()).unwrap_or_else(|| "at-test".to_owned())
+    };
     let tokens = || {
         json!({"access_token": access_token, "refresh_token": "rt-test", "token_type": "Bearer", "expires_in": 3600,
                "scope": "endpoint:read endpoint:write message:read message:send"})
@@ -200,6 +218,14 @@ fn respond(path: &str, form: &BTreeMap<String, String>, state: &Mutex<State>, ur
         "/auth/token" => (400, json!({"error": "invalid_grant"})),
         "/auth/revoke" => (lock(state).revoke_status.unwrap_or(200), json!({})),
         "/messages" => (202, json!({"receiptId": "receipt-test"})),
+        EXCHANGES => {
+            lock(state).paired = true;
+            (
+                200,
+                json!({"id": "port1/principals/p/plugin-auth-code-exchanges/e1", "etag": "\"1\"", "status": "SUCCEEDED",
+                         "authLinkId": "port1/principals/p/auth-links/l1"}),
+            )
+        }
         _ => (404, json!({"error": "not_found"})),
     }
 }

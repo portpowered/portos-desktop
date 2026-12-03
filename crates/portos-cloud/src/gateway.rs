@@ -121,6 +121,7 @@ pub struct Client<G: Gateway, H: Http, S: GrantStore, D: LocalDispatch> {
     outbox_changed: Arc<Notify>,
     state: watch::Sender<State>,
     unlinked: CancellationToken,
+    pairing: Option<crate::Pairing>,
 }
 
 struct Inner<H: Http, S: GrantStore, D: LocalDispatch> {
@@ -146,7 +147,16 @@ impl<G: Gateway, H: Http, S: GrantStore, D: LocalDispatch> Client<G, H, S, D> {
             outbox_changed: Arc::new(Notify::new()),
             state: watch::channel(State::LinkedOffline).0,
             unlinked: CancellationToken::new(),
+            pairing: None,
         }
+    }
+
+    /// Pairs the link with Port OS Cloud's Port OS Device plugin before
+    /// connecting, while its access token has no auth link ([`Tokens::pair`]).
+    #[must_use]
+    pub fn with_pairing(mut self, pairing: Option<crate::Pairing>) -> Self {
+        self.pairing = pairing;
+        self
     }
 
     #[must_use]
@@ -180,8 +190,13 @@ impl<G: Gateway, H: Http, S: GrantStore, D: LocalDispatch> Client<G, H, S, D> {
                 break;
             }
             self.state.send_replace(State::Connecting);
-            let token = match self.inner.tokens.access_token().await {
+            let token = match self.token().await {
                 Ok(t) => t,
+                // Pairing again would be refused the same way.
+                Err(e) if matches!(reason(&e), "PAIRING_REFUSED" | "PAIRING_INCOMPLETE") => {
+                    tracing::warn!(error = %e.message, "cannot pair with Port OS Cloud");
+                    return self.end(State::Refused);
+                }
                 Err(e) if reason(&e) == "GRANT_REVOKED" => return self.end(State::Revoked),
                 Err(e) if reason(&e) == "NOT_LINKED" => break,
                 Err(e) => {
@@ -265,6 +280,14 @@ impl<G: Gateway, H: Http, S: GrantStore, D: LocalDispatch> Client<G, H, S, D> {
         }
         let linked = self.inner.tokens.is_linked().await;
         self.end(if linked { State::LinkedOffline } else { State::Unlinked });
+    }
+
+    /// The access token to connect with, after pairing when it is asked for.
+    async fn token(&self) -> Result<String, RpcError> {
+        match &self.pairing {
+            Some(pairing) => self.inner.tokens.pair(pairing).await,
+            None => self.inner.tokens.access_token().await,
+        }
     }
 
     fn end(&self, state: State) {

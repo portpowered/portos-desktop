@@ -377,7 +377,8 @@ fn start(rt: &Arc<Runtime>, config: portos_config::model::DeviceClientSection) -
         Arc::new(portos_cloud::Tokens::open(portos_cloud::HttpsClient::new()?, endpoints, portos_cloud::FileGrantStore::new(home))?);
     let replay = portos_cloud::ReplayGuard::open(home)?;
     let outbox = portos_cloud::Outbox::open(home, portos_cloud::OutboxLimits::default())?;
-    let client = Arc::new(portos_cloud::Client::new(gateway, tokens, CloudDispatch(rt.clone()), replay, outbox));
+    let pairing = pairing(rt.installation_id(), &config.device_plugin_id, computer_name());
+    let client = Arc::new(portos_cloud::Client::new(gateway, tokens, CloudDispatch(rt.clone()), replay, outbox).with_pairing(pairing));
     let stop = tokio_util::sync::CancellationToken::new();
     let task = {
         let (client, stop) = (client.clone(), stop.clone());
@@ -391,6 +392,27 @@ fn start(rt: &Arc<Runtime>, config: portos_config::model::DeviceClientSection) -
     };
     tracing::info!("connecting to Port OS Cloud");
     Ok(Running { client, stop, task, config })
+}
+
+/// What pairing with `plugin_id` tells Port OS Cloud (`None` when
+/// `[device_client] device_plugin_id` is empty): the installation ID, the
+/// computer's name cut to 64 characters, and the model.
+fn pairing(installation_id: &str, plugin_id: &str, name: Option<String>) -> Option<portos_cloud::Pairing> {
+    (!plugin_id.is_empty()).then(|| portos_cloud::Pairing {
+        plugin_id: plugin_id.to_owned(),
+        device_id: installation_id.to_owned(),
+        device_name: name.map(|n| n.trim().chars().take(64).collect::<String>()).filter(|n| !n.is_empty()),
+        model: "Port OS Desktop".to_owned(),
+    })
+}
+
+/// The computer's host name, as the operating system reports it.
+fn computer_name() -> Option<String> {
+    #[cfg(windows)]
+    let name = std::env::var("COMPUTERNAME").ok();
+    #[cfg(not(windows))]
+    let name = std::fs::read_to_string("/etc/hostname").ok().or_else(|| std::env::var("HOSTNAME").ok());
+    name.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty())
 }
 
 /// Tells Port OS Cloud what this computer shares (architecture plan §8):
@@ -677,6 +699,16 @@ mod tests {
         // A light fits no profile yet.
         assert!(declaration(&route(&["LIGHT"], &["power", "brightness"], json!({}))).is_none());
         assert!(declaration(&route(&[], &["connectivity"], json!({}))).is_none(), "connectivity alone picks no profile");
+    }
+
+    #[test]
+    fn pairing_sends_the_installation_id_and_a_bounded_name() {
+        let p =
+            pairing("7d2e4f60-1a3b-4c5d-8e9f-0a1b2c3d4e5f", "port1/systems/zero/plugins/x", Some(format!(" {} ", "é".repeat(70)))).unwrap();
+        assert_eq!((p.device_id.as_str(), p.model.as_str()), ("7d2e4f60-1a3b-4c5d-8e9f-0a1b2c3d4e5f", "Port OS Desktop"));
+        assert_eq!(p.device_name.unwrap().chars().count(), 64);
+        assert_eq!(pairing("i", "port1/systems/zero/plugins/x", Some("  ".into())).unwrap().device_name, None);
+        assert!(pairing("i", "", None).is_none(), "an empty plugin ID turns pairing off");
     }
 
     #[test]
