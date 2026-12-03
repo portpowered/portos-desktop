@@ -1082,7 +1082,8 @@ impl Runtime {
                 }
             }
         });
-        let result = result?;
+        // Once a command has an ID, its error names it, for `messages/status`.
+        let result = result.map_err(|e| e.with_data("dispatchId", json!(dispatch_id)))?;
         Ok(DispatchReport { dispatch_id, route, outcome: result.outcome, response: result.response })
     }
 

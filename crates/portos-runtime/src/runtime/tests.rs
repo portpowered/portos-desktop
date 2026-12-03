@@ -288,6 +288,7 @@ async fn a_lost_command_is_outcome_unknown_and_old_ones_are_dropped() {
     assert_eq!(err.kind(), Some("OUTCOME_UNKNOWN"));
     let lost = e.rt.recent_commands().remove(0);
     assert_eq!((lost.state, lost.instance.as_str()), ("outcomeUnknown", "crashy"));
+    assert_eq!(err.data.as_ref().unwrap()["dispatchId"], lost.dispatch_id.as_str(), "the error names the command");
     for _ in 0..RECENT_COMMANDS {
         e.rt.dispatch("lights/kitchen", off(), json!({}), Origin::Local, None).await.unwrap();
     }

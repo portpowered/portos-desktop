@@ -58,7 +58,7 @@ A plugin worker or the desktop helper speaks a protocol version this `portos` do
 
 ### `OUTCOME_UNKNOWN`
 
-The command was delivered, then the worker stopped, the connection dropped or the wait ran out. **The device may have acted.** Read its state (`portos devices show <device>`) before you retry, because retrying blindly could act twice. Port OS never retries these itself.
+The command was delivered, then the worker stopped, the connection dropped or the wait ran out. **The device may have acted.** Read its state (`portos devices show <device>`) before you retry, because retrying blindly could act twice. Port OS never retries these itself. A local command's error has its `data.dispatchId`; a running daemon shows what it knows of the command with `portos devices commands <id>` (`messages/status`).
 
 Reasons: [`PARTIAL`](#partial), [`INTERRUPTED`](#interrupted). Computer use also reports `OUTCOME_UNKNOWN` as the reason when the backend failed partway through an input action.
 
