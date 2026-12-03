@@ -302,6 +302,30 @@ impl Runtime {
         Ok(plan(&desired, &self.observed().await, None))
     }
 
+    /// The configuration this runtime applied last (`config/get`):
+    /// `portos.toml` as `config` and each instance file as it was read,
+    /// with its file and revision. Both are `null` and `[]` before any was
+    /// applied; `lastKnownGood` says it is the copy from
+    /// [`reconcile_last_known_good`](Self::reconcile_last_known_good).
+    pub async fn applied_config(&self) -> Value {
+        let desired = self.last_desired.read().await;
+        let instances: Vec<Value> = desired
+            .iter()
+            .flat_map(|d| d.instances.values())
+            .map(|i| {
+                let mut v = json!(i.spec);
+                v["file"] = json!(i.file.display().to_string());
+                v["revision"] = json!(i.revision);
+                v
+            })
+            .collect();
+        json!({
+            "config": desired.as_ref().map(|d| &d.config),
+            "instances": instances,
+            "lastKnownGood": self.running_last_known_good(),
+        })
+    }
+
     /// The last successfully loaded `portos.toml`.
     pub async fn config(&self) -> Option<PortosConfig> {
         self.last_desired.read().await.as_ref().map(|d| d.config.clone())

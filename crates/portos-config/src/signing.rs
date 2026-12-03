@@ -50,6 +50,18 @@ pub enum SignatureStatus {
     UntrustedKey { key: String },
 }
 
+impl SignatureStatus {
+    /// `unsigned`, `trusted` or `untrusted`, with the signing key if any.
+    #[must_use]
+    pub fn label(&self) -> (&'static str, Option<&str>) {
+        match self {
+            SignatureStatus::Unsigned => ("unsigned", None),
+            SignatureStatus::Trusted { key } => ("trusted", Some(key)),
+            SignatureStatus::UntrustedKey { key } => ("untrusted", Some(key)),
+        }
+    }
+}
+
 /// Parses `ed25519:<base64>`.
 pub fn parse_public_key(text: &str) -> Result<VerifyingKey, String> {
     let b64 = text.trim().strip_prefix(KEY_PREFIX).ok_or_else(|| format!("public key must start with {KEY_PREFIX:?}"))?;

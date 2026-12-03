@@ -22,6 +22,8 @@ This page is written by hand. A drift test (`crates/portos/tests/docs.rs`) fails
 | `config/validate`, `config/plan` | — | validation, plan |
 | `config/apply` (alias `config/reload`) | — | reconcile report |
 | `instances/list` | — | `{instances}` |
+| `config/get` | — | `{config, instances, lastKnownGood}`: the configuration the runtime applied last, which may differ from the files until the next apply. `config` is `portos.toml` (`null` before any was applied); each instance is its file as read, with `file` and `revision` |
+| `plugins/list` | — | `{plugins}`: each installed release as `{id, version, name, signature, key, path}` (`signature` is `trusted`, `untrusted` or `unsigned`), or `{id, version, error, path}` for one that does not load, as `portos plugin list --json` prints them |
 | `instances/enable`, `instances/disable` | `{instance}` | `{instance, enabled, changed, applied}`; sets `[instance] enabled` in the instance file. `applied` is `true` when a daemon or app-server applied it before answering |
 | `instances/restart` | `{instance}` | `{instance}`; stops the instance's worker, if any, and starts a new generation from the applied configuration. `UNAVAILABLE` in a one-shot runtime or when it does not start, `NOT_FOUND` for an unknown instance, `CONFLICT` ([`INSTANCE_DISABLED`](errors.md#instance_disabled)) for a disabled one |
 | `endpoints/list` (alias `routes/list`) | — | `{routes}` |

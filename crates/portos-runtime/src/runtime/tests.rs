@@ -1236,6 +1236,35 @@ async fn instances_are_disabled_enabled_and_restarted() {
     e.rt.shutdown().await;
 }
 
+/// `plugins/list` and `config/get` for a host program, such as the desktop
+/// app, that cannot read the home itself.
+#[tokio::test]
+async fn the_local_api_lists_plugins_and_the_applied_configuration() {
+    let e = env();
+    let api = LocalApi::new(e.rt.clone(), CancellationToken::new());
+    let v = api.call("config/get", Value::Null).await.unwrap();
+    assert_eq!(v, json!({"config": null, "instances": [], "lastKnownGood": false}));
+
+    e.th.add_mock_instance("lights", "[config]\ndispatch_delay_ms = 0\n");
+    assert!(e.rt.reconcile(None).await.unwrap().all_ok());
+    // An edit not applied yet is not in it.
+    e.th.add_mock_instance("lights", "[config]\ndispatch_delay_ms = 5\n");
+    let v = api.call("config/get", Value::Null).await.unwrap();
+    assert_eq!(v["config"]["schema_version"], 1, "{v}");
+    let lights = &v["instances"][0];
+    assert_eq!(lights["instance"]["id"], "lights", "{v}");
+    assert_eq!(lights["config"]["dispatch_delay_ms"], 0, "{v}");
+    assert_eq!(lights["revision"], json!(e.rt.instances().await[0].revision), "{v}");
+    assert!(lights["file"].as_str().unwrap().ends_with("lights.toml"), "{v}");
+
+    let v = api.call("plugins/list", Value::Null).await.unwrap();
+    let plugins = v["plugins"].as_array().unwrap();
+    assert_eq!(plugins.len(), 1, "{v}");
+    assert_eq!((&plugins[0]["id"], &plugins[0]["version"]), (&json!("mock-light"), &json!("0.1.0")), "{v}");
+    assert!(plugins[0]["signature"].is_string(), "{v}");
+    e.rt.shutdown().await;
+}
+
 /// Waits until `cloud/status` satisfies `ok`; the token service is polled
 /// once a second, so this allows several polls.
 async fn cloud_status_until(api: &LocalApi, what: &str, ok: impl Fn(&Value) -> bool) -> Value {

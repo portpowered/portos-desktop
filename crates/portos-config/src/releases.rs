@@ -1,8 +1,52 @@
-//! Removing an installed plugin release (`portos plugin remove`).
+//! Installed plugin releases: listing them (`portos plugin list`,
+//! `plugins/list`) and removing one (`portos plugin remove`).
 
 use std::path::{Path, PathBuf};
 
-use crate::Home;
+use serde_json::{Value, json};
+
+use crate::{Home, Trust, read_plugin};
+
+/// Every release under `plugins/`, checked against the home's trusted
+/// keys: `{id, version, name, signature, key, path}`, or `{id, version,
+/// error, path}` for one that does not load. Directories left by an
+/// interrupted install or removal (names starting with `.`) are skipped.
+#[must_use]
+pub fn installed_plugins(home: &Home) -> Vec<Value> {
+    let mut found = Vec::new();
+    let trust = Trust::of_home(home);
+    let visible = |e: &std::fs::DirEntry| !e.file_name().to_string_lossy().starts_with('.');
+    let Ok(ids) = std::fs::read_dir(home.plugins_dir()) else { return found };
+    let mut ids: Vec<_> = ids.filter_map(Result::ok).filter(visible).collect();
+    ids.sort_by_key(std::fs::DirEntry::file_name);
+    for id in ids {
+        let Ok(versions) = std::fs::read_dir(id.path()) else { continue };
+        let mut versions: Vec<_> = versions.filter_map(Result::ok).filter(visible).collect();
+        versions.sort_by_key(std::fs::DirEntry::file_name);
+        for v in versions {
+            found.push(match read_plugin(&v.path(), &trust.keys) {
+                Ok(p) => {
+                    let (signature, key) = p.signature.label();
+                    json!({
+                        "id": p.manifest.plugin.id,
+                        "version": p.manifest.plugin.version,
+                        "name": p.manifest.plugin.name,
+                        "signature": signature,
+                        "key": key,
+                        "path": p.dir.display().to_string(),
+                    })
+                }
+                Err(e) => json!({
+                    "id": id.file_name().to_string_lossy(),
+                    "version": v.file_name().to_string_lossy(),
+                    "error": e,
+                    "path": v.path().display().to_string(),
+                }),
+            });
+        }
+    }
+    found
+}
 
 /// Why a plugin release was not removed. Nothing was changed.
 #[derive(Debug, thiserror::Error)]
@@ -118,6 +162,16 @@ mod tests {
         std::fs::remove_file(home.instances_dir().join("b.toml")).unwrap();
         remove_plugin(&home, "lamp", "1.0.0").unwrap();
         assert!(!home.plugins_dir().join("lamp").exists(), "the empty plugin directory goes too");
+    }
+
+    #[test]
+    fn leftovers_of_an_interrupted_install_are_not_listed() {
+        let (_d, home) = home();
+        std::fs::create_dir_all(home.plugins_dir().join("lamp/.3.0.0.installing")).unwrap();
+        let listed = installed_plugins(&home);
+        let versions: Vec<_> = listed.iter().map(|p| p["version"].as_str().unwrap()).collect();
+        assert_eq!(versions, ["1.0.0", "2.0.0"], "{listed:?}");
+        assert!(listed.iter().all(|p| p["error"].is_string()), "the test releases have no valid manifest: {listed:?}");
     }
 
     #[test]

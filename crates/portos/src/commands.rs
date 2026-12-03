@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use portos_config::{Home, SignatureStatus, Trust, load_snapshot, plan, read_plugin, signing};
+use portos_config::{Home, Trust, load_snapshot, plan, read_plugin, signing};
 use portos_runtime::{FileSecrets, ipc, read_installation_id};
 use serde_json::{Value, json};
 
@@ -90,7 +90,7 @@ pub async fn run(cli: Cli) -> Result<(), Failure> {
             one_shot(&home, ne, need, "message/dispatch", params, |v, _| out.dispatch(v)).await
         }
         Command::Plugin(PluginCmd::List) => {
-            out.plugins(&list_plugins(&home));
+            out.plugins(&portos_config::installed_plugins(&home));
             Ok(())
         }
         Command::Plugin(PluginCmd::Install { from, force }) => install_plugin(&home, &from, force, out),
@@ -557,46 +557,7 @@ async fn config_plan(home: &Home, out: Out) -> Result<(), Failure> {
     }
 }
 
-fn list_plugins(home: &Home) -> Vec<Value> {
-    let mut found = Vec::new();
-    let trust = Trust::of_home(home);
-    let Ok(ids) = std::fs::read_dir(home.plugins_dir()) else { return found };
-    for id in ids.filter_map(Result::ok) {
-        let Ok(versions) = std::fs::read_dir(id.path()) else { continue };
-        for v in versions.filter_map(Result::ok) {
-            found.push(match read_plugin(&v.path(), &trust.keys) {
-                Ok(p) => {
-                    let (signature, key) = signature_json(&p.signature);
-                    json!({
-                        "id": p.manifest.plugin.id,
-                        "version": p.manifest.plugin.version,
-                        "name": p.manifest.plugin.name,
-                        "signature": signature,
-                        "key": key,
-                        "path": p.dir.display().to_string(),
-                    })
-                }
-                Err(e) => json!({
-                    "id": id.file_name().to_string_lossy(),
-                    "version": v.file_name().to_string_lossy(),
-                    "error": e,
-                    "path": v.path().display().to_string(),
-                }),
-            });
-        }
-    }
-    found
-}
-
 /// `("trusted" | "untrusted" | "unsigned", key)`.
-fn signature_json(status: &SignatureStatus) -> (&'static str, Option<&str>) {
-    match status {
-        SignatureStatus::Unsigned => ("unsigned", None),
-        SignatureStatus::Trusted { key } => ("trusted", Some(key)),
-        SignatureStatus::UntrustedKey { key } => ("untrusted", Some(key)),
-    }
-}
-
 fn keygen(file: &Path, out: Out) -> Result<(), Failure> {
     let key = signing::generate_key().map_err(|e| Failure::new(exit::FAILURE, e))?;
     write_private(file, signing::format_secret_key(&key).as_bytes())
@@ -654,7 +615,7 @@ async fn doctor(home: &Home, out: Out) -> Result<(), Failure> {
             add("cloud", status, message);
         }
     }
-    for p in list_plugins(home).iter().filter(|p| p.get("error").is_some()) {
+    for p in portos_config::installed_plugins(home).iter().filter(|p| p.get("error").is_some()) {
         add("plugins", "warn", format!("{} {}: {}", s(&p["id"]), s(&p["version"]), s(&p["error"])));
     }
     match ipc::connect(home).await {
@@ -767,7 +728,7 @@ fn install_plugin(home: &Home, from: &Path, force: bool, out: Out) -> Result<(),
         std::fs::remove_dir_all(&dest)?;
     }
     std::fs::rename(&staging, &dest)?;
-    out.installed(id, version, &dest, signature_json(&plugin.signature));
+    out.installed(id, version, &dest, plugin.signature.label());
     Ok(())
 }
 

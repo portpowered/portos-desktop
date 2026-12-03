@@ -51,6 +51,14 @@ impl LocalApi {
                 Err(issues) => json!({"valid": false, "issues": issues_json(&issues)}),
             }),
             "config/plan" => rt.plan().await.map(|p| json!(p)).map_err(config_error),
+            "config/get" => Ok(rt.applied_config().await),
+            "plugins/list" => {
+                let home = rt.home().clone();
+                let plugins = tokio::task::spawn_blocking(move || portos_config::installed_plugins(&home))
+                    .await
+                    .map_err(|e| RpcError::internal(format!("plugin listing failed: {e}")))?;
+                Ok(json!({"plugins": plugins}))
+            }
             "config/apply" | "config/reload" => rt.reconcile(None).await.map(|r| json!(r)).map_err(config_error),
             "instances/list" => Ok(json!({"instances": rt.instances().await})),
             "instances/enable" | "instances/disable" => {
