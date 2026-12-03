@@ -47,6 +47,10 @@ CHANGELOG = """# Changelog
 """
 
 
+COMMIT = "0123456789abcdef0123456789abcdef01234567"
+REPOSITORY = "https://github.com/example/portos-desktop"
+
+
 def run(*args):
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -139,11 +143,12 @@ class CollectAndManifest(unittest.TestCase):
         release.collect(self.dist, self.sources)
         for target in self.targets:
             self.write_gates(target)
-        code, _, err = run("manifest", str(self.dist), "--gates", str(self.gates), "--commit", "abc123", "--version", "1.2.0")
+        self.assertEqual(run("provenance", str(self.dist), "--commit", COMMIT, "--repository", REPOSITORY, "--ref", "refs/tags/v1.2.0")[0], 0)
+        code, _, err = run("manifest", str(self.dist), "--gates", str(self.gates), "--commit", COMMIT, "--version", "1.2.0")
         self.assertEqual(code, 0, err)
         evidence = json.loads((self.dist / "evidence.json").read_text(encoding="utf-8"))
         self.assertTrue(evidence["passed"])
-        self.assertEqual(evidence["commit"], "abc123")
+        self.assertEqual(evidence["commit"], COMMIT)
         self.assertEqual({a["target"] for a in evidence["artifacts"]}, set(self.targets))
         self.assertTrue(all(not a["signed"] and len(a["sha256"]) == 64 for a in evidence["artifacts"]))
         # Each target's SBOM is recorded by kind and named in `sbom`.
@@ -153,6 +158,8 @@ class CollectAndManifest(unittest.TestCase):
         self.assertIn("installers", evidence["notShipped"]["install"])
         self.assertNotIn("install", evidence["gates"]["windows-x64"])
         self.assertIsNone(evidence["approval"])
+        self.assertEqual(evidence["provenance"]["name"], "provenance.intoto.json")
+        self.assertFalse(evidence["provenance"]["signed"])
 
     def test_update_metadata_names_every_archive_by_platform(self):
         release.collect(self.dist, self.sources)
@@ -179,7 +186,8 @@ class CollectAndManifest(unittest.TestCase):
         release.collect(self.dist, self.sources)
         for target in self.targets:
             self.write_gates(target)
-        evidence = release.manifest(self.dist, self.gates, "abc123", "1.2.0")
+        release.provenance(self.dist, COMMIT, REPOSITORY, "refs/tags/v1.2.0")
+        evidence = release.manifest(self.dist, self.gates, COMMIT, "1.2.0")
         self.assertTrue(evidence["passed"], evidence["problems"])
         kinds = {a["name"]: (a["kind"], a["target"]) for a in evidence["artifacts"]}
         self.assertEqual(kinds["portos_1.2.0_amd64.deb"], ("deb", "linux-amd64"))
@@ -192,7 +200,7 @@ class CollectAndManifest(unittest.TestCase):
         only_deb.mkdir()
         shutil.copyfile(deb, only_deb / deb.name)
         release.package.record_checksum(only_deb / "SHA256SUMS", only_deb / deb.name)
-        evidence = release.manifest(only_deb, self.gates, "abc123", "1.2.0")
+        evidence = release.manifest(only_deb, self.gates, COMMIT, "1.2.0")
         self.assertIn("no archive for linux-amd64", evidence["problems"])
 
     def test_installers_are_recorded_by_kind_but_are_not_archives(self):
@@ -204,7 +212,8 @@ class CollectAndManifest(unittest.TestCase):
         release.collect(self.dist, self.sources)
         for target in self.targets:
             self.write_gates(target)
-        evidence = release.manifest(self.dist, self.gates, "abc123", "1.2.0")
+        release.provenance(self.dist, COMMIT, REPOSITORY, "refs/tags/v1.2.0")
+        evidence = release.manifest(self.dist, self.gates, COMMIT, "1.2.0")
         self.assertTrue(evidence["passed"], evidence["problems"])
         kinds = {a["name"]: (a["kind"], a["target"]) for a in evidence["artifacts"]}
         self.assertEqual(kinds["portos-1.2.0-windows-x64.msi"], ("msi", "windows-x64"))
@@ -218,14 +227,50 @@ class CollectAndManifest(unittest.TestCase):
         only.mkdir()
         shutil.copyfile(macos / "portos-1.2.0-macos-arm64.pkg", only / "portos-1.2.0-macos-arm64.pkg")
         release.package.record_checksum(only / "SHA256SUMS", only / "portos-1.2.0-macos-arm64.pkg")
-        evidence = release.manifest(only, self.gates, "abc123", "1.2.0")
+        evidence = release.manifest(only, self.gates, COMMIT, "1.2.0")
         self.assertIn("no archive for macos-arm64", evidence["problems"])
+
+    def test_provenance_names_every_file_and_the_commit(self):
+        release.collect(self.dist, self.sources)
+        statement = release.provenance(self.dist, COMMIT, REPOSITORY + "/", "refs/tags/v1.2.0", run=REPOSITORY + "/actions/runs/1")
+        written = json.loads((self.dist / "provenance.intoto.json").read_text(encoding="utf-8"))
+        self.assertEqual(statement, written)
+        self.assertEqual((written["_type"], written["predicateType"]), ("https://in-toto.io/Statement/v1", "https://slsa.dev/provenance/v1"))
+        sums = dict(reversed(line.split("  ")) for line in (self.dist / "SHA256SUMS").read_text(encoding="utf-8").splitlines())
+        self.assertEqual({s["name"]: s["digest"]["sha256"] for s in written["subject"]}, sums)
+        build = written["predicate"]["buildDefinition"]
+        self.assertEqual(build["resolvedDependencies"], [{"uri": f"git+{REPOSITORY}@refs/tags/v1.2.0", "digest": {"gitCommit": COMMIT}}])
+        self.assertEqual(build["externalParameters"]["workflow"]["path"], ".github/workflows/release.yml")
+        self.assertEqual(written["predicate"]["runDetails"]["metadata"], {"invocationId": REPOSITORY + "/actions/runs/1"})
+        self.assertEqual(release.check_provenance(self.dist, COMMIT), [])
+
+        # It must match: another commit, or a file added after it, fails the manifest.
+        self.assertIn("is for commit", release.check_provenance(self.dist, "f" * 40)[0])
+        extra = self.dist / "portos-1.2.0-linux-arm64.zip"
+        extra.write_bytes(b"late")
+        release.package.record_checksum(self.dist / "SHA256SUMS", extra)
+        self.assertEqual(release.check_provenance(self.dist, COMMIT), ["provenance.intoto.json does not name exactly the files in SHA256SUMS"])
+        for target in self.targets:
+            self.write_gates(target)
+        evidence = release.manifest(self.dist, self.gates, COMMIT, "1.2.0")
+        self.assertIn("provenance.intoto.json does not name exactly the files in SHA256SUMS", evidence["problems"])
+        self.assertIsNone(evidence["provenance"])
+
+        for args, message in [
+            (["--commit", "abc123", "--repository", REPOSITORY], "full git commit SHA"),
+            (["--commit", COMMIT, "--repository", "http://example.com/x"], "https:// URL"),
+        ]:
+            code, _, err = run("provenance", str(self.dist), *args, "--ref", "refs/tags/v1.2.0")
+            self.assertEqual(code, 1, args)
+            self.assertIn(message, err)
+        (self.dist / "provenance.intoto.json").unlink()
+        self.assertEqual(release.check_provenance(self.dist, COMMIT), ["no provenance.intoto.json"])
 
     def test_a_skipped_failed_or_missing_gate_fails_the_release(self):
         release.collect(self.dist, self.sources[:2])
         self.write_gates("windows-x64", **{"python-tests": "skip"})
         self.write_gates("macos-arm64", package="fail")
-        code, _, err = run("manifest", str(self.dist), "--gates", str(self.gates), "--commit", "abc123", "--version", "1.2.0")
+        code, _, err = run("manifest", str(self.dist), "--gates", str(self.gates), "--commit", COMMIT, "--version", "1.2.0")
         self.assertEqual(code, 1)
         for problem in [
             "windows-x64: required gate python-tests is skip",
@@ -233,6 +278,7 @@ class CollectAndManifest(unittest.TestCase):
             "linux-amd64: required gate rust-tests is missing",
             "no archive for linux-amd64",
             "no SBOM for linux-amd64",
+            "no provenance.intoto.json",
         ]:
             self.assertIn(problem, err)
         evidence = json.loads((self.dist / "evidence.json").read_text(encoding="utf-8"))

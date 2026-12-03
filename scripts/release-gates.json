@@ -9,7 +9,7 @@
   "notShipped": {
     "desktop": "native computer-use backends (only the fake backend ships)",
     "install": "installers: the MSI build (WiX is not on the runners), the SCM service and the app; signed PKG and MSI; installer, .deb and package-manager install tests on clean VMs (I14, I17, I18); the signed APT repository",
-    "signing": "artifact signing, notarization and build provenance",
+    "signing": "artifact signing and notarization; the SBOM and the build provenance are unsigned",
     "cloud-staging": "staging E2E against the Port OS device gateway (L5)"
   }
 }

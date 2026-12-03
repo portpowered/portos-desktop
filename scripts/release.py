@@ -13,11 +13,18 @@ runs them; each also runs locally.
         Copies the archives from each per-target DIR into OUT and merges
         their SHA256SUMS lines; every line is checked first.
 
+    python scripts/release.py provenance OUT --commit SHA --repository URL --ref REF [--run URL]
+        Writes OUT/provenance.intoto.json, the build provenance: an in-toto
+        Statement with a SLSA v1 predicate whose subjects are every file in
+        OUT/SHA256SUMS, built from the commit by the release workflow. It is
+        unsigned; release engineering signs it with the other artifacts.
+
     python scripts/release.py manifest OUT --gates DIR --commit SHA [--version V]
         Writes OUT/evidence.json: the commit, every archive with its
         SHA-256, the gate results per target from DIR/*.json, and what is
-        not shipped yet (scripts/release-gates.json). Fails when an archive
-        or a required gate result is missing, skipped or failed.
+        not shipped yet (scripts/release-gates.json). Fails when an archive,
+        an SBOM, the provenance (or a file it does not match) or a required
+        gate result is missing, skipped or failed.
 
     python scripts/release.py metadata DIR [--version V] [--expires-days N]
         Writes DIR/release.json from DIR/SHA256SUMS: the update metadata
@@ -121,6 +128,63 @@ def collect(out: Path, sources) -> list:
     return sorted(lines)
 
 
+PROVENANCE = "provenance.intoto.json"
+WORKFLOW = ".github/workflows/release.yml"
+GITHUB_HOSTED = "https://github.com/actions/runner/github-hosted"
+
+
+def _sums(out: Path) -> dict:
+    """{name: sha256} from OUT/SHA256SUMS."""
+    lines = (out / "SHA256SUMS").read_text(encoding="utf-8").splitlines()
+    return {name: digest for digest, name in (line.split("  ", 1) for line in lines if line.strip())}
+
+
+def provenance(out: Path, commit: str, repository: str, ref: str, run: str = None, builder: str = GITHUB_HOSTED) -> dict:
+    """The SLSA v1 provenance statement for every file in OUT/SHA256SUMS."""
+    problems = package.verify(out)
+    if problems:
+        raise Failed("; ".join(problems))
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise Failed(f"--commit must be a full git commit SHA, not {commit!r}")
+    if not re.fullmatch(r"https://[^\s\"'@]+", repository):
+        raise Failed(f"--repository must be an https:// URL, not {repository!r}")
+    repository = repository.rstrip("/")
+    statement = {
+        "_type": "https://in-toto.io/Statement/v1",
+        "subject": [{"name": name, "digest": {"sha256": digest}} for name, digest in sorted(_sums(out).items())],
+        "predicateType": "https://slsa.dev/provenance/v1",
+        "predicate": {
+            "buildDefinition": {
+                "buildType": "https://portoperatingsystem.com/portos-desktop/release-workflow/v1",
+                "externalParameters": {"workflow": {"repository": repository, "path": WORKFLOW, "ref": ref}},
+                "resolvedDependencies": [{"uri": f"git+{repository}@{ref}", "digest": {"gitCommit": commit}}],
+            },
+            "runDetails": {"builder": {"id": builder}, "metadata": {"invocationId": run} if run else {}},
+        },
+    }
+    (out / PROVENANCE).write_text(json.dumps(statement, indent=2) + "\n", encoding="utf-8", newline="\n")
+    return statement
+
+
+def check_provenance(out: Path, commit: str) -> list:
+    """Problems with OUT/provenance.intoto.json against SHA256SUMS and the commit."""
+    path = out / PROVENANCE
+    if not path.is_file():
+        return [f"no {PROVENANCE}"]
+    try:
+        statement = json.loads(path.read_text(encoding="utf-8"))
+        subjects = {s["name"]: s["digest"]["sha256"] for s in statement["subject"]}
+        built_from = [d["digest"]["gitCommit"] for d in statement["predicate"]["buildDefinition"]["resolvedDependencies"]]
+    except (ValueError, KeyError, TypeError) as e:
+        return [f"{PROVENANCE} is not a provenance statement: {e}"]
+    problems = []
+    if subjects != _sums(out):
+        problems.append(f"{PROVENANCE} does not name exactly the files in SHA256SUMS")
+    if built_from != [commit]:
+        problems.append(f"{PROVENANCE} is for commit {', '.join(built_from) or 'none'}, not {commit}")
+    return problems
+
+
 def manifest(out: Path, gates_dir: Path, commit: str, version: str, config_file: Path = GATES_FILE) -> dict:
     config = json.loads(config_file.read_text(encoding="utf-8"))
     out.mkdir(parents=True, exist_ok=True)
@@ -154,6 +218,8 @@ def manifest(out: Path, gates_dir: Path, commit: str, version: str, config_file:
             gates[target][gate] = status
             if status != "pass":
                 problems.append(f"{target}: required gate {gate} is {status}")
+    provenance_problems = check_provenance(out, commit) if (out / "SHA256SUMS").exists() else []
+    problems.extend(provenance_problems)
     evidence = {
         "version": version,
         "commit": commit,
@@ -162,7 +228,11 @@ def manifest(out: Path, gates_dir: Path, commit: str, version: str, config_file:
         "gateDescriptions": config["gates"],
         "notShipped": config["notShipped"],
         "sbom": {t: next((a["name"] for a in artifacts if a["target"] == t and a["kind"] == "sbom"), None) for t in config["targets"]},
-        "provenance": None,
+        "provenance": (
+            None
+            if provenance_problems
+            else {"name": PROVENANCE, "sha256": hashlib.sha256((out / PROVENANCE).read_bytes()).hexdigest(), "signed": False}
+        ),
         "approval": None,
         "passed": not problems,
         "problems": problems,
@@ -209,6 +279,12 @@ def main(argv=None) -> int:
     p = sub.add_parser("collect", help="merge per-target archives and SHA256SUMS")
     p.add_argument("out", type=Path)
     p.add_argument("sources", type=Path, nargs="+")
+    p = sub.add_parser("provenance", help="write the unsigned SLSA build provenance for SHA256SUMS")
+    p.add_argument("out", type=Path)
+    p.add_argument("--commit", required=True)
+    p.add_argument("--repository", required=True, help="the repository's https:// URL")
+    p.add_argument("--ref", required=True, help="the git ref that was built, such as refs/tags/v1.2.0")
+    p.add_argument("--run", help="the URL of the workflow run")
     p = sub.add_parser("manifest", help="write the evidence manifest; fail on a missing or failed gate")
     p.add_argument("out", type=Path)
     p.add_argument("--gates", type=Path, required=True)
@@ -231,6 +307,9 @@ def main(argv=None) -> int:
         elif args.command == "collect":
             names = collect(args.out, args.sources)
             print(f"release: collected {len(names)} archives into {args.out}")
+        elif args.command == "provenance":
+            statement = provenance(args.out, args.commit, args.repository, args.ref, args.run)
+            print(f"release: wrote {args.out / PROVENANCE} for {len(statement['subject'])} files")
         elif args.command == "manifest":
             version = args.version or workspace_version(REPO / "Cargo.toml")
             evidence = manifest(args.out, args.gates, args.commit, version)

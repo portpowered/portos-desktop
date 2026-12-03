@@ -129,6 +129,13 @@ jobs:
           # A target without an archive is reported by the manifest step.
           sources=$(ls -d in/*/dist 2>/dev/null || true)
           if [ -n "$sources" ]; then python3 scripts/release.py collect dist $sources; fi
+      # Unsigned SLSA provenance for every file in SHA256SUMS; the manifest
+      # checks that it matches them and this commit.
+      - name: build provenance
+        run: >-
+          python3 scripts/release.py provenance dist --commit "${{ github.sha }}"
+          --repository "${{ github.server_url }}/${{ github.repository }}" --ref "${{ github.ref }}"
+          --run "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}"
       - name: evidence manifest
         if: always()
         run: python3 scripts/release.py manifest dist --gates gates --commit "${{ github.sha }}"
