@@ -148,6 +148,22 @@ impl<B: ComputerBackend> Engine<B> {
         Ok((id, guard))
     }
 
+    /// Refuses work up front when the interactive session is unreachable:
+    /// nothing was sent, so this is an admission failure, not an unknown
+    /// outcome. Sessions do not survive it (contract §4: no automatic resume
+    /// after helper replacement).
+    fn admit(&self) -> Result<(), RpcError> {
+        if self.backend.interactive_session_available() {
+            return Ok(());
+        }
+        self.sessions().clear();
+        Err(fail(
+            error_codes::UNAVAILABLE,
+            "SESSION_UNAVAILABLE",
+            "the interactive session is not available (is the desktop helper running?)",
+        ))
+    }
+
     fn target(body: &Value, session: &Session) -> Result<(String, String), RpcError> {
         let t = body.get("target").ok_or_else(|| RpcError::invalid_params("target is required"))?;
         let app = str_field(t, "appId")?.to_owned();
@@ -166,10 +182,16 @@ impl<B: ComputerBackend> Engine<B> {
     /// Attributes for `attributes/query` (contract §4, negotiation).
     pub fn attributes(&self) -> Map<String, Value> {
         let caps = self.backend.capabilities();
+        let available = self.backend.interactive_session_available();
         let active = self.sessions().len();
+        let state = match (available, active) {
+            (false, _) => "unavailable",
+            (true, 0) => "idle",
+            (true, _) => "active",
+        };
         let mut m = Map::new();
-        m.insert("interactive-session-available".into(), json!(true));
-        m.insert("session-state".into(), json!(if active > 0 { "active" } else { "idle" }));
+        m.insert("interactive-session-available".into(), json!(available));
+        m.insert("session-state".into(), json!(state));
         m.insert("screen-capture-permission".into(), json!(if caps.screen_capture_permission { "granted" } else { "denied" }));
         m.insert("input-control-permission".into(), json!(if caps.input_control_permission { "granted" } else { "denied" }));
         m.insert("supported-operations".into(), json!(caps.operations));
@@ -210,6 +232,7 @@ impl<B: ComputerBackend> Engine<B> {
                 "full-display capture is off; set allow_display_capture = true in this instance, or use a computer-use session",
             ));
         }
+        self.admit()?;
         let cap = self.backend.capture_display().await.map_err(backend_error)?;
         let image = Self::media(&cap.png, body.get("responseFormat").and_then(Value::as_str))?;
         Ok(json!({"image": image, "timeOfSample": encode::rfc3339(SystemTime::now())}))
@@ -224,6 +247,7 @@ impl<B: ComputerBackend> Engine<B> {
                 format!("computer-use/{name} is not supported by this backend"),
             ));
         }
+        self.admit()?;
         match name {
             "start-session" => self.start_session(body),
             "end-session" => {

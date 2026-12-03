@@ -128,6 +128,12 @@ pub struct BackendCapabilities {
 
 pub trait ComputerBackend: Send + Sync + 'static {
     fn capabilities(&self) -> BackendCapabilities;
+    /// Whether the interactive session can be reached at all (a helper that
+    /// is gone, a locked screen). `false` means no capture or input is even
+    /// attempted. In-process backends are always reachable.
+    fn interactive_session_available(&self) -> bool {
+        true
+    }
     fn applications(&self) -> impl Future<Output = BackendResult<Vec<AppRef>>> + Send;
     fn windows(&self, app_id: &str) -> impl Future<Output = BackendResult<Vec<WindowRef>>> + Send;
     fn observe(&self, window_id: &str) -> impl Future<Output = BackendResult<NativeObservation>> + Send;

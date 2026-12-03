@@ -70,20 +70,40 @@ async fn the_engine_runs_observe_act_observe_through_a_helper_process() {
     assert_ne!(o1["image"]["data"], o2["image"]["data"], "the screenshot shows the new state");
 }
 
+/// A helper that is gone is refused up front: nothing was sent, so this is an
+/// admission failure rather than an unknown outcome, and its sessions end
+/// (contract §4). A link lost *during* a call is `OUTCOME_UNKNOWN`; the
+/// in-crate helper-protocol tests cover that.
 #[tokio::test]
-async fn a_helper_killed_before_input_makes_the_action_outcome_unknown() {
+async fn a_dead_helper_makes_the_computer_unavailable_and_ends_its_sessions() {
     let (mut child, e) = connect().await;
     let sid = session(&e).await;
     let o = observe(&e, &sid).await;
+    assert_eq!(e.attributes()["interactive-session-available"], true);
     child.kill().await.unwrap();
+
+    // The worker notices when it reads EOF from the helper.
+    let deadline = tokio::time::Instant::now() + DEADLINE;
+    while e.attributes()["interactive-session-available"] == true {
+        assert!(tokio::time::Instant::now() < deadline, "the worker never noticed the helper exit");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(e.attributes()["session-state"], "unavailable");
 
     let pos = json!({"x": 20, "y": 20});
     let err = e
         .computer_use("click", &json!({"sessionId": sid, "observationId": o["observationId"], "target": target(), "position": pos}))
         .await
         .unwrap_err();
-    // Never retry-safe: from the worker's side the input may have been applied.
-    assert_eq!(err.code, error_codes::OUTCOME_UNKNOWN, "{err:?}");
+    assert_eq!((err.code, reason(&err)), (error_codes::UNAVAILABLE, "SESSION_UNAVAILABLE"), "{err:?}");
+    let err = e.computer_use("start-session", &json!({})).await.unwrap_err();
+    assert_eq!(err.code, error_codes::UNAVAILABLE, "{err:?}");
+    let err = e.computer_use("observe", &json!({"sessionId": sid, "target": target()})).await.unwrap_err();
+    assert_eq!(err.code, error_codes::UNAVAILABLE, "{err:?}");
+}
+
+fn reason(e: &portos_jsonrpc::RpcError) -> &str {
+    e.data.as_ref().and_then(|d| d["reason"].as_str()).unwrap_or("")
 }
 
 #[tokio::test]

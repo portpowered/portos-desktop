@@ -148,6 +148,12 @@ impl ComputerBackend for RemoteBackend {
         (*self.capabilities).clone()
     }
 
+    /// A helper that has hung up never comes back on this connection; a
+    /// replacement helper is a new `RemoteBackend`, so nothing resumes.
+    fn interactive_session_available(&self) -> bool {
+        !self.peer.is_closed()
+    }
+
     async fn applications(&self) -> BackendResult<Vec<AppRef>> {
         Ok(self.call::<Applications>("backend/applications", Value::Null, QUICK).await?.applications)
     }
