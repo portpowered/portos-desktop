@@ -56,6 +56,17 @@ pub async fn run(cli: Cli) -> Result<(), Failure> {
         Command::Instances(InstancesCmd::List) => {
             one_shot(&home, ne, Need::Nothing, "instances/list", Value::Null, |v, _| out.instances(v)).await
         }
+        Command::Instances(InstancesCmd::Enable { instance }) => {
+            one_shot(&home, ne, Need::Nothing, "instances/enable", json!({"instance": instance}), |v, _| out.enabled(v)).await
+        }
+        Command::Instances(InstancesCmd::Disable { instance }) => {
+            one_shot(&home, ne, Need::Nothing, "instances/disable", json!({"instance": instance}), |v, _| out.enabled(v)).await
+        }
+        // Restarting in a one-shot runtime would stop it again at once.
+        Command::Instances(InstancesCmd::Restart { instance }) => {
+            let params = json!({"instance": instance});
+            one_shot(&home, true, Need::Nothing, "instances/restart", params, |v, _| out.restarted(v)).await
+        }
         Command::Devices(DevicesCmd::List { query, interface }) => {
             let params = json!({"query": query, "interface": interface});
             one_shot(&home, ne, Need::All, "endpoints/query", strip_nulls(params), |v, _| out.devices(v)).await

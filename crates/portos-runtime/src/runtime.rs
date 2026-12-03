@@ -223,6 +223,36 @@ impl Runtime {
         self.connection.hold(self).await;
     }
 
+    /// Whether this runtime keeps instances running for its clients: a
+    /// daemon or app-server, not a one-shot command.
+    #[must_use]
+    pub fn is_serving(&self) -> bool {
+        self.connection.is_held()
+    }
+
+    /// Stops an instance's worker, if it runs, and starts a new generation
+    /// from the applied configuration, as `instances restart` does. It also
+    /// starts an instance that is stopped, `manual`, `degraded` or past its
+    /// restart limit, but not a disabled one.
+    pub async fn restart_instance(&self, id: &str) -> Result<(), RpcError> {
+        let _serial = self.reconcile_lock.lock().await;
+        if self.shutting_down.load(Ordering::SeqCst) {
+            return Err(RpcError::new(error_codes::UNAVAILABLE, "the runtime is stopping"));
+        }
+        let desired = self.last_desired.read().await.as_ref().and_then(|d| d.instances.get(id).cloned());
+        let Some(desired) = desired else {
+            return Err(RpcError::new(error_codes::NOT_FOUND, format!("no instance {id:?} in the applied configuration")));
+        };
+        if !desired.spec.instance.enabled {
+            let message = format!("instance {id} is disabled; enable it with `portos instances enable {id}`");
+            return Err(RpcError::new(error_codes::CONFLICT, message).with_data("reason", json!("INSTANCE_DISABLED")));
+        }
+        self.stop_instance(id, false).await;
+        self.start_instance(desired, true)
+            .await
+            .map_err(|e| RpcError::new(error_codes::UNAVAILABLE, format!("instance {id} did not start: {e}")))
+    }
+
     /// Brings the cloud connection in line with the link and the
     /// configuration; nothing unless [`hold_cloud_connection`](Self::hold_cloud_connection) was called.
     pub async fn sync_cloud_connection(&self) {

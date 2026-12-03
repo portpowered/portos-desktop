@@ -223,6 +223,11 @@ fn state_name(state: portos_cloud::State) -> &'static str {
 
 impl Connection {
     /// Lets this runtime hold the connection; then [`sync`](Self::sync).
+    /// Whether a daemon or app-server called [`hold`](Self::hold).
+    pub fn is_held(&self) -> bool {
+        self.held.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     pub async fn hold(&self, rt: &Arc<Runtime>) {
         self.held.store(true, std::sync::atomic::Ordering::SeqCst);
         self.sync(rt).await;

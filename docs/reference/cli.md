@@ -194,8 +194,11 @@ List configured plugin instances
 Usage: portos instances [OPTIONS] <COMMAND>
 
 Commands:
-  list  List instances and their state
-  help  Print this message or the help of the given subcommand(s)
+  list     List instances and their state
+  enable   Set `enabled = true` in an instance's file; a running daemon starts it
+  disable  Set `enabled = false` in an instance's file; a running daemon stops it. Its data is kept
+  restart  Stop an instance's worker and start a new one (needs a running daemon)
+  help     Print this message or the help of the given subcommand(s)
 
 Options:
       --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
@@ -210,6 +213,57 @@ Options:
 List instances and their state
 
 Usage: portos instances list [OPTIONS]
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos instances enable`
+
+```text
+Set `enabled = true` in an instance's file; a running daemon starts it
+
+Usage: portos instances enable [OPTIONS] <INSTANCE>
+
+Arguments:
+  <INSTANCE>
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos instances disable`
+
+```text
+Set `enabled = false` in an instance's file; a running daemon stops it. Its data is kept
+
+Usage: portos instances disable [OPTIONS] <INSTANCE>
+
+Arguments:
+  <INSTANCE>
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos instances restart`
+
+```text
+Stop an instance's worker and start a new one (needs a running daemon)
+
+Usage: portos instances restart [OPTIONS] <INSTANCE>
+
+Arguments:
+  <INSTANCE>
 
 Options:
       --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)

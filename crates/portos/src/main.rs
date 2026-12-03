@@ -145,6 +145,12 @@ pub enum ConfigCmd {
 pub enum InstancesCmd {
     /// List instances and their state.
     List,
+    /// Set `enabled = true` in an instance's file; a running daemon starts it.
+    Enable { instance: String },
+    /// Set `enabled = false` in an instance's file; a running daemon stops it. Its data is kept.
+    Disable { instance: String },
+    /// Stop an instance's worker and start a new one (needs a running daemon).
+    Restart { instance: String },
 }
 
 #[derive(Subcommand)]

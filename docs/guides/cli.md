@@ -127,6 +127,8 @@ The full `--help` text of every command is in the [CLI reference](../reference/c
 | `portos app-server` | Serves the local API as JSON-RPC on stdio to a parent process. |
 | `portos mcp` | Serves devices to an MCP client on stdio. |
 | `portos instances list` | Configured instances and their state. |
+| `portos instances enable <instance>`, `portos instances disable <instance>` | Set `[instance] enabled` in the instance's file, keeping its comments and layout. A running daemon starts or stops the instance before the command returns; without one, the change takes effect when a daemon or app-server starts. A disabled instance keeps its data. |
+| `portos instances restart <instance>` | Stop the instance's worker and start a new one with the applied configuration. It also starts a `manual` instance, or one that stopped restarting after crashing too often. Needs a running daemon (exit code 4 without one); a disabled instance is refused with [`INSTANCE_DISABLED`](../reference/errors.md#instance_disabled) (exit code 7). |
 | `portos devices list [--query Q] [--interface I]` | Devices (routes). `--query` matches a name or ID substring; `--interface` filters, e.g. `power`. |
 | `portos devices show <TARGET>` | A device's current attributes. |
 | `portos devices control <TARGET> <CAPABILITY> <MESSAGE> [--body JSON] [--timeout-ms N]` | Sends a capability message, e.g. `portos devices control "Living room" power turn-off`. |

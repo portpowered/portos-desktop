@@ -53,6 +53,32 @@ impl LocalApi {
             "config/plan" => rt.plan().await.map(|p| json!(p)).map_err(config_error),
             "config/apply" | "config/reload" => rt.reconcile(None).await.map(|r| json!(r)).map_err(config_error),
             "instances/list" => Ok(json!({"instances": rt.instances().await})),
+            "instances/enable" | "instances/disable" => {
+                let p: InstanceParams = parse(params)?;
+                let enabled = method == "instances/enable";
+                let desired = rt.validate().map_err(config_error)?;
+                let instance = desired
+                    .instances
+                    .get(&p.instance)
+                    .ok_or_else(|| RpcError::new(error_codes::NOT_FOUND, format!("no instance {:?}", p.instance)))?;
+                let changed = portos_config::set_instance_enabled(&instance.file, enabled)
+                    .map_err(|e| RpcError::internal(format!("cannot update {}: {e}", instance.file.display())))?;
+                // A daemon or app-server applies it now; a one-shot command
+                // leaves it to the next runtime that starts.
+                let applied = changed && rt.is_serving();
+                if applied {
+                    rt.reconcile(None).await.map_err(config_error)?;
+                }
+                Ok(json!({"instance": p.instance, "enabled": enabled, "changed": changed, "applied": applied}))
+            }
+            "instances/restart" => {
+                let p: InstanceParams = parse(params)?;
+                if !rt.is_serving() {
+                    return Err(RpcError::new(error_codes::UNAVAILABLE, "only a daemon or app-server restarts instances"));
+                }
+                rt.restart_instance(&p.instance).await?;
+                Ok(json!({"instance": p.instance}))
+            }
             "routes/list" | "endpoints/list" => Ok(json!({"routes": rt.routes().await})),
             "endpoints/query" => {
                 let q: QueryParams = parse(params)?;
@@ -188,6 +214,12 @@ fn issues_json(issues: &portos_config::ConfigIssues) -> Value {
 
 fn config_error(issues: portos_config::ConfigIssues) -> RpcError {
     RpcError::new(error_codes::INVALID_CONFIG, "configuration is invalid; nothing was changed").with_data("issues", issues_json(&issues))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InstanceParams {
+    instance: String,
 }
 
 #[derive(Deserialize)]

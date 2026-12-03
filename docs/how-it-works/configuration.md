@@ -97,4 +97,3 @@ Other modes do not watch. An embedded app-server applies changes when its parent
 - `policies.d/` is reserved for access policies; policy is set in `portos.toml` for now.
 - The architecture plan's state database is not implemented.
 - Filesystem notifications: the daemon scans instead, as described above.
-- Commands that edit instances, such as enabling, disabling or restarting one, do not exist yet; edit the files and run `portos config apply`.

@@ -22,6 +22,8 @@ This page is written by hand. A drift test (`crates/portos/tests/docs.rs`) fails
 | `config/validate`, `config/plan` | — | validation, plan |
 | `config/apply` (alias `config/reload`) | — | reconcile report |
 | `instances/list` | — | `{instances}` |
+| `instances/enable`, `instances/disable` | `{instance}` | `{instance, enabled, changed, applied}`; sets `[instance] enabled` in the instance file. `applied` is `true` when a daemon or app-server applied it before answering |
+| `instances/restart` | `{instance}` | `{instance}`; stops the instance's worker, if any, and starts a new generation from the applied configuration. `UNAVAILABLE` in a one-shot runtime or when it does not start, `NOT_FOUND` for an unknown instance, `CONFLICT` ([`INSTANCE_DISABLED`](errors.md#instance_disabled)) for a disabled one |
 | `endpoints/list` (alias `routes/list`) | — | `{routes}` |
 | `endpoints/query` | `{query?, interface?}` | `{routes}` |
 | `endpoints/get` | `{target}` | `{route}` |
@@ -36,4 +38,4 @@ This page is written by hand. A drift test (`crates/portos/tests/docs.rs`) fails
 
 `origin` may be `"local"` (the default) or `"mcp"`. Use `"mcp"` when you forward requests from an AI assistant, so the MCP policy applies. A client can never claim the cloud origin.
 
-Unknown params fields are errors for `media/get` and `cloud/publication/update`; other methods ignore them.
+Unknown params fields are errors for `media/get`, `cloud/publication/update` and the `instances/enable`, `instances/disable` and `instances/restart` methods; other methods ignore them.

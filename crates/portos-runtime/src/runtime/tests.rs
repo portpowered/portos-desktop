@@ -1152,6 +1152,58 @@ async fn f15_unpublishing_takes_effect_before_the_call_returns() {
     e.rt.shutdown().await;
 }
 
+/// `instances/disable`, `instances/enable` and `instances/restart`: the file
+/// is edited in place and a daemon or app-server applies it at once; a
+/// restart starts a new generation, also of a `manual` instance.
+#[tokio::test]
+async fn instances_are_disabled_enabled_and_restarted() {
+    let e = env();
+    e.th.add_mock_instance("lights", "# my lights\n");
+    e.th.add_mock_instance("spare", "[lifecycle]\nmode = \"manual\"\n");
+    assert!(e.rt.reconcile(None).await.unwrap().all_ok());
+    let api = LocalApi::new(e.rt.clone(), CancellationToken::new());
+    let call = |method: &'static str, id: &'static str| api.call(method, json!({"instance": id}));
+    let info = |id: &'static str| {
+        let rt = e.rt.clone();
+        async move { rt.instances().await.into_iter().find(|i| i.id == id) }
+    };
+
+    // A one-shot runtime runs nothing for long, so it restarts nothing.
+    assert_eq!(call("instances/restart", "lights").await.unwrap_err().kind(), Some("UNAVAILABLE"));
+    e.rt.hold_cloud_connection().await;
+
+    let before = info("lights").await.unwrap().generation_id;
+    assert_eq!(call("instances/restart", "lights").await.unwrap(), json!({"instance": "lights"}));
+    let after = info("lights").await.unwrap();
+    assert_eq!(after.status, InstanceStatus::Ready);
+    assert_ne!(after.generation_id, before, "a new generation");
+    assert!(info("spare").await.is_none_or(|i| i.status != InstanceStatus::Ready), "manual is not started by apply");
+    call("instances/restart", "spare").await.unwrap();
+    assert_eq!(info("spare").await.unwrap().status, InstanceStatus::Ready, "a restart starts a manual instance");
+
+    let v = call("instances/disable", "lights").await.unwrap();
+    assert_eq!(v, json!({"instance": "lights", "enabled": false, "changed": true, "applied": true}));
+    assert_ne!(info("lights").await.unwrap().status, InstanceStatus::Ready);
+    assert!(e.rt.dispatch("lights/kitchen", off(), json!({}), Origin::Local, None).await.is_err(), "a disabled instance takes no command");
+    let file = std::fs::read_to_string(e.th.home.instances_dir().join("lights.toml")).unwrap();
+    assert!(file.contains("# my lights") && file.contains("enabled = false"), "{file}");
+    let err = call("instances/restart", "lights").await.unwrap_err();
+    assert_eq!(err.kind(), Some("CONFLICT"));
+    assert_eq!(err.data.as_ref().unwrap()["reason"], "INSTANCE_DISABLED");
+
+    let v = call("instances/enable", "lights").await.unwrap();
+    assert_eq!(v, json!({"instance": "lights", "enabled": true, "changed": true, "applied": true}));
+    assert_eq!(info("lights").await.unwrap().status, InstanceStatus::Ready);
+    e.rt.dispatch("lights/kitchen", off(), json!({}), Origin::Local, None).await.unwrap();
+    assert_eq!(call("instances/enable", "lights").await.unwrap()["changed"], false);
+
+    assert_eq!(call("instances/enable", "garage").await.unwrap_err().kind(), Some("NOT_FOUND"));
+    assert_eq!(call("instances/restart", "garage").await.unwrap_err().kind(), Some("NOT_FOUND"));
+    let err = api.call("instances/disable", json!({})).await.unwrap_err();
+    assert_eq!(err.code, portos_jsonrpc::error_codes::INVALID_PARAMS);
+    e.rt.shutdown().await;
+}
+
 /// Waits until `cloud/status` satisfies `ok`; the token service is polled
 /// once a second, so this allows several polls.
 async fn cloud_status_until(api: &LocalApi, what: &str, ok: impl Fn(&Value) -> bool) -> Value {

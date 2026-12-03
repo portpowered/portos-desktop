@@ -10,22 +10,34 @@ use crate::atomic_write;
 /// Sets `[cloud] publish` in an instance file, adding the table if needed.
 /// Returns whether the file changed; it is replaced atomically.
 pub fn set_instance_publish(file: &Path, publish: bool) -> io::Result<bool> {
+    set_bool(file, "cloud", "publish", publish)
+}
+
+/// Sets `[instance] enabled` in an instance file. Returns whether the file
+/// changed; it is replaced atomically.
+pub fn set_instance_enabled(file: &Path, enabled: bool) -> io::Result<bool> {
+    set_bool(file, "instance", "enabled", enabled)
+}
+
+/// Sets `[<section>] <key>`, adding the table if needed and keeping the
+/// comments and layout of everything else.
+fn set_bool(file: &Path, section: &str, key: &str, on: bool) -> io::Result<bool> {
     let text = std::fs::read_to_string(file)?;
     let invalid = |why: String| io::Error::new(io::ErrorKind::InvalidData, format!("{}: {why}", file.display()));
     let mut doc: DocumentMut = text.parse().map_err(|e| invalid(format!("{e}")))?;
-    let cloud = doc.entry("cloud").or_insert_with(table).as_table_like_mut().ok_or_else(|| invalid("`cloud` is not a table".into()))?;
-    if cloud.get("publish").and_then(Item::as_bool) == Some(publish) {
+    let t = doc.entry(section).or_insert_with(table).as_table_like_mut().ok_or_else(|| invalid(format!("`{section}` is not a table")))?;
+    if t.get(key).and_then(Item::as_bool) == Some(on) {
         return Ok(false);
     }
-    match cloud.get_mut("publish").and_then(Item::as_value_mut) {
+    match t.get_mut(key).and_then(Item::as_value_mut) {
         // Keep the spacing and any comment around the old value.
         Some(old) => {
             let decor = old.decor().clone();
-            *old = publish.into();
+            *old = on.into();
             *old.decor_mut() = decor;
         }
         None => {
-            cloud.insert("publish", value(publish));
+            t.insert(key, value(on));
         }
     }
     atomic_write(file, doc.to_string().as_bytes())?;
@@ -56,5 +68,19 @@ mod tests {
         std::fs::write(&file, "cloud = 3\n").unwrap();
         assert_eq!(set_instance_publish(&file, true).unwrap_err().kind(), io::ErrorKind::InvalidData);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "cloud = 3\n", "nothing written on error");
+    }
+
+    #[test]
+    fn an_instance_is_disabled_and_enabled_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("lights.toml");
+        std::fs::write(&file, "schema_version = 1\n[instance] # mine\nid = \"lights\"\n[config]\nx = 1\n").unwrap();
+        assert!(set_instance_enabled(&file, false).unwrap());
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(text, "schema_version = 1\n[instance] # mine\nid = \"lights\"\nenabled = false\n[config]\nx = 1\n");
+        assert!(!set_instance_enabled(&file, false).unwrap(), "already disabled");
+        assert!(set_instance_enabled(&file, true).unwrap());
+        let parsed: toml::Value = toml::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(parsed["instance"]["enabled"].as_bool(), Some(true));
     }
 }

@@ -88,6 +88,27 @@ impl Out {
         println!("cloud:         {cloud}");
     }
 
+    pub fn enabled(self, v: &Value) {
+        if self.json {
+            return self.print_json(v);
+        }
+        let (id, state) = (s(&v["instance"]), if v["enabled"] == true { "enabled" } else { "disabled" });
+        if v["changed"] != true {
+            println!("{id} is already {state}.");
+        } else if v["applied"] == true {
+            println!("{id} is now {state}.");
+        } else {
+            println!("{id} is now {state} in its file; it takes effect when a daemon or app-server starts.");
+        }
+    }
+
+    pub fn restarted(self, v: &Value) {
+        if self.json {
+            return self.print_json(v);
+        }
+        println!("Restarted {}.", s(&v["instance"]));
+    }
+
     pub fn instances(self, v: &Value) {
         if self.json {
             return self.print_json(v);

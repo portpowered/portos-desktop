@@ -466,6 +466,44 @@ fn f04_a_daemon_started_with_a_bad_edit_runs_the_last_known_good_configuration()
     assert_eq!(v["lastKnownGood"], false, "{v}");
 }
 
+/// `portos instances disable|enable|restart`: a running daemon applies the
+/// change at once; without one the file changes and nothing restarts.
+#[test]
+fn instances_are_disabled_enabled_and_restarted_from_the_cli() {
+    let th = home_with_lights();
+    let h = th.home.root();
+    let o = run(h, &["instances", "disable", "lights"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stdout(&o).contains("takes effect when a daemon or app-server starts"), "{}", stdout(&o));
+    let o = run(h, &["instances", "restart", "lights"]);
+    assert_eq!(o.status.code(), Some(4), "restart needs a daemon");
+    assert!(run(h, &["instances", "enable", "lights"]).status.success());
+
+    let _daemon = start_daemon(h);
+    let status = |h: &Path| -> Value {
+        let v: Value = serde_json::from_slice(&run(h, &["--json", "instances", "list"]).stdout).unwrap();
+        v["instances"][0].clone()
+    };
+    let before = status(h)["generationId"].clone();
+    let o = run(h, &["instances", "restart", "lights"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(stdout(&o).trim(), "Restarted lights.");
+    let after = status(h);
+    assert_eq!(after["status"], "ready", "{after}");
+    assert_ne!(after["generationId"], before, "{after}");
+
+    let o = run(h, &["instances", "disable", "lights"]);
+    assert_eq!(stdout(&o).trim(), "lights is now disabled.");
+    assert_ne!(status(h)["status"], "ready");
+    let o = run(h, &["instances", "restart", "lights"]);
+    assert_eq!(o.status.code(), Some(7), "CONFLICT: disabled");
+    assert!(stderr(&o).contains("portos instances enable lights"), "{}", stderr(&o));
+    let o = run(h, &["instances", "enable", "lights"]);
+    assert_eq!(stdout(&o).trim(), "lights is now enabled.");
+    assert_eq!(status(h)["status"], "ready");
+    assert_eq!(run(h, &["instances", "restart", "garage"]).status.code(), Some(7));
+}
+
 /// A connection to `app-server --listen`: its reader and its writer.
 type Listener = (BufReader<Box<dyn std::io::Read>>, Box<dyn Write>);
 

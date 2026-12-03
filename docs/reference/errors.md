@@ -82,7 +82,7 @@ Reasons: [`UNSUPPORTED_OPERATION`](#unsupported_operation), [`MEDIA_TOO_LARGE`](
 
 The request no longer matches the current state. From the CLI, this usually means a device name matched several routes. The message lists the candidates; pass a route ID instead.
 
-Reasons: [`STALE_OBSERVATION`](#stale_observation), [`DUPLICATE_COMMAND`](#duplicate_command), [`ALREADY_LINKED`](#already_linked).
+Reasons: [`STALE_OBSERVATION`](#stale_observation), [`DUPLICATE_COMMAND`](#duplicate_command), [`ALREADY_LINKED`](#already_linked), [`INSTANCE_DISABLED`](#instance_disabled).
 
 ## Reasons
 
@@ -249,6 +249,12 @@ Type `DENIED`. A plugin published an event (`message/publish`) for an instance t
 #### `NOT_CONNECTED`
 
 Type `UNAVAILABLE`. A plugin published an event while this runtime holds no Port OS Cloud connection: a one-shot command, or a home that is not linked or has `[device_client] enabled = false`. The event was not kept. Run the daemon, or an app-server, with the device client enabled.
+
+### Instances
+
+#### `INSTANCE_DISABLED`
+
+Type `CONFLICT`. `portos instances restart` (or the local API's `instances/restart`) named an instance whose file has `enabled = false`. Nothing was started. Run `portos instances enable <instance>`, which also starts it on a running daemon.
 
 ### Philips Hue
 
