@@ -257,7 +257,7 @@ A host application can run Port OS as a child process and talk to it over stdio:
 portos app-server --listen stdio://
 ```
 
-The protocol is newline-delimited JSON-RPC 2.0, one message per line, with a 1 MiB maximum frame. Send `initialize` first. The response carries `protocolVersion`, `serverInfo` and `installationId`. Send `shutdown` to stop the runtime cleanly; closing stdin also stops it. The app-server owns its home, so do not run a daemon for the same home at the same time.
+The protocol is newline-delimited JSON-RPC 2.0, one message per line, with a 1 MiB maximum frame. Send `initialize` first. The response carries `protocolVersion`, `serverInfo` and `installationId`. Send `shutdown` to stop the runtime cleanly; closing stdin also stops it, once every request already sent has been answered. The app-server owns its home, so do not run a daemon for the same home at the same time.
 
 Every method, with its params and result, is in the [local API reference](../reference/local-api.md).
 

@@ -44,11 +44,30 @@ pub struct Limits {
     pub max_incoming_inflight: usize,
     pub max_outgoing_inflight: usize,
     pub outbound_queue: usize,
+    /// At end of input, answer the requests already read before closing,
+    /// instead of abandoning them. For stdio servers, whose client may
+    /// write its requests and then close its end. Outgoing calls still
+    /// fail at end of input, since no response can arrive after it.
+    pub answer_before_close: bool,
 }
 
 impl Default for Limits {
     fn default() -> Self {
-        Self { max_frame_bytes: 1024 * 1024, max_incoming_inflight: 32, max_outgoing_inflight: 32, outbound_queue: 256 }
+        Self {
+            max_frame_bytes: 1024 * 1024,
+            max_incoming_inflight: 32,
+            max_outgoing_inflight: 32,
+            outbound_queue: 256,
+            answer_before_close: false,
+        }
+    }
+}
+
+impl Limits {
+    /// The defaults for a server on stdio: see `answer_before_close`.
+    #[must_use]
+    pub fn stdio_server() -> Self {
+        Self { answer_before_close: true, ..Self::default() }
     }
 }
 
@@ -288,6 +307,18 @@ where
         };
         let frame = match frame {
             Ok(Some(f)) => f,
+            Ok(None) if limits.answer_before_close => {
+                // No response can arrive any more, so a handler waiting on
+                // a reverse call must not wait for one.
+                peer.fail_pending();
+                let all = u32::try_from(limits.max_incoming_inflight.max(1)).unwrap_or(u32::MAX);
+                tokio::select! {
+                    // Every slot back: each request read has been answered.
+                    _ = slots.acquire_many(all) => {}
+                    () = peer.inner.shutdown.cancelled() => {}
+                }
+                break;
+            }
             Ok(None) => break,
             Err(FrameError::InvalidUtf8) => {
                 let err = RpcError::new(error_codes::PARSE_ERROR, "frame is not valid UTF-8");

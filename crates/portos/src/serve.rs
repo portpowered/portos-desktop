@@ -97,7 +97,7 @@ pub async fn app_server(home: Home, listen: &str) -> Result<(), Failure> {
         tokio::io::stdout(),
         "server",
         Arc::new(LocalApi::new(runtime.clone(), stop.clone())),
-        Limits::default(),
+        Limits::stdio_server(),
     );
     tokio::select! {
         () = peer.closed() => {}

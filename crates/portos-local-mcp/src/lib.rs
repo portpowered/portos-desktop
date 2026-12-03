@@ -55,7 +55,7 @@ impl McpServer {
         R: tokio::io::AsyncRead + Unpin + Send + 'static,
         W: tokio::io::AsyncWrite + Unpin + Send + 'static,
     {
-        Peer::spawn(reader, writer, "portos", Arc::new(self), Limits::default())
+        Peer::spawn(reader, writer, "portos", Arc::new(self), Limits::stdio_server())
     }
 
     /// Handles one MCP request.

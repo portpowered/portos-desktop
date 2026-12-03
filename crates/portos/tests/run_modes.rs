@@ -498,6 +498,18 @@ fn m02_m03_app_server_speaks_the_local_api_on_stdio() {
     drop(s.stdin.take());
     assert_eq!(wait_exit(&mut s.child.0, Duration::from_secs(20)), Some(0));
     assert!(run(h, &["devices", "list"]).status.success());
+
+    // A host that writes its requests and closes stdin at once still gets
+    // every answer before the app-server exits.
+    let mut s = Stdio2::spawn(h, &["app-server"]);
+    s.send(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}));
+    s.send(&json!({"jsonrpc": "2.0", "id": 2, "method": "message/dispatch", "params": {"target": "Kitchen", "message": "power/turn-on"}}));
+    drop(s.stdin.take());
+    assert_eq!(wait_exit(&mut s.child.0, Duration::from_secs(20)), Some(0));
+    let answers: Vec<Value> = s.lines.iter().map(|l| serde_json::from_str(&l).unwrap()).collect();
+    let dispatch = answers.iter().find(|v| v["id"] == 2).expect("the dispatch is answered");
+    assert_eq!(dispatch["result"]["outcome"], "completed");
+    assert!(answers.iter().any(|v| v["id"] == 1), "initialize is answered");
 }
 
 #[test]

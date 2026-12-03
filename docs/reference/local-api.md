@@ -8,7 +8,8 @@ This page is written by hand. A drift test (`crates/portos/tests/docs.rs`) fails
 
 - JSON-RPC 2.0, one UTF-8 JSON object per line, at most 1 MiB per line.
 - `portos app-server` reads requests on stdin and writes responses on stdout. The daemon serves the same methods on a named pipe on Windows and on `state/portos.sock` (mode 0600) in the home elsewhere.
-- Send `initialize` first. Send `shutdown` to stop an app-server; on a daemon it is `daemon/stop`, which stops the daemon.
+- Send `initialize` first. Send `shutdown` to stop an app-server; on a daemon it is `daemon/stop`, which stops the daemon. An app-server whose stdin closes answers every request it has read, then exits, so a host may write its requests and close stdin.
+- Requests run concurrently, so responses can come in any order; match them by `id`.
 - Errors are JSON-RPC error objects with `data.type`, and `data.reason` where useful; see the [error reference](errors.md).
 
 ## Methods

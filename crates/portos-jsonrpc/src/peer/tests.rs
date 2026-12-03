@@ -230,3 +230,41 @@ async fn close_returns_only_after_the_reader_is_dropped() {
         assert!(dropped.load(Ordering::SeqCst), "round {round}: the read half outlived close()");
     }
 }
+
+#[tokio::test]
+async fn a_stdio_server_answers_what_it_read_before_the_input_closed() {
+    for (limits, answered) in [(Limits::stdio_server(), true), (Limits::default(), false)] {
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let (sr, sw) = tokio::io::split(server);
+        let peer = Peer::spawn(sr, sw, "server", Arc::new(TestHandler), limits);
+        let (cr, mut cw) = tokio::io::split(client);
+        // A client that writes its requests and closes its end at once.
+        let requests =
+            [r#"{"jsonrpc":"2.0","id":1,"method":"echo","params":{"sleepMs":50}}"#, r#"{"jsonrpc":"2.0","id":2,"method":"fail"}"#];
+        for line in requests {
+            cw.write_all(
+                format!(
+                    "{line}
+"
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        }
+        cw.shutdown().await.unwrap();
+        drop(cw);
+        let mut lines = BufReader::new(cr).lines();
+        let mut ids = vec![];
+        while let Some(line) = tokio::time::timeout(Duration::from_secs(10), lines.next_line()).await.unwrap().unwrap() {
+            ids.push(serde_json::from_str::<Value>(&line).unwrap()["id"].clone());
+        }
+        ids.sort_by_key(Value::as_u64);
+        if answered {
+            assert_eq!(ids, [json!(1), json!(2)], "both requests are answered, then the output closes");
+        } else {
+            assert!(!ids.contains(&json!(1)), "by default the slow request is abandoned at end of input");
+        }
+        tokio::time::timeout(Duration::from_secs(10), peer.closed()).await.unwrap();
+    }
+}
