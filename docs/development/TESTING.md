@@ -59,8 +59,8 @@ Rows of the [test plan](../test-plan.md) that have tests so far. *Partly* means 
 | F19 | `reverse_request_does_not_deadlock` | |
 | F20 | `rejects_oversized_frame`, `rejects_invalid_utf8`, `raw_protocol_errors_get_replies_and_oversized_frame_closes` | |
 | F21 | `crash_is_outcome_unknown_then_restarts_with_backoff`, `state_survives_a_new_generation` | Partly: no stale-generation reply test yet |
-| F22 | `incoming_capacity_is_bounded` | Partly: bounded queue, not flood fairness between workers |
-| F23 | `f23_stopping_the_daemon_stops_its_workers`, `f23_killing_the_daemon_outright_still_ends_its_workers`, `f23_one_shot_commands_leave_no_workers` | |
+| F22 | `incoming_capacity_is_bounded`, `f22_a_slow_worker_does_not_block_others` | Partly: a bounded queue and an independent worker stay responsive; no flood test of control frames yet |
+| F23 | `f22_a_slow_worker_does_not_block_others`, `f23_stopping_the_daemon_stops_its_workers`, `f23_killing_the_daemon_outright_still_ends_its_workers`, `f23_one_shot_commands_leave_no_workers` | |
 | F24 | `an_unidentified_peer_is_closed_unread`, `identity_comes_from_the_transport` | Partly: the broker's peer check; OS user checks with M2 |
 | F26 | `attaching_without_a_helper_is_unavailable`, `a_dead_helper_makes_the_computer_unavailable_and_ends_its_sessions` | Fake backend |
 | F27 | `stale_observations_are_rejected_and_nothing_is_applied`, `targets_outside_the_allowlist_are_denied` | Fake backend |

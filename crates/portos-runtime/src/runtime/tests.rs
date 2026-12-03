@@ -439,3 +439,20 @@ async fn f09_upgrades_keep_data_and_fail_explicitly() {
     assert!(e.th.home.instance_data_dir("lights").join("state.json").is_file());
     e.rt.shutdown().await;
 }
+
+/// F22: a slow worker does not hold up another instance, and stopping the
+/// runtime ends its command instead of waiting for it (F23).
+#[tokio::test]
+async fn f22_a_slow_worker_does_not_block_others() {
+    let e = env();
+    e.th.add_mock_instance("slow", "[config]\ndispatch_delay_ms = 60000\n").add_mock_instance("fast", "");
+    e.rt.reconcile(None).await.unwrap();
+    let rt = e.rt.clone();
+    let slow = tokio::spawn(async move { rt.dispatch("slow/kitchen", off(), json!({}), Origin::Local, None).await });
+    let r = e.rt.dispatch("fast/kitchen", off(), json!({}), Origin::Local, Some(5000)).await.unwrap();
+    assert_eq!(r.outcome, Outcome::Completed);
+    assert!(!slow.is_finished());
+    tokio::time::timeout(Duration::from_secs(10), e.rt.shutdown()).await.expect("shutdown is bounded");
+    let err = tokio::time::timeout(Duration::from_secs(10), slow).await.expect("the slow command ends").unwrap().unwrap_err();
+    assert_eq!(err.kind(), Some("OUTCOME_UNKNOWN"), "{err}");
+}
