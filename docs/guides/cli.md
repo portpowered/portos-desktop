@@ -1,0 +1,231 @@
+# Using the `portos` command line
+
+`portos` is one binary. It is the background daemon, the administration CLI, an embedded app-server for other programs, and a local MCP server for AI coding tools. This guide covers all four.
+
+> **Status (M1–M2 development builds).** Everything here works in development builds. Not available yet: the Port OS Cloud link (`portos cloud link`, M3), plugin signatures and OS service registration (M4), and the native computer-use backend (the bundled plugin currently ships a deterministic `fake` backend for testing). Commands for those features return a clear error.
+
+## Install
+
+Until signed packages exist, build from source (see [CONTRIBUTING.md](../../CONTRIBUTING.md)):
+
+```sh
+cargo build --release
+# binaries: target/release/portos and target/release/portos-computer-use-worker
+```
+
+## The home directory
+
+Everything `portos` knows lives in one home directory:
+
+| Path | Contents |
+|---|---|
+| `config/portos.toml` | Runtime settings (daemon, plugins, desktop, MCP policy) |
+| `config/instances.d/<id>.toml` | One file per plugin instance |
+| `config/policies.d/` | Reserved for access policies |
+| `plugins/<id>/<version>/` | Installed plugin releases |
+| `instances/<id>/data/` | Each instance's private data |
+| `private/`, `state/` | Installation identity and runtime state (including the lock file) |
+
+The home is chosen in this order: `--home <DIR>`, then the `PORTOS_HOME` environment variable, then the per-user default (`%LOCALAPPDATA%\PortOS` on Windows, `~/Library/Application Support/PortOS` on macOS, `~/.local/share/portos` on Linux).
+
+Only one runtime can own a home at a time. A second daemon for the same home exits with code 5.
+
+## Quickstart: from nothing to a controllable device
+
+```sh
+portos init                      # writes config/portos.toml and creates instances.d/
+```
+
+Install a plugin from a directory that contains `plugin.toml` and its executable under `bin/`:
+
+```sh
+portos plugin install --from ./computer-use
+```
+
+Plugins are unsigned until M4, so the runtime only loads them after you opt in. In `config/portos.toml` set:
+
+```toml
+[plugins]
+allow_unsigned = true
+```
+
+Create an instance, for example `config/instances.d/computer.toml`:
+
+```toml
+schema_version = 1
+
+[instance]
+id = "computer"
+plugin = "computer-use"
+version = "0.1.0"
+
+[config]
+backend = "fake"
+allowed_apps = ["fixture-app"]
+```
+
+Then check it and use it:
+
+```sh
+portos config validate           # Configuration is valid (1 instance).
+portos config plan               # start    computer
+portos devices list
+portos devices show computer
+portos devices control computer computer-use start-session
+```
+
+## Daemon or one-shot
+
+You do not need a daemon to run commands. Each command first looks for a daemon for the home:
+
+- **A daemon is running:** the command talks to it over local IPC (a Unix socket, or a named pipe on Windows). This is fast, and device state stays warm between commands.
+- **No daemon:** the command starts a temporary runtime, starts only the instances it needs, runs, and shuts everything down again. It prints a hint on stderr. Pass `--no-ephemeral` to fail with exit code 4 instead; this is useful in scripts that expect a daemon.
+
+Run the daemon in a terminal:
+
+```sh
+portos daemon                    # Ctrl-C (or SIGTERM) stops it
+portos stop                      # stops it from another terminal
+```
+
+While it runs, the daemon watches `config/` and applies valid changes within about a second. If the configuration becomes invalid, it keeps running what it had and logs the problem. `portos config apply` applies changes immediately.
+
+`portos daemon --service` is for the OS service manager. On Windows it requires the installer (M4).
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `portos init` | Creates the home layout and a default `portos.toml`. Safe to repeat. |
+| `portos status` | Runtime, instance and cloud status. |
+| `portos config validate` | Checks `portos.toml`, instances and plugins without changing anything. |
+| `portos config plan` | Shows what applying the configuration would start, replace or stop. |
+| `portos config apply` | Asks the running daemon to apply the configuration now. |
+| `portos daemon` | Runs the runtime in the foreground. |
+| `portos stop` | Stops the daemon for this home. |
+| `portos app-server` | Serves the local API as JSON-RPC on stdio to a parent process. |
+| `portos mcp` | Serves devices to an MCP client on stdio. |
+| `portos instances list` | Configured instances and their state. |
+| `portos devices list [--query Q] [--interface I]` | Devices (routes). `--query` matches a name or ID substring; `--interface` filters, e.g. `power`. |
+| `portos devices show <TARGET>` | A device's current attributes. |
+| `portos devices control <TARGET> <CAPABILITY> <MESSAGE> [--body JSON] [--timeout-ms N]` | Sends a capability message, e.g. `portos devices control "Living room" power turn-off`. |
+| `portos plugin list` | Installed plugin releases. |
+| `portos plugin install --from <DIR> [--force]` | Installs a release; `--force` replaces the same version. |
+| `portos cloud status \| link \| unlink` | Port OS Cloud connection (link and unlink arrive in M3). |
+
+A `<TARGET>` may be a route ID, `instance/native-id`, a native ID, or an exact display name. If a name matches more than one device, the command fails with exit code 7 and lists the candidates.
+
+A `<MESSAGE>` may carry a version, e.g. `turn-off@1.0`.
+
+Global options work with every command:
+
+| Option | Meaning |
+|---|---|
+| `--home <DIR>` | Use this home instead of the default. |
+| `--no-ephemeral` | Fail instead of starting a temporary runtime. |
+| `--json` | Print machine-readable JSON on stdout. |
+
+## Exit codes
+
+| Code | Meaning | What to do |
+|---|---|---|
+| 0 | Success | |
+| 1 | Failure | Read the message on stderr. |
+| 2 | Usage error or invalid parameters | Check the command with `--help`. |
+| 3 | Configuration is invalid | Run `portos config validate`; each issue names its file. |
+| 4 | `--no-ephemeral` was given and no daemon is running | Start `portos daemon`. |
+| 5 | Another runtime owns the home (or a daemon is already running) | Use the running daemon, or stop it first. |
+| 6 | The command was sent but its outcome is unknown | The device may have acted. Check its state before retrying. |
+| 7 | No device matched the target, or the name matched several | Use `portos devices list` and pass a route ID. |
+| 8 | Policy refused the command | See [Policy](#policy). |
+
+Code 6 matters for anything with side effects. It means the worker stopped or the request timed out after the message was delivered. Retrying blindly could act twice.
+
+## Policy
+
+Commands from the CLI run with **local** permissions. Two settings in `portos.toml` gate the computer-use plugin:
+
+```toml
+[desktop]
+enabled = true
+remote_control = false        # allow Port OS Cloud to control this computer (M3)
+
+[mcp]
+allow_computer_use = false    # offer computer use to local MCP clients
+```
+
+MCP clients are refused computer use (exit code 8, or an MCP tool error) until `allow_computer_use = true`. The computer-use plugin also has its own allowlist. With an empty `allowed_apps`, every session is refused with `CONSENT_REQUIRED`. See [the computer-use contract](../computer-use-contract.md) for the full rules.
+
+## Use from an AI coding tool (`portos mcp`)
+
+`portos mcp` speaks the Model Context Protocol on stdio. It offers three tools: `endpoint_query`, `endpoint_show` and `control`. It uses the daemon when one is running; otherwise it owns a temporary runtime for the length of the session. Images returned by devices, such as computer-use observations, are sent as MCP image content.
+
+Codex (`~/.codex/config.toml`):
+
+```toml
+[mcp_servers.portos]
+command = "portos"
+args = ["mcp"]
+```
+
+Claude Code:
+
+```sh
+claude mcp add portos -- portos mcp
+```
+
+Any client that takes a JSON server list:
+
+```json
+{ "mcpServers": { "portos": { "command": "portos", "args": ["mcp"] } } }
+```
+
+Add `"--home", "<DIR>"` to the arguments to use a home other than the default.
+
+## Embed in another program (`portos app-server`)
+
+A host application can run Port OS as a child process and talk to it over stdio:
+
+```sh
+portos app-server --listen stdio://
+```
+
+The protocol is newline-delimited JSON-RPC 2.0, one message per line, with a 1 MiB maximum frame. Send `initialize` first. The response carries `protocolVersion`, `serverInfo` and `installationId`. Send `shutdown` to stop the runtime cleanly; closing stdin also stops it. The app-server owns its home, so do not run a daemon for the same home at the same time.
+
+| Method | Params | Result |
+|---|---|---|
+| `initialize` | `{clientInfo}` | `{protocolVersion, serverInfo, installationId}` |
+| `daemon/status`, `daemon/health` | — | status object, `{status: "ok"}` |
+| `config/validate`, `config/plan`, `config/apply` | — | validation, plan, reconcile report |
+| `instances/list` | — | `{instances}` |
+| `endpoints/list` | — | `{routes}` |
+| `endpoints/query` | `{query?, interface?}` | `{routes}` |
+| `endpoints/get` | `{target}` | `{route}` |
+| `attributes/query` | `{target}` | `{route, attributes}` |
+| `message/dispatch` | `{target, message: "power/turn-off[@1.0]", body?, timeoutMs?, origin?}` | dispatch outcome |
+| `cloud/status` | — | `{linked, state}` |
+| `shutdown` | — | `{}` |
+
+`origin` may be `"local"` (the default) or `"mcp"`. Use `"mcp"` when you forward requests from an AI assistant, so the MCP policy applies. A client can never claim the cloud origin.
+
+The daemon serves the same methods over its IPC endpoint, which is what the one-shot commands use.
+
+Errors use JSON-RPC error objects. Port OS codes carry their name in `data.type`; computer-use errors add a finer `data.reason` such as `STALE_OBSERVATION`.
+
+| Code | `data.type` | Exit code |
+|---|---|---|
+| -32602 | (invalid params) | 2 |
+| -32001 | `UNAVAILABLE` | 1 |
+| -32002 | `OVERLOADED` | 1 |
+| -32003 | `DENIED` | 8 |
+| -32004 | `TIMEOUT` | 1 |
+| -32005 | `INCOMPATIBLE_PROTOCOL` | 1 |
+| -32006 | `OUTCOME_UNKNOWN` | 6 |
+| -32007 | `NOT_FOUND` | 7 |
+| -32008 | `INVALID_CONFIG` | 3 |
+| -32009 | `UNSUPPORTED` | 1 |
+| -32010 | `CONFLICT` | 7 |
+
+## Logs
+
+Logs go to stderr, so stdout stays clean for `--json`, the app-server and MCP. Set the filter with `PORTOS_LOG`, for example `PORTOS_LOG=debug portos daemon` or `PORTOS_LOG=portos_runtime=trace`.

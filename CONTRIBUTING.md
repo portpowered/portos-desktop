@@ -1,0 +1,53 @@
+# Contributing to PortOS Desktop
+
+## Set up
+
+You need Rust from [rustup](https://rustup.rs). `rust-toolchain.toml` pins the toolchain (1.100) with clippy and rustfmt, and rustup installs it on first use. You do not need anything else for the current crates. Python (for the plugin SDK) and the platform packaging tools arrive with their milestones.
+
+- **Windows:** the MSVC build tools (the "Desktop development with C++" workload).
+- **macOS:** the Xcode command-line tools (`xcode-select --install`).
+- **Linux:** a C toolchain (`build-essential` or the equivalent).
+
+```sh
+cargo build --workspace
+cargo test --workspace
+```
+
+## Repository layout
+
+| Crate | Role |
+|---|---|
+| `portos` | The single binary: CLI, daemon, app-server, local MCP |
+| `portos-runtime` | Runtime: reconcile, routes, dispatch, origin policy, local API, IPC, config watcher |
+| `portos-config` | Home layout, `portos.toml` and instance loading, validation, reconcile planning |
+| `portos-plugin-host` | Spawning and supervising plugin workers |
+| `portos-plugin-sdk` | Rust SDK for writing a plugin worker |
+| `portos-jsonrpc` | Newline-delimited JSON-RPC peer used by every stdio and IPC link |
+| `portos-domain` | Shared types: names, routes, messages, the plugin protocol |
+| `portos-local-mcp` | MCP server mapping tools onto the local API |
+| `portos-computer-use` | The bundled computer-use plugin (policy engine, backends, worker) |
+| `portos-testkit` | Test fixtures; never shipped |
+
+`portos-jsonrpc`, `portos-domain` and the protocol types are planned to move to the shared `portos-rs` repository (see the architecture plan). Keep them free of desktop-specific code.
+
+Plans and design documents are in [`docs/`](docs/). User guides are in [`docs/guides/`](docs/guides/).
+
+## Before you open a pull request
+
+```sh
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+cargo build --workspace
+cargo test --workspace
+```
+
+CI runs the same checks on Linux, Windows and macOS. See [TESTING.md](docs/development/TESTING.md) for test levels, fixtures and how to write tests.
+
+## Rules
+
+- **Docs change with code.** A change to a command, flag, exit code, config key, protocol method or error code updates [the CLI guide](docs/guides/cli.md) or the relevant plan in the same pull request.
+- **Behaviour changes come with tests** at the lowest level that proves them.
+- **No `unsafe`** (the workspace forbids it), no `unwrap`/`expect` outside tests, and no new clippy allows without a reason in a comment.
+- **Errors are typed.** Return the JSON-RPC error codes and `data.type` / `data.reason` values documented in the guide; never ask callers to parse message text.
+- **Nothing reaches the network** unless the user has linked to Port OS Cloud. Local use must keep working offline.
+- **Commits:** one logical change each, with an imperative subject line ("Add …", "Fix …").

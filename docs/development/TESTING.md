@@ -1,0 +1,51 @@
+# Testing
+
+The test strategy, levels and acceptance matrix are in [the test plan](../test-plan.md). This page explains how to run and add tests in this repository today.
+
+## Run everything
+
+```sh
+cargo build --workspace          # integration tests start the real worker binaries
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all --check
+```
+
+CI ([`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)) runs these steps on Linux, Windows and macOS. A change is not done until all four pass locally.
+
+Why build first: tests that spawn processes find binaries next to the test executable with `portos_testkit::workspace_bin`. They panic with a "run `cargo build --workspace` first" message if a binary is missing.
+
+## What exists, by level
+
+| Level | Where | What it covers |
+|---|---|---|
+| L0 unit | `src/**/tests.rs` in each crate | Framing, peer correlation and limits, config loading and the reconcile planner, names and messages, policy, computer-use encoding |
+| L1 functional | `crates/portos-runtime/src/runtime/tests.rs` | The real runtime with in-memory workers (`InMemorySpawner`): reconcile, replace/disable/remove, degraded starts, crash → `OUTCOME_UNKNOWN` → backoff, ambiguous names, origin policy, IPC, config watcher |
+| L1 functional | `crates/portos-computer-use/src/tests.rs` | The production computer-use engine with `FakeBackend`: observe → act → observe, stale observations, allowlist, input validation, session expiry and limits, display capture policy |
+| L2 process | `crates/portos-testkit/tests/worker_process.rs` | A real worker subprocess over stdio |
+| L2 process | `crates/portos/tests/run_modes.rs` | The `portos` binary: one-shot, exit codes, config and plugin commands, daemon ownership, concurrent daemons, app-server, MCP |
+| L2 process | `crates/portos/tests/computer_use.rs` | MCP → daemon runtime → computer-use worker process, including image content and the MCP opt-in |
+
+Tests named `mNN_…` cover the run-mode scenarios M01–M06 in the architecture plan. When you implement an `Fxx` row from the test plan, put the ID in the test name or a comment so the matrix can be traced.
+
+L3–L7 (Python SDK, packages, staging, hardware, release) are not built yet. They arrive with their milestones.
+
+## Fixtures (`portos-testkit`)
+
+- **`TestHome`:** a temporary home with `init` done and `allow_unsigned = true`. `install_mock_light(worker)` installs the mock-light plugin, and `add_mock_instance(id, extra_toml)` writes an instance file.
+- **`MockLight`:** a deterministic light plugin (power on/off with attributes). It runs in-process for L1, or as the `portos-mock-light-worker` binary for L2.
+- **`InMemorySpawner`:** runs every worker as an in-process `MockLight` over duplex pipes instead of spawning a process. The runtime, host and protocol are the real ones. It counts spawns, so tests can assert that nothing restarted.
+- **`FakeBackend`** (in `portos-computer-use`, not testkit): a fixture app with a button and a text field. It renders its state into the PNG it returns and records every input in `effects`. `move_window()` makes earlier observations stale.
+
+## Writing a test
+
+- **Prefer the lowest level that proves the behaviour.** Policy and planning belong in L0/L1. Use a process test only when the process boundary is the point: framing, exit codes, stdio, locking.
+- **Test real code with fake edges.** Tests use the production runtime, engine and config loader, and replace only the outside world: spawner, backend, network.
+- **Wait on conditions, not sleeps.** Poll with a deadline, for example the `wait_exit` helper in `run_modes.rs`. When a test does need a fixed delay, it should be because the behaviour under test is time-based, such as a TTL.
+- **Every test gets its own `TestHome`.** Tests run in parallel, so never touch the user's real home or a fixed path.
+- **Process tests must not leak children.** Kill and wait on spawned processes, including on failure; the `Guard` in `run_modes.rs` does this.
+- **Assert outcomes, not log text.** Exit codes, JSON fields and error `data.type` / `data.reason` are the contract.
+
+## Flaky tests
+
+A flaky test is a bug. Do not retry it in CI or mark it `#[ignore]` without an issue that names the owner and the failing seed or log. Fix the race, usually by replacing a sleep with a condition. Do not lengthen timeouts.

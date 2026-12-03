@@ -33,16 +33,24 @@ Everything runs from one small binary, `portos`. The desktop installers put it o
 The runtime is filesystem-driven. Configure instances with TOML, manage them with `portos`, or edit the same configuration in the app. No preinstalled Python or Docker is needed for the bundled native computer plugin. Linux/ARM and Python runtime features are distributed only on validated targets; see the supported-platform list at release.
 
 ```sh
-# Proposed CLI, not yet implemented
+# Works in development builds today (see the CLI guide)
+portos init
 portos status
 portos config validate
-portos cloud link                         # shows a code to approve on the Port OS website
 portos daemon                             # foreground; Ctrl-C to stop
-# Release 2
-portos plugin install philips-hue
-portos hue pair
+portos devices list
 portos devices control "Living room" power turn-off
+portos mcp                                # for Codex, Claude Code and other MCP clients
+# Coming: cloud link (M3), signed plugins and services (M4), Philips Hue (Release 2)
+portos cloud link                         # shows a code to approve on the Port OS website
+portos plugin install philips-hue
 ```
+
+The [CLI guide](docs/guides/cli.md) covers commands, exit codes, the daemon, embedding with `app-server` and MCP setup.
+
+## Building from source
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). In short: `cargo build --workspace && cargo test --workspace`. Testing is described in [docs/development/TESTING.md](docs/development/TESTING.md).
 
 ## Components
 
