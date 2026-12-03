@@ -123,6 +123,12 @@ impl RemoteBackend {
         Self::connect(Peer::spawn(reader, writer, "helper-client", Arc::new(NoopHandler), helper_limits())).await
     }
 
+    /// Hangs up on the helper (instance stop). Through the broker this ends
+    /// the attachment; the helper must register again for the next one.
+    pub async fn close(&self) {
+        self.peer.close().await;
+    }
+
     async fn call<T: DeserializeOwned>(&self, method: &str, params: Value, timeout: Duration) -> BackendResult<T> {
         let v = self.peer.request(method, params, Some(timeout)).await.map_err(|e| from_call(method, e))?;
         decode(method, v)

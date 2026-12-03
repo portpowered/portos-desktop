@@ -12,13 +12,15 @@
 //! The OS work sits behind [`ComputerBackend`]. This build ships the
 //! deterministic [`FakeBackend`]; native backends land in M2. In production
 //! the backend lives in the user-session helper and the worker reaches it
-//! through [`RemoteBackend`] (the helper protocol in [`remote`]).
+//! through [`RemoteBackend`] (the helper protocol in [`remote`]), which the
+//! daemon connects via the user-session [`broker`].
 //!
 //! Not yet: media through host-allocated files (images are inline and
 //! capped below the 1 MiB frame limit), URL media, drag/scroll/move,
 //! accessibility set-value.
 
 pub mod backend;
+pub mod broker;
 pub mod encode;
 pub mod fake;
 pub mod remote;
