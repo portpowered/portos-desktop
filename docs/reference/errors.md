@@ -28,7 +28,7 @@ Standard JSON-RPC errors carry no `data.type`. Invalid parameters (-32602) exit 
 The instance, helper or device that should handle the request is not running or cannot be reached. Nothing was sent.
 
 - `portos instances list` shows each instance's status. An instance that failed to start is listed with the reason, and `portos doctor` reports missing keys and invalid settings.
-- Reasons: [`SESSION_UNAVAILABLE`](#session_unavailable), [`BRIDGE_UNREACHABLE`](#bridge_unreachable), [`CLOUD_UNREACHABLE`](#cloud_unreachable), [`CLOUD_REJECTED`](#cloud_rejected).
+- Reasons: [`SESSION_UNAVAILABLE`](#session_unavailable), [`BRIDGE_UNREACHABLE`](#bridge_unreachable), [`CLOUD_UNREACHABLE`](#cloud_unreachable), [`CLOUD_REJECTED`](#cloud_rejected), [`UPDATE_SOURCE_UNREACHABLE`](#update_source_unreachable).
 
 ### `OVERLOADED`
 
@@ -44,7 +44,7 @@ Policy refused the request before anything was done. The message names the rule.
 - a cloud command arrived without `[desktop] remote_control = true`;
 - a plugin refused the request: see the reasons below.
 
-Reasons: [`CONSENT_REQUIRED`](#consent_required), [`TARGET_NOT_ALLOWED`](#target_not_allowed), [`PERMISSION_DENIED`](#permission_denied), [`UNAUTHORIZED`](#unauthorized), [`LINK_DENIED`](#link_denied), [`GRANT_REVOKED`](#grant_revoked), [`UPDATE_SIGNATURE_INVALID`](#update_signature_invalid), [`UPDATE_EXPIRED`](#update_expired), [`UPDATE_DOWNGRADE`](#update_downgrade), [`UPDATE_CHECKSUM_MISMATCH`](#update_checksum_mismatch). See [Policy](../guides/cli.md#policy).
+Reasons: [`CONSENT_REQUIRED`](#consent_required), [`TARGET_NOT_ALLOWED`](#target_not_allowed), [`PERMISSION_DENIED`](#permission_denied), [`UNAUTHORIZED`](#unauthorized), [`LINK_DENIED`](#link_denied), [`GRANT_REVOKED`](#grant_revoked), [`UPDATE_SIGNATURE_INVALID`](#update_signature_invalid), [`UPDATE_EXPIRED`](#update_expired), [`UPDATE_DOWNGRADE`](#update_downgrade), [`UPDATE_CHECKSUM_MISMATCH`](#update_checksum_mismatch). See [Policy](../guides/cli.md#policy), [`UPDATE_TOO_LARGE`](#update_too_large).
 
 ### `TIMEOUT`
 
@@ -140,7 +140,7 @@ Invalid parameters (-32602, no `data.type`). What the plugin wrote does not matc
 
 ### Updates
 
-From `portos update --from <dir>`. Nothing is changed when any of these is reported: the installed binary stays as it was.
+From `portos update` and `portos update check`. Nothing is changed when any of these is reported: the installed binary stays as it was, and a partial download is removed.
 
 #### `UPDATE_NO_TRUSTED_KEY`
 
@@ -164,11 +164,27 @@ Type `DENIED`. This platform's archive does not match the SHA-256 in the signed 
 
 #### `UPDATE_NOT_A_RELEASE`
 
-Type `NOT_FOUND`. The directory has no `release.json` or `release.json.sig`.
+Type `NOT_FOUND`. The directory or release channel has no `release.json` or `release.json.sig`.
 
 #### `UPDATE_NO_ARCHIVE`
 
 Type `NOT_FOUND`. The release has no archive for this platform, or the file it names is missing.
+
+#### `UPDATE_TOO_LARGE`
+
+Type `DENIED`. A file on the release channel is larger than any release file can be (1 MiB for `release.json`, 1 GiB for an archive), so the download stopped. The channel is misconfigured or not a Port OS release channel.
+
+#### `UPDATE_SOURCE_UNREACHABLE`
+
+Type `UNAVAILABLE`. The release channel could not be reached, or answered with an HTTP error other than 404. Check the network and the channel URL, then try again; nothing was installed.
+
+#### `UPDATE_SOURCE_INVALID`
+
+A usage error (exit code 2). The channel given with `--url` or `[update] url` is not an `https://` URL. Plain `http://` is accepted only on a loopback address, such as a local mirror.
+
+#### `UPDATE_NO_SOURCE`
+
+A usage error (exit code 2). `portos update` was given neither `--from <dir>` nor `--url <url>`, and `portos.toml` has no `[update] url`. No release channel is built in yet.
 
 ### Port OS Cloud
 

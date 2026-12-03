@@ -24,6 +24,7 @@ A drift test (`crates/portos-config/tests/reference_docs.rs`) fails if a key in 
 | `desktop.enabled` | bool | `true` | Master switch for plugins that declare `permissions.desktop`, such as computer use. When `false`, every request to them is refused (`DENIED`), local ones included. |
 | `desktop.remote_control` | bool | `false` | Allow Port OS Cloud to control desktop plugins. Cloud requests also need the instance's `cloud.publish`. |
 | `mcp.allow_computer_use` | bool | `false` | Offer desktop plugins to local MCP clients (`portos mcp`, or `origin: "mcp"` on the local API). |
+| `update.url` | string | none | The release channel `portos update` and `portos update check` download from: a base URL serving `release.json`, `release.json.sig` and the archives. It must be `https://`, except `http://` on a loopback address. No channel is built in yet, so without it `portos update` needs `--from` or `--url`. |
 
 ## `config/instances.d/<file>.toml`
 

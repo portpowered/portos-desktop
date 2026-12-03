@@ -1,11 +1,18 @@
-//! `portos update --from` on an archive install (test plan I19 and R09):
-//! a signed release replaces the binary and keeps the previous one; a bad
-//! signature, expired metadata, a downgrade or a tampered archive changes
-//! nothing. Runs a copy of the built binary, so the swap is real.
+//! `portos update` on an archive install (test plan I19 and R09): a signed
+//! release, from a directory or downloaded from the release channel,
+//! replaces the binary and keeps the previous one; a bad signature, expired
+//! metadata, a downgrade or a tampered archive changes nothing. `update
+//! check` reports without changing anything. Runs a copy of the built
+//! binary, so the swap is real; the channel is a file server on 127.0.0.1.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::io::{BufRead as _, BufReader, Write as _};
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::thread::JoinHandle;
 
 use base64::Engine as _;
 use ed25519_dalek::{Signer as _, SigningKey};
@@ -109,8 +116,13 @@ impl Install {
     }
 
     fn update(&self, release: &Release, key: Option<&str>, extra: &[&str]) -> Output {
+        let from = release.path.to_str().unwrap();
+        self.portos(key, &[&["update", "--from", from], extra].concat())
+    }
+
+    fn portos(&self, key: Option<&str>, args: &[&str]) -> Output {
         let mut c = Command::new(&self.exe);
-        c.arg("--home").arg(self.home.path()).arg("--json").arg("update").arg("--from").arg(&release.path).args(extra);
+        c.arg("--home").arg(self.home.path()).arg("--json").args(args);
         match key {
             Some(k) => c.env("PORTOS_UPDATE_TEST_PUBLIC_KEY", k),
             None => c.env_remove("PORTOS_UPDATE_TEST_PUBLIC_KEY"),
@@ -121,6 +133,70 @@ impl Install {
     fn unchanged(&self) {
         assert_eq!(std::fs::read(&self.exe).unwrap(), self.original, "the installed binary is untouched");
         assert!(!self.exe.with_file_name(format!("portos{EXE}.old")).exists());
+        assert!(!self.exe.with_file_name(".portos-download").exists(), "no download left behind");
+    }
+}
+
+/// A release channel: serves a directory's files over HTTP on 127.0.0.1.
+/// Stops and joins its thread when dropped.
+struct Channel {
+    url: String,
+    requests: Arc<AtomicUsize>,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Channel {
+    fn serve(dir: &Path) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/channel/beta", listener.local_addr().unwrap());
+        let (stop, requests) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
+        let thread = {
+            let (dir, stop, requests) = (dir.to_path_buf(), stop.clone(), requests.clone());
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    if stop.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    if let Ok(stream) = stream {
+                        requests.fetch_add(1, Ordering::SeqCst);
+                        let _ = respond(stream, &dir);
+                    }
+                }
+            })
+        };
+        Self { url, requests, stop, thread: Some(thread) }
+    }
+}
+
+impl Drop for Channel {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(self.url.trim_start_matches("http://").split('/').next().unwrap());
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn respond(mut stream: TcpStream, dir: &Path) -> std::io::Result<()> {
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let mut line = String::new();
+    reader.read_line(&mut line)?;
+    loop {
+        let mut header = String::new();
+        if reader.read_line(&mut header)? == 0 || header == "\r\n" {
+            break;
+        }
+    }
+    let path = line.split_whitespace().nth(1).unwrap_or("");
+    let file = path.strip_prefix("/channel/beta/").filter(|n| !n.contains(['/', '\\']));
+    match file.and_then(|n| std::fs::read(dir.join(n)).ok()) {
+        Some(body) => {
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len())?;
+            stream.write_all(&body)
+        }
+        None => write!(stream, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
     }
 }
 
@@ -218,5 +294,101 @@ fn the_running_version_is_already_up_to_date() {
     assert!(o.status.success(), "{}", stderr(&o));
     let report: Value = serde_json::from_slice(&o.stdout).unwrap();
     assert_eq!(report["updated"], false);
+    install.unchanged();
+}
+
+#[test]
+fn update_check_reports_the_channel_release_and_changes_nothing() {
+    let install = Install::new();
+    let release = Release::new("99.0.0");
+    let key = release.public_key();
+    let channel = Channel::serve(&release.path);
+
+    let o = install.portos(Some(&key), &["update", "check", "--url", &channel.url]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let report: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!((report["latest"].as_str(), report["updateAvailable"].as_bool()), (Some("99.0.0"), Some(true)), "{report}");
+    assert_eq!(report["running"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(report["channel"], format!("{}/", channel.url));
+    assert_eq!(channel.requests.load(Ordering::SeqCst), 2, "only release.json and its signature: the archive is not downloaded");
+    install.unchanged();
+
+    // An older release on the channel is reported, not refused, by a check.
+    let mut m = release.metadata();
+    m["version"] = json!("0.0.1");
+    release.sign(&m);
+    let o = install.portos(Some(&key), &["update", "check", "--url", &channel.url]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let report: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(report["updateAvailable"], false);
+
+    // A channel signed by another key is refused by a check too.
+    let other = b64(SigningKey::from_bytes(&[9; 32]).verifying_key().as_bytes());
+    let o = install.portos(Some(&other), &["update", "check", "--url", &channel.url]);
+    assert_eq!(o.status.code(), Some(8), "{}", stderr(&o));
+}
+
+#[test]
+fn update_downloads_from_the_configured_channel_and_swaps_the_binary() {
+    let install = Install::new();
+    let release = Release::new("99.0.0");
+    let key = release.public_key();
+    let channel = Channel::serve(&release.path);
+
+    // No channel anywhere: a usage error that names both ways to give one.
+    let o = install.portos(Some(&key), &["update"]);
+    assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
+    assert!(stderr(&o).contains("[update] url"), "{}", stderr(&o));
+
+    let config = install.home.path().join("config").join("portos.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{text}\n[update]\nurl = \"{}\"\n", channel.url)).unwrap();
+
+    let dry = install.portos(Some(&key), &["update", "--dry-run"]);
+    assert!(dry.status.success(), "{}", stderr(&dry));
+    install.unchanged();
+
+    let o = install.portos(Some(&key), &["update"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let report: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!((report["updated"].as_bool(), report["to"].as_str()), (Some(true), Some("99.0.0")), "{report}");
+    assert_eq!(report["source"], format!("{}/", channel.url));
+    assert_eq!(std::fs::read(&install.exe).unwrap(), release.payload, "the downloaded binary is in place");
+    assert!(!install.exe.with_file_name(".portos-download").exists(), "the download is removed");
+    assert!(!install.exe.with_file_name(".portos-update").exists(), "no staging left behind");
+}
+
+#[test]
+fn a_tampered_or_missing_download_or_an_insecure_channel_changes_nothing() {
+    let install = Install::new();
+    let release = Release::new("99.0.0");
+    let key = release.public_key();
+    let channel = Channel::serve(&release.path);
+
+    // The archive on the channel does not match its signed hash.
+    let archive = release.metadata()["archives"][platform()]["name"].as_str().unwrap().to_owned();
+    let good = std::fs::read(release.path.join(&archive)).unwrap();
+    std::fs::write(release.path.join(&archive), b"not the release").unwrap();
+    let o = install.portos(Some(&key), &["update", "--url", &channel.url]);
+    assert_eq!(o.status.code(), Some(8), "{}", stderr(&o));
+    assert!(stderr(&o).contains("does not match its signed SHA-256"), "{}", stderr(&o));
+    install.unchanged();
+
+    // The archive is missing from the channel.
+    std::fs::remove_file(release.path.join(&archive)).unwrap();
+    let o = install.portos(Some(&key), &["update", "--url", &channel.url]);
+    assert_eq!(o.status.code(), Some(7), "NOT_FOUND: {}", stderr(&o));
+    install.unchanged();
+    std::fs::write(release.path.join(&archive), good).unwrap();
+
+    // Plain HTTP is refused off loopback, before any request.
+    let o = install.portos(Some(&key), &["update", "check", "--url", "http://example.invalid/beta"]);
+    assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
+    assert!(stderr(&o).contains("https://"), "{}", stderr(&o));
+
+    // --from and --url are two different sources.
+    let from = release.path.to_str().unwrap();
+    let o = install.portos(Some(&key), &["update", "--from", from, "--url", &channel.url]);
+    assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
     install.unchanged();
 }

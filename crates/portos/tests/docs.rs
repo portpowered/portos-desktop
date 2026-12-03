@@ -204,9 +204,10 @@ fn every_error_type_and_reason_is_in_the_error_reference() {
         names.push(line.split('"').nth(1).unwrap().to_owned());
     }
     assert!(names.len() >= 10, "could not parse the error types: {names:?}");
-    // `fail(error_codes::X, "REASON", ...)` in the computer-use engine and
-    // the device client.
+    // `fail(error_codes::X, "REASON", ...)` in the computer-use engine, the
+    // device client, the media store and `portos update`.
     let mut engine = std::fs::read_to_string(root.join("crates/portos-computer-use/src/lib.rs")).unwrap();
+    engine.push_str(&std::fs::read_to_string(root.join("crates/portos/src/update.rs")).unwrap());
     let mut dirs = vec![root.join("crates/portos-cloud/src"), root.join("crates/portos-media/src")];
     while let Some(dir) = dirs.pop() {
         for entry in std::fs::read_dir(dir).unwrap() {

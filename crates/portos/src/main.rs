@@ -83,14 +83,30 @@ pub enum Command {
     /// Run the daemon as a per-user service (systemd on Linux, launchd on macOS).
     #[command(subcommand)]
     Service(ServiceCmd),
-    /// Update this archive install from a signed release directory.
+    /// Update this archive install from a signed release (a directory or the release channel).
+    #[command(args_conflicts_with_subcommands = true)]
     Update {
-        /// The release directory: release.json, release.json.sig and the archives.
-        #[arg(long, value_name = "DIR")]
-        from: PathBuf,
+        #[command(subcommand)]
+        check: Option<UpdateCmd>,
+        /// A release directory: release.json, release.json.sig and the archives.
+        #[arg(long, value_name = "DIR", conflicts_with = "url")]
+        from: Option<PathBuf>,
+        /// The release channel to download from (default: `[update] url` in portos.toml).
+        #[arg(long, value_name = "URL")]
+        url: Option<String>,
         /// Verify the release and say what would change, without changing anything.
         #[arg(long)]
         dry_run: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum UpdateCmd {
+    /// Ask the release channel for its signed release and say whether it is newer; changes nothing.
+    Check {
+        /// The release channel (default: `[update] url` in portos.toml).
+        #[arg(long, value_name = "URL")]
+        url: Option<String>,
     },
 }
 

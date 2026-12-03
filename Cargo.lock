@@ -876,6 +876,7 @@ dependencies = [
  "portos-local-mcp",
  "portos-runtime",
  "portos-testkit",
+ "reqwest",
  "serde_json",
  "sha2",
  "tempfile",

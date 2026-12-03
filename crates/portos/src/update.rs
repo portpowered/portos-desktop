@@ -23,7 +23,7 @@
 use std::cmp::Ordering;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use base64::Engine as _;
 use ed25519_dalek::{Signature, Verifier as _, VerifyingKey};
@@ -140,6 +140,51 @@ impl PartialOrd for Version {
     }
 }
 
+/// Signed metadata that verified, before its archive is checked.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Release {
+    pub version: String,
+    /// This platform's archive file name and its signed SHA-256.
+    pub name: String,
+    pub sha256: String,
+    /// The archive's top-level directory.
+    pub root: String,
+    /// How the release compares with the running version.
+    pub order: Ordering,
+}
+
+impl Release {
+    /// Refuses a release older than the running one: downgrades take the
+    /// documented rollback path, never an update.
+    pub fn refuse_downgrade(&self, running: &str) -> Result<(), RpcError> {
+        if self.order == Ordering::Less {
+            return Err(denied(
+                "UPDATE_DOWNGRADE",
+                format!("{} is older than the running {running}; downgrades use the documented rollback path", self.version),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Checks the archive's bytes against the signed hash.
+    pub fn check_archive(&self, bytes: &[u8]) -> Result<(), RpcError> {
+        let actual = Sha256::digest(bytes).iter().fold(String::with_capacity(64), |mut s, b| {
+            use std::fmt::Write as _;
+            let _ = write!(s, "{b:02x}");
+            s
+        });
+        if !actual.eq_ignore_ascii_case(&self.sha256) {
+            return Err(denied("UPDATE_CHECKSUM_MISMATCH", format!("{} does not match its signed SHA-256", self.name)));
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn verified(self, archive: PathBuf) -> Verified {
+        Verified { current: self.order == Ordering::Equal, version: self.version, archive, root: self.root }
+    }
+}
+
 /// A release that verified.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Verified {
@@ -159,19 +204,36 @@ pub fn verify(dir: &Path, keys: &[VerifyingKey], running: &str, platform: &str, 
         fs::read(dir.join(name))
             .map_err(|e| fail(error_codes::NOT_FOUND, "UPDATE_NOT_A_RELEASE", format!("{}: {e}", dir.join(name).display())))
     };
-    let metadata = read(METADATA)?;
-    let signature = read(SIGNATURE)?;
+    let release = verify_metadata(&read(METADATA)?, &read(SIGNATURE)?, keys, running, platform, now_secs)?;
+    release.refuse_downgrade(running)?;
+    let archive = dir.join(&release.name);
+    let bytes = fs::read(&archive).map_err(|e| fail(error_codes::NOT_FOUND, "UPDATE_NO_ARCHIVE", format!("{}: {e}", archive.display())))?;
+    release.check_archive(&bytes)?;
+    Ok(release.verified(archive))
+}
+
+/// Checks signed metadata: signature, product, expiry, a parseable version
+/// and this platform's archive entry. Does not refuse older versions, so
+/// `update check` can report them; callers that install do.
+pub fn verify_metadata(
+    metadata: &[u8],
+    signature: &[u8],
+    keys: &[VerifyingKey],
+    running: &str,
+    platform: &str,
+    now_secs: u64,
+) -> Result<Release, RpcError> {
     let signature = base64::engine::general_purpose::STANDARD
-        .decode(String::from_utf8_lossy(&signature).trim())
+        .decode(String::from_utf8_lossy(signature).trim())
         .ok()
         .and_then(|b| Signature::from_slice(&b).ok())
         .ok_or_else(|| denied("UPDATE_SIGNATURE_INVALID", format!("{SIGNATURE} is not a base64 Ed25519 signature")))?;
-    if !keys.iter().any(|k| k.verify(&metadata, &signature).is_ok()) {
+    if !keys.iter().any(|k| k.verify(metadata, &signature).is_ok()) {
         return Err(denied("UPDATE_SIGNATURE_INVALID", format!("{METADATA} is not signed by a trusted release key")));
     }
     // Signed from here on; a malformed field is still refused, never guessed.
     let malformed = |what: &str| denied("UPDATE_SIGNATURE_INVALID", format!("signed {METADATA} has no valid {what}"));
-    let m: Value = serde_json::from_slice(&metadata).map_err(|_| malformed("JSON"))?;
+    let m: Value = serde_json::from_slice(metadata).map_err(|_| malformed("JSON"))?;
     if m["product"] != "portos" {
         return Err(malformed("product (expected \"portos\")"));
     }
@@ -182,32 +244,26 @@ pub fn verify(dir: &Path, keys: &[VerifyingKey], running: &str, platform: &str, 
     }
     let new = Version::parse(version).ok_or_else(|| malformed("version"))?;
     let old = Version::parse(running).ok_or_else(|| RpcError::internal(format!("cannot parse the running version {running:?}")))?;
-    if new < old {
-        return Err(denied(
-            "UPDATE_DOWNGRADE",
-            format!("{version} is older than the running {running}; downgrades use the documented rollback path"),
-        ));
-    }
     let entry = &m["archives"][platform];
     let name = entry["name"]
         .as_str()
         .ok_or_else(|| fail(error_codes::NOT_FOUND, "UPDATE_NO_ARCHIVE", format!("release {version} has no archive for {platform}")))?;
     let expected = entry["sha256"].as_str().ok_or_else(|| malformed("sha256"))?;
     let root = name.strip_suffix(".zip").or_else(|| name.strip_suffix(".tar.gz")).ok_or_else(|| malformed("archive name"))?;
-    if name.contains(['/', '\\']) || root.is_empty() || root.starts_with('.') {
+    // A plain file name: safe to join to a directory or a channel URL.
+    if !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-+".contains(&b)) || root.is_empty() || root.starts_with('.') {
         return Err(malformed("archive name"));
     }
-    let archive = dir.join(name);
-    let bytes = fs::read(&archive).map_err(|e| fail(error_codes::NOT_FOUND, "UPDATE_NO_ARCHIVE", format!("{}: {e}", archive.display())))?;
-    let actual = Sha256::digest(&bytes).iter().fold(String::with_capacity(64), |mut s, b| {
-        use std::fmt::Write as _;
-        let _ = write!(s, "{b:02x}");
-        s
-    });
-    if !actual.eq_ignore_ascii_case(expected) {
-        return Err(denied("UPDATE_CHECKSUM_MISMATCH", format!("{name} does not match its signed SHA-256")));
+    if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(malformed("sha256"));
     }
-    Ok(Verified { version: version.to_owned(), archive, root: root.to_owned(), current: new == old })
+    Ok(Release {
+        version: version.to_owned(),
+        name: name.to_owned(),
+        sha256: expected.to_owned(),
+        root: root.to_owned(),
+        order: new.cmp(&old),
+    })
 }
 
 /// Wall-clock seconds, only to compare with the signed `expires` stamp.
@@ -290,6 +346,130 @@ fn unpack_and_swap(verified: &Verified, exe: &Path, staging: &Path) -> Result<Pa
     Ok(previous)
 }
 
+/// The release channel: a base URL serving `release.json`,
+/// `release.json.sig` and the archives, as `scripts/release.py` lays them
+/// out. Fetching is read-only; nothing is trusted until the signature
+/// verifies, so the channel needs no secrets and sends none.
+pub struct Channel {
+    client: reqwest::Client,
+    base: reqwest::Url,
+}
+
+const METADATA_LIMIT: u64 = 1 << 20;
+const SIGNATURE_LIMIT: u64 = 4 << 10;
+const ARCHIVE_LIMIT: u64 = 1 << 30;
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const METADATA_TIMEOUT: Duration = Duration::from_secs(30);
+const ARCHIVE_TIMEOUT: Duration = Duration::from_mins(15);
+
+fn allowed(url: &reqwest::Url) -> bool {
+    let host = url.host_str().unwrap_or("");
+    let loopback = host == "localhost"
+        || host.trim_start_matches('[').trim_end_matches(']').parse::<std::net::IpAddr>().is_ok_and(|a| a.is_loopback());
+    url.scheme() == "https" || (url.scheme() == "http" && loopback)
+}
+
+fn unreachable(url: &reqwest::Url, e: impl std::fmt::Display) -> RpcError {
+    fail(error_codes::UNAVAILABLE, "UPDATE_SOURCE_UNREACHABLE", format!("cannot download {url}: {e}"))
+}
+
+impl Channel {
+    /// Checks the URL: `https://`, or plain `http://` on a loopback address
+    /// (a local mirror or test). Redirects must follow the same rule.
+    pub fn new(url: &str) -> Result<Self, RpcError> {
+        let usage = |m: String| fail(error_codes::INVALID_PARAMS, "UPDATE_SOURCE_INVALID", m);
+        let mut base = reqwest::Url::parse(url).map_err(|e| usage(format!("the update channel {url:?} is not a URL: {e}")))?;
+        if !allowed(&base) || base.cannot_be_a_base() || base.query().is_some() || base.fragment().is_some() {
+            return Err(usage(format!("the update channel must be an https:// URL (plain http only on a loopback address), not {url:?}")));
+        }
+        if !base.path().ends_with('/') {
+            base.set_path(&format!("{}/", base.path()));
+        }
+        let client = reqwest::Client::builder()
+            .user_agent(concat!("portos/", env!("CARGO_PKG_VERSION")))
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if attempt.previous().len() >= 5 {
+                    attempt.error("too many redirects")
+                } else if allowed(attempt.url()) {
+                    attempt.follow()
+                } else {
+                    attempt.error("redirected away from https")
+                }
+            }))
+            .connect_timeout(CONNECT_TIMEOUT)
+            .build()
+            .map_err(|e| RpcError::internal(format!("cannot set up HTTPS: {e}")))?;
+        Ok(Self { client, base })
+    }
+
+    #[must_use]
+    pub fn url(&self) -> &str {
+        self.base.as_str()
+    }
+
+    /// `release.json` and its signature, unverified.
+    pub async fn metadata(&self) -> Result<(Vec<u8>, Vec<u8>), RpcError> {
+        let mut metadata = Vec::new();
+        self.get(METADATA, METADATA_LIMIT, METADATA_TIMEOUT, &mut metadata).await?;
+        let mut signature = Vec::new();
+        self.get(SIGNATURE, SIGNATURE_LIMIT, METADATA_TIMEOUT, &mut signature).await?;
+        Ok((metadata, signature))
+    }
+
+    /// Downloads the release's archive into `dir` and checks it against the
+    /// signed hash; a file that does not match is removed.
+    pub async fn archive(&self, release: &Release, dir: &Path) -> Result<PathBuf, RpcError> {
+        fs::create_dir_all(dir).map_err(|e| failed("cannot create the download directory", e))?;
+        let path = dir.join(&release.name);
+        let mut file = fs::File::create(&path).map_err(|e| failed("cannot create the download", e))?;
+        let fetched = self.get(&release.name, ARCHIVE_LIMIT, ARCHIVE_TIMEOUT, &mut file).await;
+        drop(file);
+        let checked = fetched.and_then(|()| {
+            let bytes = fs::read(&path).map_err(|e| failed("cannot read the download", e))?;
+            release.check_archive(&bytes)
+        });
+        if let Err(e) = checked {
+            let _ = fs::remove_file(&path);
+            return Err(e);
+        }
+        Ok(path)
+    }
+
+    async fn get(&self, name: &str, limit: u64, timeout: Duration, out: &mut impl std::io::Write) -> Result<(), RpcError> {
+        let url = self.base.join(name).map_err(|e| RpcError::internal(format!("update channel URL: {e}")))?;
+        let mut response = self.client.get(url.clone()).timeout(timeout).send().await.map_err(|e| unreachable(&url, describe(&e)))?;
+        match response.status().as_u16() {
+            200 => {}
+            404 => return Err(fail(error_codes::NOT_FOUND, "UPDATE_NOT_A_RELEASE", format!("{url} was not found"))),
+            status => return Err(unreachable(&url, format!("HTTP {status}"))),
+        }
+        if response.content_length().is_some_and(|n| n > limit) {
+            return Err(denied("UPDATE_TOO_LARGE", format!("{url} is larger than {limit} bytes")));
+        }
+        let mut total = 0_u64;
+        while let Some(chunk) = response.chunk().await.map_err(|e| unreachable(&url, describe(&e)))? {
+            total += chunk.len() as u64;
+            if total > limit {
+                return Err(denied("UPDATE_TOO_LARGE", format!("{url} is larger than {limit} bytes")));
+            }
+            out.write_all(&chunk).map_err(|e| failed("cannot write the download", e))?;
+        }
+        Ok(())
+    }
+}
+
+/// The error and its causes on one line (reqwest's own message is terse).
+fn describe(e: &reqwest::Error) -> String {
+    let mut text = e.to_string();
+    let mut source = std::error::Error::source(e);
+    while let Some(s) = source {
+        text.push_str(": ");
+        text.push_str(&s.to_string());
+        source = s.source();
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -313,6 +493,44 @@ mod tests {
     fn the_platform_matches_the_archive_names() {
         let p = platform();
         assert!(["windows-x64", "windows-arm64", "macos-arm64", "macos-x64", "linux-amd64", "linux-arm64"].contains(&p.as_str()), "{p}");
+    }
+
+    #[test]
+    fn a_channel_is_https_or_loopback_http() {
+        for good in ["https://releases.example.com/portos/beta", "http://127.0.0.1:8080/c/", "http://[::1]/c", "http://localhost/c"] {
+            let c = Channel::new(good).unwrap_or_else(|e| panic!("{good}: {e:?}"));
+            assert!(c.url().ends_with('/'), "{good} becomes a directory: {}", c.url());
+        }
+        for bad in
+            ["http://example.com/c", "ftp://127.0.0.1/c", "https://example.com/c?x=1", "https://example.com/c#f", "c/", "data:text/plain,x"]
+        {
+            let e = Channel::new(bad).err().unwrap_or_else(|| panic!("{bad} was accepted"));
+            assert_eq!(e.code, error_codes::INVALID_PARAMS, "{bad}");
+        }
+    }
+
+    #[test]
+    fn signed_metadata_names_a_plain_archive_file() {
+        use ed25519_dalek::{Signer as _, SigningKey};
+        let key = SigningKey::from_bytes(&[7; 32]);
+        let sign = |name: &str, sha: &str, version: &str| {
+            let m = serde_json::to_vec(&json!({"product": "portos", "version": version, "expires": 4_102_444_800_u64,
+                "archives": {"linux-amd64": {"name": name, "sha256": sha}}}))
+            .unwrap();
+            let sig = base64::engine::general_purpose::STANDARD.encode(key.sign(&m).to_bytes());
+            verify_metadata(&m, sig.as_bytes(), &[key.verifying_key()], "1.0.0", "linux-amd64", 1)
+        };
+        let sha = "ab".repeat(32);
+        let r = sign("portos-2.0.0-linux-amd64.tar.gz", &sha, "2.0.0").unwrap();
+        assert_eq!((r.root.as_str(), r.order), ("portos-2.0.0-linux-amd64", Ordering::Greater));
+        assert_eq!(sign("portos-0.9.0-linux-amd64.tar.gz", &sha, "0.9.0").unwrap().order, Ordering::Less, "a check may report it");
+        assert!(sign("portos-0.9.0-linux-amd64.tar.gz", &sha, "0.9.0").unwrap().refuse_downgrade("1.0.0").is_err());
+        for name in ["../portos.tar.gz", "a/b.tar.gz", "x.tar.gz?y", "%2e%2e.zip", ".hidden.zip", "portos.exe"] {
+            assert!(sign(name, &sha, "2.0.0").is_err(), "{name}");
+        }
+        for bad_sha in ["", "xyz", &"0".repeat(63)] {
+            assert!(sign("portos-2.0.0-linux-amd64.tar.gz", bad_sha, "2.0.0").is_err(), "{bad_sha}");
+        }
     }
 
     #[test]

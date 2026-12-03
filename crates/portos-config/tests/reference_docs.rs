@@ -40,7 +40,8 @@ fn assert_documented(what: &str, keys: &[String]) {
 #[test]
 fn every_portos_toml_key_is_documented() {
     // Optional sections are filled in so their keys serialize too.
-    let config: PortosConfig = toml::from_str("schema_version = 1\n[runtimes.python]\n").unwrap();
+    let config: PortosConfig =
+        toml::from_str("schema_version = 1\n[runtimes.python]\n[update]\nurl = \"https://example.invalid/\"\n").unwrap();
     let keys = documented_keys(&config);
     assert!(keys.iter().any(|k| k == "runtimes.python.manager"), "{keys:?}");
     assert_documented("portos.toml", &keys);

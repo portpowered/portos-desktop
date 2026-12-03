@@ -1,7 +1,7 @@
 //! Command dispatch.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use portos_config::{Home, SignatureStatus, Trust, load_snapshot, plan, read_plugin, signing};
 use portos_runtime::{FileSecrets, ipc, read_installation_id};
@@ -10,7 +10,9 @@ use serde_json::{Value, json};
 use crate::client::{Client, Need};
 use crate::exit::{self, Failure};
 use crate::output::Out;
-use crate::{Cli, CloudCmd, Command, ConfigCmd, DevicesCmd, InstancesCmd, PluginCmd, SecretsCmd, ServiceCmd, serve, service, update};
+use crate::{
+    Cli, CloudCmd, Command, ConfigCmd, DevicesCmd, InstancesCmd, PluginCmd, SecretsCmd, ServiceCmd, UpdateCmd, serve, service, update,
+};
 
 pub async fn run(cli: Cli) -> Result<(), Failure> {
     let home = Home::resolve(cli.home.clone());
@@ -92,21 +94,100 @@ pub async fn run(cli: Cli) -> Result<(), Failure> {
         Command::Service(ServiceCmd::Uninstall { dry_run }) => service_uninstall(&home, out, dry_run).await,
         Command::Cloud(CloudCmd::Publish { instance }) => publication(&home, ne, &out, &instance, true).await,
         Command::Cloud(CloudCmd::Unpublish { instance }) => publication(&home, ne, &out, &instance, false).await,
-        Command::Update { from, dry_run } => self_update(&home, out, &from, dry_run).await,
+        Command::Update { check: Some(UpdateCmd::Check { url }), .. } => update_check(&home, &out, url).await,
+        Command::Update { check: None, from, url, dry_run } => self_update(&home, out, from, url, dry_run).await,
     }
 }
 
-async fn self_update(home: &Home, out: Out, from: &Path, dry_run: bool) -> Result<(), Failure> {
+/// The trusted release keys, saying so when they are the development test trust.
+fn update_keys() -> Result<(Vec<ed25519_dalek::VerifyingKey>, bool), Failure> {
     let (keys, test_trust) = update::trusted_keys()?;
     if test_trust {
         eprintln!("warning: development build; verifying with the test key in {}", update::TEST_KEY_VAR);
     }
+    Ok((keys, test_trust))
+}
+
+/// `--url`, or `[update] url` in portos.toml.
+fn update_channel(home: &Home, url: Option<String>) -> Result<update::Channel, Failure> {
+    let url = match url {
+        Some(u) => u,
+        None => portos_config::load_config(home)
+            .map_err(|e| Failure::new(exit::INVALID_CONFIG, format!("portos.toml: {e}")))?
+            .update
+            .url
+            .ok_or_else(|| {
+            portos_jsonrpc::RpcError::new(
+                portos_jsonrpc::error_codes::INVALID_PARAMS,
+                "no update channel: pass --from <dir> or --url <url>, or set [update] url in portos.toml",
+            )
+            .with_data("reason", json!("UPDATE_NO_SOURCE"))
+        })?,
+    };
+    Ok(update::Channel::new(&url)?)
+}
+
+async fn update_check(home: &Home, out: &Out, url: Option<String>) -> Result<(), Failure> {
+    let (keys, test_trust) = update_keys()?;
+    let channel = update_channel(home, url)?;
+    let (metadata, signature) = channel.metadata().await?;
     let running = env!("CARGO_PKG_VERSION");
-    let v = update::verify(from, &keys, running, &update::platform(), update::now_secs())?;
+    let release = update::verify_metadata(&metadata, &signature, &keys, running, &update::platform(), update::now_secs())?;
+    let available = release.order == std::cmp::Ordering::Greater;
+    if out.json {
+        out.value(&json!({
+            "running": running,
+            "latest": release.version,
+            "updateAvailable": available,
+            "archive": release.name,
+            "channel": channel.url(),
+            "testTrust": test_trust,
+        }));
+    } else if available {
+        println!("portos {} is available; this is {running}. Run `portos update` to install it.", release.version);
+    } else if release.order == std::cmp::Ordering::Less {
+        println!("The channel's release, {}, is older than this {running}; there is nothing to update.", release.version);
+    } else {
+        println!("portos {running} is up to date.");
+    }
+    Ok(())
+}
+
+/// Removes the download directory however the update ends.
+struct Downloads(PathBuf);
+
+impl Drop for Downloads {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+async fn self_update(home: &Home, out: Out, from: Option<PathBuf>, url: Option<String>, dry_run: bool) -> Result<(), Failure> {
+    let (keys, test_trust) = update_keys()?;
+    let running = env!("CARGO_PKG_VERSION");
     let exe = std::env::current_exe().map_err(|e| Failure::new(exit::FAILURE, format!("cannot find the portos executable: {e}")))?;
+    let mut downloads = None;
+    let (v, source) = if let Some(dir) = from {
+        (update::verify(&dir, &keys, running, &update::platform(), update::now_secs())?, dir.display().to_string())
+    } else {
+        let channel = update_channel(home, url)?;
+        let (metadata, signature) = channel.metadata().await?;
+        let release = update::verify_metadata(&metadata, &signature, &keys, running, &update::platform(), update::now_secs())?;
+        release.refuse_downgrade(running)?;
+        let archive = if release.order == std::cmp::Ordering::Equal || dry_run {
+            // Not downloaded: only the signed metadata is verified.
+            PathBuf::from(&release.name)
+        } else {
+            let dir = exe.parent().map_or_else(|| PathBuf::from(".portos-download"), |d| d.join(".portos-download"));
+            let guard = downloads.insert(Downloads(dir));
+            channel.archive(&release, &guard.0).await?
+        };
+        (release.verified(archive), channel.url().to_owned())
+    };
     let mut report = json!({
         "from": running,
         "to": v.version,
+        "source": source,
         "executable": exe.display().to_string(),
         "testTrust": test_trust,
         "dryRun": dry_run,
@@ -116,9 +197,9 @@ async fn self_update(home: &Home, out: Out, from: &Path, dry_run: bool) -> Resul
         if out.json {
             out.value(&report);
         } else if v.current {
-            println!("portos {running} is already the version in {}.", from.display());
+            println!("portos {running} is already the version in {source}.");
         } else {
-            println!("Would update {} from {running} to {} ({} verified).", exe.display(), v.version, v.archive.display());
+            println!("Would update {} from {running} to {} ({} from {source}).", exe.display(), v.version, v.archive.display());
         }
         return Ok(());
     }

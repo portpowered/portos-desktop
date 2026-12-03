@@ -27,7 +27,7 @@ Commands:
   secrets     Store credentials that plugins request, such as a Hue application key
   cloud       Port OS Cloud connection
   service     Run the daemon as a per-user service (systemd on Linux, launchd on macOS)
-  update      Update this archive install from a signed release directory
+  update      Update this archive install from a signed release (a directory or the release channel)
   help        Print this message or the help of the given subcommand(s)
 
 Options:
@@ -589,14 +589,35 @@ Options:
 ## `portos update`
 
 ```text
-Update this archive install from a signed release directory
+Update this archive install from a signed release (a directory or the release channel)
 
-Usage: portos update [OPTIONS] --from <DIR>
+Usage: portos update [OPTIONS]
+       portos update <COMMAND>
+
+Commands:
+  check  Ask the release channel for its signed release and say whether it is newer; changes nothing
+  help   Print this message or the help of the given subcommand(s)
 
 Options:
-      --from <DIR>    The release directory: release.json, release.json.sig and the archives
       --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --from <DIR>    A release directory: release.json, release.json.sig and the archives
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+      --url <URL>     The release channel to download from (default: `[update] url` in portos.toml)
       --dry-run       Verify the release and say what would change, without changing anything
+  -h, --help          Print help
+```
+
+## `portos update check`
+
+```text
+Ask the release channel for its signed release and say whether it is newer; changes nothing
+
+Usage: portos update check [OPTIONS]
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --url <URL>     The release channel (default: `[update] url` in portos.toml)
       --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
       --json          Print machine-readable JSON
   -h, --help          Print help

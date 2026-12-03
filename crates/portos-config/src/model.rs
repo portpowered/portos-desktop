@@ -55,6 +55,8 @@ pub struct PortosConfig {
     pub desktop: DesktopSection,
     #[serde(default)]
     pub mcp: McpSection,
+    #[serde(default)]
+    pub update: UpdateSection,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
@@ -192,6 +194,16 @@ fn yes() -> bool {
 pub struct McpSection {
     #[serde(default)]
     pub allow_computer_use: bool,
+}
+
+/// `portos update` (release plan §3).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateSection {
+    /// The release channel: a base URL serving `release.json`, its
+    /// signature and the archives. No channel is built in yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 /// `config/instances.d/<name>.toml`.
@@ -390,6 +402,7 @@ mod tests {
         assert_eq!(c.schema_version, 1);
         assert!(!c.plugins.allow_unsigned);
         assert!(!c.mcp.allow_computer_use);
+        assert_eq!(c.update.url, None, "no update channel is assumed");
     }
 
     #[test]
