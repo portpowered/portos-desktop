@@ -104,7 +104,7 @@ Tracked as an issue template in the repo (`.github/ISSUE_TEMPLATE/release.md`), 
 - `plugins/computer-use/` (manifest, schema and `bin/portos-computer-use-worker`), for `portos plugin install --from`;
 - `README.md` and any `LICENSE*` file.
 
-It also adds the archive's line to `SHA256SUMS`. Entries are sorted and stamped with `SOURCE_DATE_EPOCH`, so rebuilding the same binaries gives the same bytes. `tests/python/test_package.py` checks the layout, the checksum and reproducibility, then installs from the extracted archive and controls the plugin on each CI OS. Still to do: signing and notarization, SBOM, provenance, the desktop helper once it is native, and a release workflow that publishes.
+It also adds the archive's line to `SHA256SUMS`, and `--verify <dir>` checks a release directory against it: every listed file present and matching, every archive listed. Entries are sorted and stamped with `SOURCE_DATE_EPOCH`, so rebuilding the same binaries gives the same bytes. `tests/python/test_package.py` checks the layout, the checksum and reproducibility, then installs from the extracted archive and controls the plugin on each CI OS. Still to do: signing and notarization, SBOM, provenance, the desktop helper once it is native, and a release workflow that publishes.
 
 ## 7. Versioning and compatibility rules
 

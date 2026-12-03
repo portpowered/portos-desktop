@@ -19,7 +19,13 @@ Layout (one top-level directory, named like the archive):
         bin/portos-computer-use-worker[.exe]
     README.md, LICENSE*              from the repository root
 
-Exit codes: 0 written, 1 a build output is missing, 2 usage.
+    python scripts/package.py --verify dist
+
+checks every file named in ``dist/SHA256SUMS`` and that every archive in
+``dist`` is listed (exit 1 on any problem).
+
+Exit codes: 0 written (or verified), 1 a build output is missing (or
+verification failed), 2 usage.
 """
 
 import argparse
@@ -98,13 +104,52 @@ def record_checksum(sums: Path, archive: Path) -> str:
     return digest
 
 
+ARCHIVE_SUFFIXES = (".zip", ".tar.gz")
+
+
+def verify(out: Path) -> list:
+    """Problems with the release directory `out` against its SHA256SUMS
+    (test plan R01, the checksum half): every listed file exists and
+    matches, every archive is listed, and no name is listed twice."""
+    sums = out / "SHA256SUMS"
+    if not sums.is_file():
+        return [f"{sums} is missing"]
+    problems, listed = [], set()
+    for number, line in enumerate(sums.read_text(encoding="utf-8").splitlines(), 1):
+        digest, sep, name = line.partition("  ")
+        if not sep or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest) or not name or "/" in name or "\\" in name:
+            problems.append(f"SHA256SUMS line {number} is malformed: {line!r}")
+            continue
+        if name in listed:
+            problems.append(f"{name} is listed twice")
+        listed.add(name)
+        path = out / name
+        if not path.is_file():
+            problems.append(f"{name} is listed but missing")
+        elif hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            problems.append(f"{name} does not match its checksum")
+    for path in sorted(out.iterdir()):
+        if path.name.endswith(ARCHIVE_SUFFIXES) and path.name not in listed:
+            problems.append(f"{path.name} is not listed in SHA256SUMS")
+    return problems
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Build the standalone portos CLI archive.")
     parser.add_argument("--profile", default="release", help="cargo profile to package (default release)")
     parser.add_argument("--target-dir", type=Path, default=Path(os.environ.get("CARGO_TARGET_DIR", REPO / "target")))
     parser.add_argument("--out", type=Path, default=REPO / "dist", help="output directory (default dist)")
     parser.add_argument("--platform", default=None, help=f"archive platform name (default this host; one of {', '.join(PLATFORMS)})")
+    parser.add_argument("--verify", type=Path, metavar="DIR", help="only check DIR's archives against its SHA256SUMS; exit 1 on any problem")
     args = parser.parse_args(argv)
+
+    if args.verify is not None:
+        problems = verify(args.verify)
+        for problem in problems:
+            print(f"package: {problem}", file=sys.stderr)
+        if not problems:
+            print(f"package: every file in {args.verify / 'SHA256SUMS'} matches")
+        return 1 if problems else 0
 
     name = args.platform or host_platform()
     if name not in PLATFORMS:

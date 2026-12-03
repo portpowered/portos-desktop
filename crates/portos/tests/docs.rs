@@ -712,6 +712,14 @@ fn the_test_plan_coverage_table_names_real_tests() {
     let plan = std::fs::read_to_string(root.join("docs/test-plan.md")).unwrap();
     let mut sources = Vec::new();
     rust_files(&root.join("crates"), &mut sources);
+    for dir in ["tests/python", "sdk/python/tests"] {
+        for entry in std::fs::read_dir(root.join(dir)).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "py") {
+                sources.push(path);
+            }
+        }
+    }
     let code: String = sources.iter().map(|p| std::fs::read_to_string(p).unwrap()).collect();
 
     let table = testing.split("### Test plan coverage").nth(1).expect("TESTING.md has a test plan coverage section");
@@ -728,7 +736,7 @@ fn the_test_plan_coverage_table_names_real_tests() {
         let tests: Vec<&str> = cells[2].split('`').skip(1).step_by(2).collect();
         assert!(!tests.is_empty(), "row without tests: {row}");
         for test in tests {
-            if !code.contains(&format!("fn {test}(")) {
+            if !code.contains(&format!("fn {test}(")) && !code.contains(&format!("def {test}(")) {
                 problems.push(format!("{}: no test named {test}", cells[1]));
             }
         }

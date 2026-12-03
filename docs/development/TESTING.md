@@ -32,7 +32,7 @@ Why build first: tests that spawn processes find binaries next to the test execu
 | L2 process | `crates/portos/tests/python_plugin.rs` | The Python plugin path: `portos` runs the Python mock light with the system Python; control, persisted state, crash → `OUTCOME_UNKNOWN`, the opt-in, no bytecode in the plugin directory |
 | L2 process | `crates/portos/tests/hue_plugin.rs` | The Philips Hue plugin through the real `portos` binary against the fake bridge process: `portos secrets set`, list, control by name, attributes, a missing or wrong application key, two bridges as independent instances, `portos doctor` |
 | L3 Philips Hue | `tests/python/test_philips_hue.py` | The Hue worker against the in-process fake bridge: canonical interfaces and attributes, every message, clamping, typed errors with nothing sent for bad requests, a bridge that hangs up mid-command → `OUTCOME_UNKNOWN`, an unreachable bridge → `UNAVAILABLE`, polling, `pair.py`, and mDNS discovery against a fake responder (`tests/fixtures/hue-bridge/fake_mdns.py`): compressed replies, duplicates and junk, malformed packets, zero, one or several bridges |
-| Install (archive) | `tests/python/test_package.py` | `scripts/package.py` builds the standalone CLI archive: layout, `SHA256SUMS`, reproducible bytes; then `portos` from the extracted archive inits a home, installs the bundled plugin and controls it. Needs `cargo build --workspace` first, so CI runs `tests/python` after the build |
+| Install (archive) | `tests/python/test_package.py` | `scripts/package.py` builds the standalone CLI archive: layout, `SHA256SUMS` and `--verify` (changed, missing, unlisted or duplicated files), reproducible bytes; then `portos` from the extracted archive inits a home, installs the bundled plugin and controls it. Needs `cargo build --workspace` first, so CI runs `tests/python` after the build |
 | Manual | `tests/python/test_philips_hue_physical.py` | Physical-bridge smoke test, skipped unless `PORTOS_HUE_BRIDGE` and `PORTOS_HUE_KEY` are set: every light is a valid route with readable attributes; with `PORTOS_HUE_LIGHT`, switches that light and restores it |
 | L3 Python SDK | `sdk/python/tests/test_protocol.py` | The SDK over real pipes: handshake, binding, typed errors, malformed and oversized frames, shutdown and EOF, the minimum Python version |
 | L2 process | `crates/portos/tests/no_orphans.rs` | F23: no worker outlives `portos stop`, a hard-killed daemon, or a one-shot command (the mock worker writes `worker.pid` in its data directory) |
@@ -43,7 +43,7 @@ Tests named `mNN_…` cover the run-mode scenarios M01–M06 in the architecture
 
 ### Test plan coverage
 
-Rows of the [test plan](../test-plan.md) that have tests so far. *Partly* means the tests cover the local half of the row; the rest waits for the milestone named. Rows not listed have no tests yet. A docs test checks that every test named here exists.
+Rows of the [test plan](../test-plan.md) that have tests so far. *Partly* means the tests cover the local half of the row; the rest waits for the milestone named. Rows not listed have no tests yet. A docs test checks that every test named here exists, in Rust or in Python.
 
 | Row | Tests | Coverage |
 |---|---|---|
@@ -69,6 +69,7 @@ Rows of the [test plan](../test-plan.md) that have tests so far. *Partly* means 
 | F29 | `f29_a_corrupt_installation_id_is_an_error_not_a_new_identity`, `f29_a_corrupt_identity_is_reported_and_kept` | Partly: the installation identity; full disk and the state database with M3 |
 | F31 | `f31_a_queued_command_never_reaches_a_replaced_worker`, `remote_close_fails_pending_calls` | Partly: local commands; cloud route inventory with M3 |
 | F32 | `f32_a_tampered_plugin_never_runs_and_the_known_good_one_keeps_serving`, `f32_a_crash_never_restarts_a_tampered_plugin`, `rejects_escaping_executable_and_bad_digest`, `any_change_to_the_package_breaks_the_signature`, `signed_plugins_load_only_from_trusted_keys` | Partly: archives and lock files with M6 |
+| R01 | `test_layout_checksum_and_reproducibility`, `test_a_changed_archive_fails`, `test_missing_unlisted_and_duplicate_files_fail` | Partly: checksums; signatures, SBOM and provenance with the release workflow |
 | M01, M04, M06 | `m01_m04_m06_daemon_serves_one_shots_and_owns_the_home`, `m06_concurrent_daemons_have_one_owner` | |
 | M02, M03 | `m02_m03_app_server_speaks_the_local_api_on_stdio` | |
 | M05 | `m05_one_shot_without_daemon_uses_a_temporary_runtime` | |

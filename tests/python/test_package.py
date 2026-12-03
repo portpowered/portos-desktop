@@ -72,6 +72,7 @@ class PackageTests(unittest.TestCase):
         self.assertRegex(first.name, r"^portos-\d+\.\d+\.\d+.*-[a-z]+-[a-z0-9]+\.(zip|tar\.gz)$")
         digest = hashlib.sha256(first.read_bytes()).hexdigest()
         self.assertEqual((self.tmp / "a" / "SHA256SUMS").read_text(encoding="utf-8"), f"{digest}  {first.name}\n")
+        self.assertEqual(run_package("--verify", str(self.tmp / "a"))[0], 0)
 
         root = self.extract(first, self.tmp / "x")
         self.assertIn(first.name, (root.name + ".zip", root.name + ".tar.gz"))
@@ -116,6 +117,50 @@ class PackageTests(unittest.TestCase):
         self.assertIn("Configuration is valid (1 instance)", portos("config", "validate"))
         self.assertIn("computer", portos("devices", "list"))
         portos("devices", "control", "computer", "computer-use", "start-session")
+
+
+class VerifyTests(unittest.TestCase):
+    """`--verify` (test plan R01, the checksum half), on hand-made files."""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        for name in ("portos-0.1.0-linux-amd64.tar.gz", "portos-0.1.0-windows-x64.zip"):
+            (self.dir / name).write_bytes(name.encode())
+            package.record_checksum(self.dir / "SHA256SUMS", self.dir / name)
+
+    def verify(self):
+        return run_package("--verify", str(self.dir))
+
+    def test_a_matching_release_verifies(self):
+        code, out, err = self.verify()
+        self.assertEqual(code, 0, err)
+        self.assertIn("matches", out)
+
+    def test_a_changed_archive_fails(self):
+        (self.dir / "portos-0.1.0-windows-x64.zip").write_bytes(b"tampered")
+        code, _, err = self.verify()
+        self.assertEqual(code, 1)
+        self.assertIn("portos-0.1.0-windows-x64.zip does not match its checksum", err)
+
+    def test_missing_unlisted_and_duplicate_files_fail(self):
+        (self.dir / "portos-0.1.0-linux-amd64.tar.gz").unlink()
+        (self.dir / "portos-0.1.0-macos-arm64.tar.gz").write_bytes(b"x")
+        sums = self.dir / "SHA256SUMS"
+        lines = sums.read_text(encoding="utf-8").splitlines()
+        sums.write_text("\n".join(lines + [lines[-1], "not a checksum line"]) + "\n", encoding="utf-8")
+        code, _, err = self.verify()
+        self.assertEqual(code, 1)
+        self.assertIn("portos-0.1.0-linux-amd64.tar.gz is listed but missing", err)
+        self.assertIn("portos-0.1.0-macos-arm64.tar.gz is not listed in SHA256SUMS", err)
+        self.assertIn("portos-0.1.0-windows-x64.zip is listed twice", err)
+        self.assertIn("line 4 is malformed", err)
+
+    def test_no_checksum_file_fails(self):
+        (self.dir / "SHA256SUMS").unlink()
+        code, _, err = self.verify()
+        self.assertEqual(code, 1)
+        self.assertIn("SHA256SUMS is missing", err)
 
 
 class UsageTests(unittest.TestCase):
