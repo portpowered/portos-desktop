@@ -15,7 +15,7 @@ A drift test (`crates/portos-config/tests/reference_docs.rs`) fails if a key in 
 | `plugins.allow_unsigned` | bool | `false` | Also load unsigned plugins and plugins signed by keys not in `trusted_keys`. For development only. A signature that does not match the files is refused either way. |
 | `runtimes.python.manager` | string | `"uv"` | Python environment manager (Release 2, M6). |
 | `runtimes.python.default_version` | string | `"3.13"` | Python version for plugins that do not pin one (M6). |
-| `runtimes.python.allow_system_python` | bool | `false` | Allow a system Python instead of the managed one (M6). |
+| `runtimes.python.allow_system_python` | bool | `false` | Run Python plugins with the `python3` or `python` on `PATH`. Required for Python plugins until the managed runtime arrives (M6). For development: the system Python is not pinned, so `runtime.python` is only a minimum. |
 | `device_client.enabled` | bool | `false` | Run the built-in Port OS device client (M3). It makes no network connection until `portos cloud link`. |
 | `device_client.provider` | string | `"portos"` | The cloud provider the device client links to. |
 | `desktop.enabled` | bool | `true` | Master switch for plugins that declare `permissions.desktop`, such as computer use. When `false`, every request to them is refused (`DENIED`), local ones included. |
@@ -81,10 +81,10 @@ Written by plugin authors; read when an instance uses the plugin.
 | `protocol.minimum` | integer | required | Lowest plugin protocol version the worker speaks. |
 | `protocol.maximum` | integer | required | Highest plugin protocol version the worker speaks. The runtime speaks version 1. |
 | `protocol.transport` | string | required | `"stdio-jsonrpc"`. |
-| `runtime.kind` | string | required | `native`, or `python` (M6). |
+| `runtime.kind` | string | required | `native` or `python`. Python plugins need `runtimes.python.allow_system_python` until M6. |
 | `runtime.executable` | string | — | Native: path to the worker inside the plugin directory, without `.exe`. |
-| `runtime.python` | string | — | Python: required interpreter version (M6). |
-| `runtime.entrypoint` | string | — | Python: module or script to run (M6). |
+| `runtime.python` | string | — | Python: required interpreter version, `MAJOR.MINOR`. With the system Python it is a minimum; the worker exits with a message if the interpreter is older. |
+| `runtime.entrypoint` | string | — | Python: the `.py` script to run, inside the plugin directory. It runs as `python -E -s -B <script>`, so modules beside it (such as a vendored `portos_sdk`) import, and no bytecode is written into the plugin directory. |
 | `runtime.lockfile` | string | — | Python: locked dependency file (M6). |
 | `instance.config_schema` | string | — | JSON Schema file for the instance `[config]` table. |
 | `instance.state_schema_version` | integer | `1` | Version of the plugin's stored data layout. |

@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::io;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -12,7 +13,10 @@ use tokio::process::{Child, Command};
 pub struct WorkerSpec {
     pub instance_id: String,
     pub plugin_id: String,
-    pub executable: PathBuf,
+    pub program: PathBuf,
+    pub args: Vec<OsString>,
+    /// Extra environment for this worker (no secrets).
+    pub env: Vec<(String, String)>,
     /// The instance's private, writable data directory (also the cwd).
     pub data_dir: PathBuf,
     pub limits: Limits,
@@ -116,8 +120,9 @@ const ENV_ALLOW: &[&str] = &[
 impl Spawner for ProcessSpawner {
     fn spawn(&self, spec: &WorkerSpec) -> io::Result<WorkerIo> {
         std::fs::create_dir_all(&spec.data_dir)?;
-        let mut cmd = Command::new(&spec.executable);
-        cmd.current_dir(&spec.data_dir)
+        let mut cmd = Command::new(&spec.program);
+        cmd.args(&spec.args)
+            .current_dir(&spec.data_dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -130,6 +135,7 @@ impl Spawner for ProcessSpawner {
                 cmd.env(key, v);
             }
         }
+        cmd.envs(spec.env.iter().map(|(k, v)| (k, v)));
         #[cfg(windows)]
         {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;

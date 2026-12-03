@@ -39,8 +39,14 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      # The Python plugin tests (L2 python_plugin, L3 SDK) use the system
+      # Python until the managed runtime (M6). 3.9 is the SDK's minimum.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.9"
       - uses: Swatinem/rust-cache@v2
       - run: rustup show active-toolchain
+      - run: python -m unittest discover -s sdk/python/tests -v
       # Integration tests start the real worker binaries, so build them first.
       - run: cargo build --workspace --locked
       - run: cargo test --workspace --locked

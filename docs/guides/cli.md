@@ -2,7 +2,7 @@
 
 `portos` is one binary. It is the background daemon, the administration CLI, an embedded app-server for other programs, and a local MCP server for AI coding tools. This guide covers all four.
 
-> **Status (M1–M2 development builds).** Everything here works in development builds. Not available yet: the Port OS Cloud link (`portos cloud link`, M3), OS service registration and installers (M4), built-in Port OS release keys, and the native computer-use backend (the bundled plugin currently ships a deterministic `fake` backend for testing). Commands for those features return a clear error.
+> **Status (M1–M2 development builds).** Everything here works in development builds. Not available yet: the Port OS Cloud link (`portos cloud link`, M3), OS service registration and installers (M4), built-in Port OS release keys, the native computer-use backend (the bundled plugin currently ships a deterministic `fake` backend for testing), and the managed Python runtime (M6; Python plugins run with the system Python for development). Commands for those features return a clear error.
 
 ## Install
 

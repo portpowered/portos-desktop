@@ -166,13 +166,111 @@ fn rejects_escaping_executable_and_bad_digest() {
     assert!(read_plugin(&pdir, &[]).is_ok());
 }
 
+fn python_manifest(runtime: &str) -> String {
+    MANIFEST.replace(
+        "kind = \"native\"
+executable = \"bin/worker\"",
+        runtime,
+    )
+}
+
 #[test]
-fn python_runtime_is_reported_as_not_yet_available() {
+fn python_manifests_need_a_version_and_a_contained_script() {
     let f = fixture(true);
     let pdir = f.home.plugin_dir("mock-light", "0.1.0");
-    let manifest = MANIFEST.replace("kind = \"native\"", "kind = \"python\"");
-    std::fs::write(pdir.join("plugin.toml"), manifest).unwrap();
-    assert!(read_plugin(&pdir, &[]).unwrap_err().contains("M6"));
+    std::fs::write(pdir.join("worker.py"), "print()").unwrap();
+    for (runtime, error) in [
+        (
+            "kind = \"python\"
+entrypoint = \"worker.py\"",
+            "needs `python`",
+        ),
+        (
+            "kind = \"python\"
+python = \"three\"
+entrypoint = \"worker.py\"",
+            "MAJOR.MINOR",
+        ),
+        (
+            "kind = \"python\"
+python = \"3.9\"",
+            "needs `entrypoint`",
+        ),
+        (
+            "kind = \"python\"
+python = \"3.9\"
+entrypoint = \"worker\"",
+            "must be a .py script",
+        ),
+        (
+            "kind = \"python\"
+python = \"3.9\"
+entrypoint = \"../x.py\"",
+            "stay inside",
+        ),
+        (
+            "kind = \"python\"
+python = \"3.9\"
+entrypoint = \"missing.py\"",
+            "not found",
+        ),
+    ] {
+        std::fs::write(pdir.join("plugin.toml"), python_manifest(runtime)).unwrap();
+        let err = read_plugin(&pdir, &[]).unwrap_err();
+        assert!(err.contains(error), "{runtime}: {err}");
+    }
+    std::fs::write(
+        pdir.join("plugin.toml"),
+        python_manifest(
+            "kind = \"python\"
+python = \"3.9\"
+entrypoint = \"worker.py\"",
+        ),
+    )
+    .unwrap();
+    assert!(read_plugin(&pdir, &[]).unwrap().executable.ends_with("worker.py"));
+}
+
+#[test]
+fn python_plugins_need_system_python_opt_in_until_m6() {
+    let f = fixture(true);
+    let pdir = f.home.plugin_dir("mock-light", "0.1.0");
+    std::fs::write(pdir.join("worker.py"), "print()").unwrap();
+    std::fs::write(
+        pdir.join("plugin.toml"),
+        python_manifest(
+            "kind = \"python\"
+python = \"3.9\"
+entrypoint = \"worker.py\"",
+        ),
+    )
+    .unwrap();
+    write_instance(&f, "a.toml", &instance("a", ""));
+    let text = load_snapshot(&f.home).unwrap_err().to_string();
+    assert!(text.contains("allow_system_python"), "{text}");
+
+    let cfg = std::fs::read_to_string(f.home.config_file()).unwrap();
+    std::fs::write(
+        f.home.config_file(),
+        format!(
+            "{cfg}
+[runtimes.python]
+allow_system_python = true
+"
+        ),
+    )
+    .unwrap();
+    match (load_snapshot(&f.home), find_system_python()) {
+        (Ok(s), Some(python)) => {
+            let launch = &s.instances["a"].launch;
+            assert_eq!(launch.program, python);
+            assert_eq!(launch.args.last().map(PathBuf::from), Some(pdir.join("worker.py")));
+            assert!(launch.args.iter().any(|a| a == "-B"), "must not write .pyc into a signed package");
+            assert_eq!(launch.env, [("PORTOS_PYTHON_REQUIRES".to_owned(), "3.9".to_owned())]);
+        }
+        (Err(e), None) => assert!(e.to_string().contains("no python3 or python on PATH")),
+        (other, python) => panic!("{other:?} with python {python:?}"),
+    }
 }
 
 fn observed(entries: &[(&str, &str, bool)]) -> BTreeMap<String, ObservedInstance> {

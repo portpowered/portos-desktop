@@ -32,7 +32,9 @@ fn spec(data_dir: PathBuf) -> WorkerSpec {
     WorkerSpec {
         instance_id: "lights".into(),
         plugin_id: "mock-light".into(),
-        executable: PathBuf::from(env!("CARGO_BIN_EXE_portos-mock-light-worker")),
+        program: PathBuf::from(env!("CARGO_BIN_EXE_portos-mock-light-worker")),
+        args: vec![],
+        env: vec![],
         data_dir,
         limits: Limits::default(),
         startup_timeout: Duration::from_secs(10),
@@ -141,7 +143,7 @@ async fn crash_mid_command_is_outcome_unknown() {
 async fn missing_executable_is_a_spawn_error() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = spec(dir.path().to_path_buf());
-    s.executable = dir.path().join("nope");
+    s.program = dir.path().join("nope");
     let (tx, _rx) = mpsc::channel(4);
     let r = Worker::start(&ProcessSpawner, s, "g".into(), start_params(dir.path(), json!({})), tx, Arc::new(NoSecrets)).await;
     assert!(matches!(r, Err(WorkerError::Spawn(_))));

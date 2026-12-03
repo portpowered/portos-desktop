@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
@@ -53,7 +54,8 @@ impl ConfigIssues {
 pub struct InstalledPlugin {
     pub dir: PathBuf,
     pub manifest: PluginManifest,
-    /// Absolute path of the native worker, verified to be inside `dir`.
+    /// The native worker executable, or the Python entry script; verified
+    /// to be inside `dir`.
     pub executable: PathBuf,
     /// Result of checking `plugin.sig` against the trusted keys.
     pub signature: SignatureStatus,
@@ -88,6 +90,22 @@ impl Trust {
         if errors.is_empty() { Ok(Self { keys, allow_unsigned: config.plugins.allow_unsigned }) } else { Err(errors) }
     }
 
+    /// Why `plugin` may not load, if it may not.
+    #[must_use]
+    pub fn refusal(&self, plugin: &InstalledPlugin) -> Option<String> {
+        if plugin.trusted() || self.allow_unsigned {
+            return None;
+        }
+        let why = match &plugin.signature {
+            SignatureStatus::UntrustedKey { key } => format!("is signed by {key}, which is not in `[plugins] trusted_keys`"),
+            _ => "is unsigned".to_owned(),
+        };
+        Some(format!(
+            "plugin {} {why}. Add its key to `[plugins] trusted_keys`, or set `[plugins] allow_unsigned = true` to load development plugins",
+            plugin.manifest.plugin.id
+        ))
+    }
+
     /// Best effort for commands that only inspect plugins: the home's
     /// `portos.toml` if it parses, otherwise no trusted keys.
     #[must_use]
@@ -110,6 +128,46 @@ pub struct DesiredInstance {
     pub config: Value,
     /// `sha256:<hex>` over the canonical desired state of this instance.
     pub revision: String,
+    /// How to start the worker process.
+    pub launch: Launch,
+}
+
+/// A worker command line. The spawner adds the protocol environment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Launch {
+    pub program: PathBuf,
+    pub args: Vec<OsString>,
+    pub env: Vec<(String, String)>,
+}
+
+/// Python on `PATH`, used when `[runtimes.python] allow_system_python` is
+/// set. The managed `uv` runtime that pins exact versions arrives in M6.
+#[must_use]
+pub fn find_system_python() -> Option<PathBuf> {
+    // On Windows `python3.exe` is often only the Microsoft Store alias.
+    let names: &[&str] = if cfg!(windows) { &["python", "python3"] } else { &["python3", "python"] };
+    let path = std::env::var_os("PATH")?;
+    names.iter().find_map(|name| {
+        let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+        std::env::split_paths(&path).map(|dir| dir.join(&file)).find(|p| p.is_file())
+    })
+}
+
+fn launch_for(plugin: &InstalledPlugin, allow_system_python: bool) -> Result<Launch, String> {
+    match plugin.manifest.runtime.kind {
+        RuntimeKind::Native => Ok(Launch { program: plugin.executable.clone(), args: Vec::new(), env: Vec::new() }),
+        RuntimeKind::Python => {
+            if !allow_system_python {
+                return Err("Python plugins need the managed Python runtime (M6). For development, set `[runtimes.python] allow_system_python = true` to use the Python on PATH".to_owned());
+            }
+            let python = find_system_python().ok_or("no python3 or python on PATH")?;
+            // -E: ignore PYTHON* variables; -s: no user site-packages; -B: never
+            // write .pyc files into the (signed) plugin directory.
+            let args = vec!["-E".into(), "-s".into(), "-B".into(), plugin.executable.clone().into_os_string()];
+            let requires = plugin.manifest.runtime.python.clone().unwrap_or_default();
+            Ok(Launch { program: python, args, env: vec![("PORTOS_PYTHON_REQUIRES".to_owned(), requires)] })
+        }
+    }
 }
 
 impl DesiredInstance {
@@ -166,10 +224,12 @@ pub fn load_snapshot(home: &Home) -> Result<DesiredState, ConfigIssues> {
         None => Trust::default(),
     };
 
+    let system_python = config.as_ref().and_then(|c| c.runtimes.python.as_ref()).is_some_and(|p| p.allow_system_python);
+
     let mut instances = BTreeMap::new();
     let mut seen: BTreeMap<String, PathBuf> = BTreeMap::new();
     for file in instance_files(&home.instances_dir(), &mut issues) {
-        let Some(inst) = load_instance(home, &file, &trust, &mut issues) else { continue };
+        let Some(inst) = load_instance(home, &file, &trust, system_python, &mut issues) else { continue };
         let id = inst.id().to_owned();
         if let Some(first) = seen.get(&id) {
             issues.push(&file, format!("duplicate instance id {id:?} (also in {})", first.display()));
@@ -203,7 +263,7 @@ fn instance_files(dir: &Path, issues: &mut ConfigIssues) -> Vec<PathBuf> {
     files
 }
 
-fn load_instance(home: &Home, file: &Path, trust: &Trust, issues: &mut ConfigIssues) -> Option<DesiredInstance> {
+fn load_instance(home: &Home, file: &Path, trust: &Trust, system_python: bool, issues: &mut ConfigIssues) -> Option<DesiredInstance> {
     let text = match std::fs::read_to_string(file) {
         Ok(t) => t,
         Err(e) => {
@@ -258,18 +318,8 @@ fn load_instance(home: &Home, file: &Path, trust: &Trust, issues: &mut ConfigIss
         );
         return None;
     }
-    if !plugin.trusted() && !trust.allow_unsigned {
-        let why = match &plugin.signature {
-            SignatureStatus::UntrustedKey { key } => format!("is signed by {key}, which is not in `[plugins] trusted_keys`"),
-            _ => "is unsigned".to_owned(),
-        };
-        issues.push(
-            file,
-            format!(
-                "plugin {} {why}. Add its key to `[plugins] trusted_keys`, or set `[plugins] allow_unsigned = true` to load development plugins",
-                plugin.manifest.plugin.id
-            ),
-        );
+    if let Some(problem) = trust.refusal(&plugin) {
+        issues.push(file, problem);
         return None;
     }
     let config = match serde_json::to_value(&spec.config) {
@@ -296,8 +346,15 @@ fn load_instance(home: &Home, file: &Path, trust: &Trust, issues: &mut ConfigIss
             }
         }
     }
+    let launch = match launch_for(&plugin, system_python) {
+        Ok(l) => l,
+        Err(e) => {
+            issues.push(file, format!("plugin {}: {e}", plugin.manifest.plugin.id));
+            return None;
+        }
+    };
     let revision = revision(&spec, &plugin.manifest, &config);
-    Some(DesiredInstance { file: file.to_path_buf(), spec, plugin, config, revision })
+    Some(DesiredInstance { file: file.to_path_buf(), spec, plugin, config, revision, launch })
 }
 
 fn read_schema(dir: &Path, rel: &str) -> Result<Value, String> {
@@ -343,7 +400,19 @@ pub fn read_plugin(dir: &Path, trusted_keys: &[ed25519_dalek::VerifyingKey]) -> 
             path
         }
         RuntimeKind::Python => {
-            return Err("Python plugins need the managed Python runtime, which arrives in M6".to_owned());
+            let version = manifest.runtime.python.as_deref().ok_or("python runtime needs `python`, e.g. \"3.12\"")?;
+            if parse_python_version(version).is_none() {
+                return Err(format!("runtime.python {version:?} must be MAJOR.MINOR, e.g. \"3.12\""));
+            }
+            let rel = manifest.runtime.entrypoint.as_deref().ok_or("python runtime needs `entrypoint`, a .py script")?;
+            if !Path::new(rel).extension().is_some_and(|e| e.eq_ignore_ascii_case("py")) {
+                return Err(format!("entrypoint {rel:?} must be a .py script inside the plugin directory"));
+            }
+            let path = contained_path(dir, rel)?;
+            if !path.is_file() {
+                return Err(format!("entrypoint {} not found", path.display()));
+            }
+            path
         }
     };
     for (rel, expected) in &manifest.artifacts {
@@ -356,6 +425,13 @@ pub fn read_plugin(dir: &Path, trusted_keys: &[ed25519_dalek::VerifyingKey]) -> 
     }
     let signature = signing::verify(dir, trusted_keys)?;
     Ok(InstalledPlugin { dir: dir.to_path_buf(), manifest, executable, signature })
+}
+
+/// `"3.12"` → `(3, 12)`.
+#[must_use]
+pub fn parse_python_version(v: &str) -> Option<(u32, u32)> {
+    let (major, minor) = v.split_once('.')?;
+    Some((major.parse().ok()?, minor.parse().ok()?))
 }
 
 /// Joins a manifest-relative path, rejecting absolute paths, `..`, and

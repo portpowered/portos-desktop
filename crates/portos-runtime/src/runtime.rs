@@ -251,7 +251,9 @@ impl Runtime {
         let spec = WorkerSpec {
             instance_id: id.clone(),
             plugin_id: manifest.plugin.id.clone(),
-            executable: desired.plugin.executable.clone(),
+            program: desired.launch.program.clone(),
+            args: desired.launch.args.clone(),
+            env: desired.launch.env.clone(),
             data_dir: data_dir.clone(),
             limits: Limits {
                 max_outgoing_inflight: usize::try_from(manifest.execution.max_concurrent_requests.max(1)).unwrap_or(8),

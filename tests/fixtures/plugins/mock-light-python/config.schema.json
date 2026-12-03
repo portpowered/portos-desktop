@@ -1,0 +1,11 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "lights": {"type": "array", "items": {"type": "object", "required": ["id", "name"],
+      "properties": {"id": {"type": "string"}, "name": {"type": "string"}}}},
+    "fail_start": {"type": "boolean"},
+    "exit_on_dispatch": {"type": "boolean"},
+    "dispatch_delay_ms": {"type": "integer", "minimum": 0}
+  }
+}

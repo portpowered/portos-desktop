@@ -1,0 +1,415 @@
+"""Port OS plugin SDK for Python workers (architecture plan, "Python SDK shape").
+
+Subclass :class:`Instance`, mark message handlers with :func:`message`, and
+call :func:`run`. The SDK speaks the plugin protocol for you: newline-delimited
+JSON-RPC 2.0 on stdio, the handshake, instance binding, concurrent requests,
+host requests such as ``secret/get``, and shutdown.
+
+stdout carries protocol frames only. Print diagnostics to stderr; the host
+forwards them to its log.
+
+The SDK uses only the standard library and mirrors the Rust SDK
+(``crates/portos-plugin-sdk``).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import sys
+import threading
+import traceback
+from typing import Any, Awaitable, Callable, Dict, List, Optional
+
+__all__ = [
+    "CAPABILITY_PREFIX",
+    "PROTOCOL_VERSION",
+    "Context",
+    "Instance",
+    "RpcError",
+    "message",
+    "route",
+    "run",
+]
+
+PROTOCOL_VERSION = 1
+CAPABILITY_PREFIX = "port1/systems/zero/capability-interfaces/"
+MAX_FRAME_BYTES = 1024 * 1024
+
+# JSON-RPC and Port OS error codes (crates/portos-jsonrpc).
+PARSE_ERROR = -32700
+INVALID_REQUEST = -32600
+METHOD_NOT_FOUND = -32601
+INVALID_PARAMS = -32602
+INTERNAL_ERROR = -32603
+UNAVAILABLE = -32001
+OVERLOADED = -32002
+DENIED = -32003
+TIMEOUT = -32004
+INCOMPATIBLE_PROTOCOL = -32005
+OUTCOME_UNKNOWN = -32006
+NOT_FOUND = -32007
+INVALID_CONFIG = -32008
+UNSUPPORTED = -32009
+CONFLICT = -32010
+
+_TYPE_NAMES = {
+    UNAVAILABLE: "UNAVAILABLE",
+    OVERLOADED: "OVERLOADED",
+    DENIED: "DENIED",
+    TIMEOUT: "TIMEOUT",
+    INCOMPATIBLE_PROTOCOL: "INCOMPATIBLE_PROTOCOL",
+    OUTCOME_UNKNOWN: "OUTCOME_UNKNOWN",
+    NOT_FOUND: "NOT_FOUND",
+    INVALID_CONFIG: "INVALID_CONFIG",
+    UNSUPPORTED: "UNSUPPORTED",
+    CONFLICT: "CONFLICT",
+}
+
+# Methods that act on the started instance and must name it.
+_BOUND_METHODS = {"instance/stop", "instance/health", "routes/enumerate", "attributes/query", "message/dispatch"}
+
+
+class RpcError(Exception):
+    """A typed error returned to the host. ``reason`` becomes ``data.reason``."""
+
+    def __init__(self, code: int, message: str, reason: Optional[str] = None) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.reason = reason
+
+    def to_json(self) -> Dict[str, Any]:
+        error: Dict[str, Any] = {"code": self.code, "message": self.message}
+        data: Dict[str, Any] = {}
+        if self.code in _TYPE_NAMES:
+            data["type"] = _TYPE_NAMES[self.code]
+        if self.reason:
+            data["reason"] = self.reason
+        if data:
+            error["data"] = data
+        return error
+
+
+def message(ref: str) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
+    """Marks an :class:`Instance` method as the handler for ``interface/name``.
+
+    The handler is called as ``await handler(native_id, message)`` and returns
+    ``None`` (completed) or a response message dict.
+
+    >>> class Light(Instance):
+    ...     @message("power/turn-off")
+    ...     async def turn_off(self, native_id, msg): ...
+    """
+
+    def mark(fn: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+        fn.__portos_message__ = ref  # type: ignore[attr-defined]
+        return fn
+
+    return mark
+
+
+def route(
+    native_id: str,
+    display_name: str,
+    interfaces: Dict[str, str],
+    attributes: Optional[Dict[str, Any]] = None,
+    availability: str = "ready",
+) -> Dict[str, Any]:
+    """Builds a route for :meth:`Instance.enumerate_routes`.
+
+    ``interfaces`` maps a capability interface (``"power"`` or a full
+    namespace) to its version (``"1.0"``).
+    """
+    result: Dict[str, Any] = {
+        "nativeId": native_id,
+        "displayName": display_name,
+        "interfaces": [{"name": _namespace(name), "version": version} for name, version in interfaces.items()],
+        "availability": availability,
+    }
+    if attributes:
+        result["attributes"] = attributes
+    return result
+
+
+def _namespace(interface: str) -> str:
+    return interface if "/" in interface else CAPABILITY_PREFIX + interface
+
+
+def _short(namespace: str) -> str:
+    return namespace[len(CAPABILITY_PREFIX) :] if namespace.startswith(CAPABILITY_PREFIX) else namespace
+
+
+class Context:
+    """Host services for a started instance."""
+
+    def __init__(self, conn: "_Connection", instance_id: str, data_directory: str) -> None:
+        self._conn = conn
+        self.instance_id = instance_id
+        self.data_directory = data_directory
+
+    async def publish_attributes(self, native_id: str, revision: int, attributes: Dict[str, Any]) -> None:
+        """Reports observed attribute values for one route."""
+        self._conn.notify(
+            "attributes/changed",
+            {"instanceId": self.instance_id, "nativeId": native_id, "revision": revision, "attributes": attributes},
+        )
+
+    async def routes_changed(self, revision: int) -> None:
+        """Tells the host to enumerate routes again."""
+        self._conn.notify("routes/changed", {"instanceId": self.instance_id, "revision": revision})
+
+    async def secret(self, name: str) -> str:
+        """Reads a secret the manifest declares in ``permissions.secrets``."""
+        result = await self._conn.request("secret/get", {"instanceId": self.instance_id, "name": name}, timeout=10.0)
+        if not isinstance(result, dict) or not isinstance(result.get("value"), str):
+            raise RpcError(INTERNAL_ERROR, "malformed secret/get result")
+        return result["value"]
+
+
+class Instance:
+    """One plugin instance. Override what the plugin supports.
+
+    ``routes_revision`` is reported with :meth:`enumerate_routes`; increase it
+    and call :meth:`Context.routes_changed` when the inventory changes.
+    """
+
+    routes_revision = 1
+
+    async def start(self, ctx: Context, config: Dict[str, Any]) -> None:
+        """Prepares the instance. Return only once routes can be enumerated."""
+
+    async def enumerate_routes(self) -> List[Dict[str, Any]]:
+        """The complete route inventory; see :func:`route`."""
+        return []
+
+    async def query_attributes(self, native_id: str, names: List[str]) -> Dict[str, Any]:
+        raise RpcError(UNSUPPORTED, "attributes/query is not supported by this plugin")
+
+    async def health(self) -> Dict[str, Any]:
+        return {"status": "ok"}
+
+    async def stop(self) -> None:
+        """Graceful, idempotent stop."""
+
+    async def dispatch(self, native_id: str, msg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Routes a message to the :func:`message` handler for it."""
+        header = msg.get("header") or {}
+        ref = f"{_short(str(header.get('namespace', '')))}/{header.get('name', '')}"
+        for attr in dir(type(self)):
+            handler = getattr(self, attr, None)
+            if getattr(handler, "__portos_message__", None) == ref:
+                return await handler(native_id, msg)  # type: ignore[misc]
+        raise RpcError(UNSUPPORTED, f"unsupported message {ref}")
+
+
+class _Connection:
+    """Frames, correlation and writes. All methods run on the event loop."""
+
+    def __init__(self) -> None:
+        self._next_id = 0
+        self._pending: Dict[int, "asyncio.Future[Any]"] = {}
+
+    def send(self, frame: Dict[str, Any]) -> None:
+        data = json.dumps(frame, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n"
+        sys.stdout.buffer.write(data)
+        sys.stdout.buffer.flush()
+
+    def notify(self, method: str, params: Any) -> None:
+        self.send({"jsonrpc": "2.0", "method": method, "params": params})
+
+    async def request(self, method: str, params: Any, timeout: float) -> Any:
+        self._next_id += 1
+        request_id = self._next_id
+        future: "asyncio.Future[Any]" = asyncio.get_running_loop().create_future()
+        self._pending[request_id] = future
+        self.send({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
+        try:
+            return await asyncio.wait_for(future, timeout)
+        except asyncio.TimeoutError:
+            raise RpcError(TIMEOUT, f"{method} timed out") from None
+        finally:
+            self._pending.pop(request_id, None)
+
+    def resolve(self, frame: Dict[str, Any]) -> None:
+        future = self._pending.get(frame.get("id"))  # type: ignore[arg-type]
+        if future is None or future.done():
+            return
+        error = frame.get("error")
+        if isinstance(error, dict):
+            future.set_exception(RpcError(int(error.get("code", INTERNAL_ERROR)), str(error.get("message", ""))))
+        else:
+            future.set_result(frame.get("result"))
+
+    def fail_pending(self) -> None:
+        for future in self._pending.values():
+            if not future.done():
+                future.set_exception(RpcError(UNAVAILABLE, "host closed the connection"))
+
+
+class _Worker:
+    def __init__(self, instance: Instance, version: str) -> None:
+        self.instance = instance
+        self.version = version
+        self.conn = _Connection()
+        self.initialized = False
+        self.instance_id: Optional[str] = None
+        self.stopped = False
+        self.inbox: "asyncio.Queue[Optional[bytes]]" = asyncio.Queue()
+        self.tasks: "set[asyncio.Task[None]]" = set()
+
+    def _read_stdin(self, loop: asyncio.AbstractEventLoop) -> None:
+        # Raw reads on fd 0, not sys.stdin.buffer: a daemon thread blocked
+        # inside a buffered read holds its lock, and interpreter shutdown
+        # then crashes (seen on Windows).
+        fd = sys.stdin.fileno()
+        pending = b""
+        oversized = False
+        while True:
+            try:
+                chunk = os.read(fd, 65536)
+            except OSError:
+                chunk = b""
+            if not chunk:
+                break
+            pending += chunk
+            while True:
+                end = pending.find(b"\n")
+                if end < 0:
+                    if len(pending) > MAX_FRAME_BYTES:
+                        # Drop the oversized frame's bytes; report it at its end.
+                        oversized, pending = True, b""
+                    break
+                line, pending = pending[:end], pending[end + 1 :]
+                if oversized or len(line) > MAX_FRAME_BYTES:
+                    oversized = False
+                    loop.call_soon_threadsafe(self.inbox.put_nowait, b"")
+                elif line.strip():
+                    loop.call_soon_threadsafe(self.inbox.put_nowait, line)
+        loop.call_soon_threadsafe(self.inbox.put_nowait, None)
+
+    async def serve(self) -> None:
+        loop = asyncio.get_running_loop()
+        threading.Thread(target=self._read_stdin, args=(loop,), daemon=True, name="portos-stdin").start()
+        while True:
+            raw = await self.inbox.get()
+            if raw is None:
+                break
+            if raw == b"":
+                self.conn.send({"jsonrpc": "2.0", "id": None, "error": RpcError(INVALID_REQUEST, "frame too large").to_json()})
+                continue
+            try:
+                frame = json.loads(raw)
+            except ValueError as e:
+                self.conn.send({"jsonrpc": "2.0", "id": None, "error": RpcError(PARSE_ERROR, f"parse error: {e}").to_json()})
+                continue
+            if not isinstance(frame, dict):
+                self.conn.send({"jsonrpc": "2.0", "id": None, "error": RpcError(INVALID_REQUEST, "not an object").to_json()})
+            elif "method" in frame and "id" in frame:
+                task = asyncio.ensure_future(self._request(frame))
+                self.tasks.add(task)
+                task.add_done_callback(self.tasks.discard)
+            elif "method" in frame:
+                pass  # Host notifications (e.g. request/cancel) need no reply.
+            else:
+                self.conn.resolve(frame)
+        self.conn.fail_pending()
+        await self._stop()
+        for task in list(self.tasks):
+            task.cancel()
+
+    async def _stop(self) -> None:
+        if self.instance_id is not None and not self.stopped:
+            self.stopped = True
+            try:
+                await self.instance.stop()
+            except Exception:  # noqa: BLE001 - a failing stop must not block exit
+                traceback.print_exc(file=sys.stderr)
+
+    async def _request(self, frame: Dict[str, Any]) -> None:
+        request_id = frame.get("id")
+        try:
+            result = await self._call(str(frame.get("method")), frame.get("params") or {})
+            self.conn.send({"jsonrpc": "2.0", "id": request_id, "result": result})
+        except RpcError as e:
+            self.conn.send({"jsonrpc": "2.0", "id": request_id, "error": e.to_json()})
+        except (KeyError, TypeError, ValueError) as e:
+            self.conn.send({"jsonrpc": "2.0", "id": request_id, "error": RpcError(INVALID_PARAMS, f"invalid params: {e}").to_json()})
+        except Exception as e:  # noqa: BLE001 - report, never crash the worker
+            traceback.print_exc(file=sys.stderr)
+            self.conn.send({"jsonrpc": "2.0", "id": request_id, "error": RpcError(INTERNAL_ERROR, str(e)).to_json()})
+
+    def _bound(self, params: Dict[str, Any]) -> None:
+        claimed = params.get("instanceId")
+        if self.instance_id is None:
+            raise RpcError(UNAVAILABLE, "instance not started")
+        if claimed != self.instance_id:
+            raise RpcError(DENIED, f"worker serves instance {self.instance_id!r}, not {claimed!r}")
+
+    async def _call(self, method: str, params: Dict[str, Any]) -> Any:
+        if method not in ("initialize", "shutdown") and not self.initialized:
+            raise RpcError(UNAVAILABLE, "initialize first")
+        if method in _BOUND_METHODS:
+            self._bound(params)
+        if method == "initialize":
+            offered = params["supportedProtocolVersions"]
+            if PROTOCOL_VERSION not in offered:
+                raise RpcError(INCOMPATIBLE_PROTOCOL, f"plugin speaks protocol {PROTOCOL_VERSION}; host offered {offered}")
+            self.initialized = True
+            return {"protocolVersion": PROTOCOL_VERSION, "pluginVersion": self.version}
+        if method == "plugin/describe":
+            return {"pluginVersion": self.version}
+        if method == "instance/start":
+            instance_id = params["instanceId"]
+            if self.instance_id is not None and self.instance_id != instance_id:
+                raise RpcError(CONFLICT, f"worker already serves instance {self.instance_id!r}")
+            self.instance_id = instance_id
+            ctx = Context(self.conn, instance_id, params["dataDirectory"])
+            await self.instance.start(ctx, params.get("config") or {})
+            return {}
+        if method == "instance/stop":
+            await self._stop()
+            return {}
+        if method == "instance/health":
+            return await self.instance.health()
+        if method == "routes/enumerate":
+            routes = await self.instance.enumerate_routes()
+            return {"revision": self.instance.routes_revision, "routes": routes}
+        if method == "attributes/query":
+            return {"attributes": await self.instance.query_attributes(params["nativeId"], params.get("names") or [])}
+        if method == "message/dispatch":
+            response = await self.instance.dispatch(params["localRouteId"], params["message"])
+            result: Dict[str, Any] = {"outcome": "completed"}
+            if response is not None:
+                result["response"] = response
+            return result
+        if method == "shutdown":
+            await self._stop()
+            # Reply first; the main loop then exits on the queued sentinel.
+            self.inbox.put_nowait(None)
+            return None
+        raise RpcError(METHOD_NOT_FOUND, f"method not found: {method}")
+
+
+def _check_python_version() -> None:
+    """Honors ``PORTOS_PYTHON_REQUIRES`` (the manifest's ``runtime.python``)."""
+    required = os.environ.get("PORTOS_PYTHON_REQUIRES", "")
+    try:
+        major, minor = (int(p) for p in required.split(".")[:2])
+    except ValueError:
+        return
+    if sys.version_info[:2] < (major, minor):
+        found = ".".join(str(p) for p in sys.version_info[:3])
+        print(f"portos_sdk: this plugin needs Python {required} or newer; found {found}", file=sys.stderr)
+        sys.exit(78)
+
+
+def run(instance: Instance, version: str) -> None:
+    """Serves ``instance`` on stdin/stdout until the host closes the stream
+    or sends ``shutdown``."""
+    _check_python_version()
+    try:
+        asyncio.run(_Worker(instance, version).serve())
+    except KeyboardInterrupt:
+        pass

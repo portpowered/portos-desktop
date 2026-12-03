@@ -7,11 +7,12 @@ The test strategy, levels and acceptance matrix are in [the test plan](../test-p
 ```sh
 cargo build --workspace          # integration tests start the real worker binaries
 cargo test --workspace
+python -m unittest discover -s sdk/python/tests
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all --check
 ```
 
-CI ([`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)) runs these steps on Linux, Windows and macOS. A change is not done until all four pass locally.
+CI ([`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)) runs these steps on Linux, Windows and macOS. A change is not done until all of them pass locally.
 
 Why build first: tests that spawn processes find binaries next to the test executable with `portos_testkit::workspace_bin`. They panic with a "run `cargo build --workspace` first" message if a binary is missing.
 
@@ -25,18 +26,21 @@ Why build first: tests that spawn processes find binaries next to the test execu
 | L2 process | `crates/portos-testkit/tests/worker_process.rs` | A real worker subprocess over stdio |
 | L2 process | `crates/portos/tests/run_modes.rs` | The `portos` binary: one-shot, exit codes, config and plugin commands, daemon ownership, concurrent daemons, app-server, MCP |
 | L2 process | `crates/portos/tests/computer_use.rs` | MCP → daemon runtime → computer-use worker process, including image content and the MCP opt-in |
+| L2 process | `crates/portos/tests/python_plugin.rs` | The Python plugin path: `portos` runs the Python mock light with the system Python; control, persisted state, crash → `OUTCOME_UNKNOWN`, the opt-in, no bytecode in the plugin directory |
+| L3 Python SDK | `sdk/python/tests/test_protocol.py` | The SDK over real pipes: handshake, binding, typed errors, malformed and oversized frames, shutdown and EOF, the minimum Python version |
 | L2 process | `crates/portos/tests/no_orphans.rs` | F23: no worker outlives `portos stop`, a hard-killed daemon, or a one-shot command (the mock worker writes `worker.pid` in its data directory) |
 | Docs | `crates/portos/tests/docs.rs` | Every subcommand and exit code is in the CLI guide; `docs/reference/cli.md` matches `--help` (regenerate with `PORTOS_UPDATE_DOCS=1`); relative Markdown links resolve |
 | Docs | `crates/portos-config/tests/reference_docs.rs` | Every key of the config model, plugin manifest and computer-use settings is in `docs/reference/config.md` |
 
 Tests named `mNN_…` cover the run-mode scenarios M01–M06 in the architecture plan. When you implement an `Fxx` row from the test plan, put the ID in the test name or a comment so the matrix can be traced.
 
-L3–L7 (Python SDK, packages, staging, hardware, release) are not built yet. They arrive with their milestones.
+L3 covers the Python SDK with the system Python; the locked `uv` environment arrives with M6. L4–L7 (packages, staging, hardware, release) are not built yet. They arrive with their milestones.
 
 ## Fixtures (`portos-testkit`)
 
 - **`TestHome`:** a temporary home with `init` done and `allow_unsigned = true`. `install_mock_light(worker)` installs the mock-light plugin, and `add_mock_instance(id, extra_toml)` writes an instance file.
 - **`MockLight`:** a deterministic light plugin (power on/off with attributes). It runs in-process for L1, or as the `portos-mock-light-worker` binary for L2.
+- **`install_python_mock_light()`:** installs `tests/fixtures/plugins/mock-light-python` with `sdk/python/portos_sdk` vendored beside it, and sets `allow_system_python`. The Python mock light behaves like `MockLight` and takes the same config.
 - **`InMemorySpawner`:** runs every worker as an in-process `MockLight` over duplex pipes instead of spawning a process. The runtime, host and protocol are the real ones. It counts spawns, so tests can assert that nothing restarted.
 - **`FakeBackend`** (in `portos-computer-use`, not testkit): a fixture app with a button and a text field. It renders its state into the PNG it returns and records every input in `effects`. `move_window()` makes earlier observations stale.
 

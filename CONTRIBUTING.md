@@ -2,7 +2,7 @@
 
 ## Set up
 
-You need Rust from [rustup](https://rustup.rs). `rust-toolchain.toml` pins the toolchain (1.100) with clippy and rustfmt, and rustup installs it on first use. You do not need anything else for the current crates. Python (for the plugin SDK) and the platform packaging tools arrive with their milestones.
+You need Rust from [rustup](https://rustup.rs). `rust-toolchain.toml` pins the toolchain (1.100) with clippy and rustfmt, and rustup installs it on first use. The Python plugin tests also need Python 3.9 or newer on `PATH` (`python3`, or `python` on Windows); the SDK itself uses only the standard library. The platform packaging tools arrive with their milestones.
 
 - **Windows:** the MSVC build tools (the "Desktop development with C++" workload).
 - **macOS:** the Xcode command-line tools (`xcode-select --install`).
@@ -28,6 +28,11 @@ cargo test --workspace
 | `portos-computer-use` | The bundled computer-use plugin (policy engine, backends, worker) |
 | `portos-testkit` | Test fixtures; never shipped |
 
+| Directory | Role |
+|---|---|
+| `sdk/python/` | Python SDK (`portos_sdk`) for plugin workers, with its protocol tests |
+| `tests/fixtures/plugins/` | Plugin fixtures used by tests (the Python mock light); never published |
+
 `portos-jsonrpc`, `portos-domain` and the protocol types are planned to move to the shared `portos-rs` repository (see the architecture plan). Keep them free of desktop-specific code.
 
 Plans and design documents are in [`docs/`](docs/). User guides are in [`docs/guides/`](docs/guides/).
@@ -37,6 +42,7 @@ Plans and design documents are in [`docs/`](docs/). User guides are in [`docs/gu
 ```sh
 cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
+python -m unittest discover -s sdk/python/tests
 cargo build --workspace
 cargo test --workspace
 ```

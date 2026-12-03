@@ -59,6 +59,31 @@ impl TestHome {
         self
     }
 
+    /// Installs the Python mock light (`tests/fixtures/plugins/mock-light-python`)
+    /// with the Python SDK vendored beside it, and lets this home use the
+    /// Python on `PATH` (`[runtimes.python] allow_system_python`).
+    #[allow(clippy::must_use_candidate)]
+    pub fn install_python_mock_light(&self) -> &Self {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let pdir = self.home.plugin_dir("mock-light-python", "0.1.0");
+        copy_tree(&repo.join("tests/fixtures/plugins/mock-light-python"), &pdir).unwrap_or_else(|e| fail(&e));
+        copy_tree(&repo.join("sdk/python/portos_sdk"), &pdir.join("portos_sdk")).unwrap_or_else(|e| fail(&e));
+        let text = std::fs::read_to_string(self.home.config_file()).unwrap_or_else(|e| fail(&e));
+        if !text.contains("allow_system_python") {
+            std::fs::write(
+                self.home.config_file(),
+                format!(
+                    "{text}
+[runtimes.python]
+allow_system_python = true
+"
+                ),
+            )
+            .unwrap_or_else(|e| fail(&e));
+        }
+        self
+    }
+
     /// Writes `instances.d/<id>.toml` for the mock light plugin.
     #[allow(clippy::must_use_candidate)]
     pub fn add_mock_instance(&self, id: &str, extra_toml: &str) -> &Self {
@@ -72,6 +97,23 @@ impl Default for TestHome {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Copies a plain directory tree, skipping `__pycache__`.
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            if entry.file_name() != "__pycache__" {
+                copy_tree(&entry.path(), &target)?;
+            }
+        } else {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
 }
 
 #[allow(clippy::panic)]
