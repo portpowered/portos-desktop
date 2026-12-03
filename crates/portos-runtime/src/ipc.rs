@@ -3,12 +3,17 @@
 //! The local API endpoint serves the [`LocalApi`]; the computer-use broker
 //! endpoint ([`crate::broker`]) serves the user-session broker.
 //!
-//! Interim security: the Unix socket is created `0600` in the private state
-//! directory; the Windows pipe rejects remote clients and uses the default
-//! DACL (owner, SYSTEM and administrators get write access). Each accepted
-//! connection carries what the transport knows about the peer
-//! ([`PeerInfo`]); peer identity and role checks built on it land with the
-//! installed service (M4).
+//! Security: the Unix socket is created `0600` in the private state
+//! directory, and the local API also checks the peer's credentials
+//! (`SO_PEERCRED`): a connection from a user other than the socket's owner
+//! (or root) is closed unread, so a loosened file mode does not open the
+//! daemon to other users. The Windows pipe rejects remote clients and uses
+//! the default DACL (owner, SYSTEM and administrators get write access);
+//! reading the client's identity there needs Win32 calls this workspace
+//! does not make (`unsafe` is forbidden). Each accepted connection carries
+//! what the transport knows about the peer ([`PeerInfo`]); role checks for
+//! an installed service (administrator, operator, session helper) land
+//! with it (M4).
 
 #[cfg(windows)]
 use std::fmt::Write as _;
@@ -34,6 +39,23 @@ pub use portos_computer_use::transport::{BoxStream, IpcStream, dial};
 pub struct PeerInfo {
     pub uid: Option<u32>,
     pub pid: Option<u32>,
+    /// The uid that owns the endpoint (the socket file, created by this
+    /// process). `None` on Windows.
+    pub owner_uid: Option<u32>,
+}
+
+impl PeerInfo {
+    /// Whether the peer may use an endpoint meant for its owner: on Unix, a
+    /// peer of the owner's uid or root, and never a peer whose credentials
+    /// could not be read. Always true on Windows, where the pipe's DACL is
+    /// the check.
+    #[must_use]
+    pub fn is_owner_or_root(&self) -> bool {
+        if cfg!(windows) {
+            return true;
+        }
+        matches!((self.uid, self.owner_uid), (Some(peer), Some(owner)) if peer == owner || peer == 0)
+    }
 }
 
 /// Called for each accepted connection.
@@ -105,21 +127,22 @@ pub fn listen(name: &str, on_connection: OnConnection, stop: CancellationToken) 
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
         let path = std::path::PathBuf::from(&name);
         // We hold the home lock, so an existing socket file is stale.
         let _ = std::fs::remove_file(&path);
         let listener = tokio::net::UnixListener::bind(&path)?;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        let owner = Some(std::fs::metadata(&path)?.uid());
         Ok(tokio::spawn(async move {
             loop {
                 tokio::select! {
                     r = listener.accept() => match r {
                         Ok((stream, _)) => {
-                            let info = stream
-                                .peer_cred()
-                                .map(|c| PeerInfo { uid: Some(c.uid()), pid: c.pid().and_then(|p| u32::try_from(p).ok()) })
-                                .unwrap_or_default();
+                            let info = match stream.peer_cred() {
+                                Ok(c) => PeerInfo { uid: Some(c.uid()), pid: c.pid().and_then(|p| u32::try_from(p).ok()), owner_uid: owner },
+                                Err(_) => PeerInfo { owner_uid: owner, ..PeerInfo::default() },
+                            };
                             on_connection(Box::new(stream), info);
                         }
                         Err(e) => tracing::warn!(error = %e, "ipc accept failed"),
@@ -145,15 +168,31 @@ pub fn serve(home: &Home, api: LocalApi, stop: CancellationToken) -> io::Result<
 }
 
 /// [`serve`] on another endpoint: a pipe name or a socket path, such as the
-/// one `portos app-server --listen` names.
+/// one `portos app-server --listen` names. A connection from another user
+/// is closed unread ([`PeerInfo::is_owner_or_root`]).
 pub fn serve_at(name: &str, api: LocalApi, stop: CancellationToken) -> io::Result<JoinHandle<()>> {
-    let conn_stop = stop.clone();
     let connections: Arc<Mutex<JoinSet<()>>> = Arc::default();
-    let tracked = connections.clone();
-    let on_connection: OnConnection = Arc::new(move |stream, _info| {
+    let on_connection = api_connections(api, stop.clone(), connections.clone());
+    let listener = listen(name, on_connection, stop)?;
+    Ok(tokio::spawn(async move {
+        let _ = listener.await;
+        let mut set = std::mem::take(&mut *lock(&connections));
+        while set.join_next().await.is_some() {}
+    }))
+}
+
+/// Serves the local API on each accepted connection whose peer passes
+/// [`PeerInfo::is_owner_or_root`], tracking it in `tracked`; any other is
+/// dropped, which closes it unread.
+pub(crate) fn api_connections(api: LocalApi, stop: CancellationToken, tracked: Arc<Mutex<JoinSet<()>>>) -> OnConnection {
+    Arc::new(move |stream, info| {
+        if !info.is_owner_or_root() {
+            tracing::warn!(peer_uid = ?info.uid, peer_pid = ?info.pid, "refused a local API connection from another user");
+            return;
+        }
         let (r, w) = tokio::io::split(stream);
         let peer = Peer::spawn(r, w, "daemon", Arc::new(api.clone()), Limits::default());
-        let stop = conn_stop.clone();
+        let stop = stop.clone();
         let mut set = lock(&tracked);
         while set.try_join_next().is_some() {}
         set.spawn(async move {
@@ -164,13 +203,7 @@ pub fn serve_at(name: &str, api: LocalApi, stop: CancellationToken) -> io::Resul
             }
             peer.close().await;
         });
-    });
-    let listener = listen(name, on_connection, stop)?;
-    Ok(tokio::spawn(async move {
-        let _ = listener.await;
-        let mut set = std::mem::take(&mut *lock(&connections));
-        while set.join_next().await.is_some() {}
-    }))
+    })
 }
 
 fn lock(set: &Mutex<JoinSet<()>>) -> std::sync::MutexGuard<'_, JoinSet<()>> {
@@ -192,4 +225,29 @@ pub async fn connect_with(home: &Home, handler: Arc<dyn portos_jsonrpc::Handler>
         let (r, w) = tokio::io::split(stream);
         Peer::spawn(r, w, "client", handler, Limits::default())
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PeerInfo;
+
+    fn peer(uid: Option<u32>, owner_uid: Option<u32>) -> PeerInfo {
+        PeerInfo { uid, pid: Some(1), owner_uid }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_owner_or_root_may_use_an_owner_endpoint() {
+        assert!(peer(Some(1000), Some(1000)).is_owner_or_root());
+        assert!(peer(Some(0), Some(1000)).is_owner_or_root(), "root may");
+        assert!(!peer(Some(1001), Some(1000)).is_owner_or_root(), "another user may not");
+        assert!(!peer(None, Some(1000)).is_owner_or_root(), "unreadable credentials are refused");
+        assert!(!peer(Some(1000), None).is_owner_or_root(), "an endpoint with no known owner is refused");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_pipe_dacl_is_the_check_on_windows() {
+        assert!(peer(None, None).is_owner_or_root());
+    }
 }

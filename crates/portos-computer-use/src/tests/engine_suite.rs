@@ -191,6 +191,23 @@ async fn display_snapshot_is_off_by_default_and_base64_only() {
     assert_eq!(err.code, error_codes::UNSUPPORTED);
 }
 
+/// C03: inline media stays below the plugin protocol's frame, with a typed
+/// error past the ceiling; inline data and a URL are never both set; an
+/// unknown format is bad input.
+#[tokio::test]
+async fn c03_inline_media_is_bounded_and_the_format_is_checked() {
+    let (e, _) = engine(allowed()).await;
+    let fits = vec![0u8; MAX_INLINE_MEDIA / 4 * 3]; // exactly MAX_INLINE_MEDIA in base64
+    let image = e.media(&fits, None).await.unwrap();
+    assert_eq!((image["byteLength"].as_u64(), image["data"].as_str().map(str::len)), (Some(fits.len() as u64), Some(MAX_INLINE_MEDIA)));
+    assert!(image.get("url").is_none(), "inline data and a URL are exclusive");
+
+    let err = e.media(&vec![0u8; fits.len() + 3], Some("BASE64")).await.unwrap_err();
+    assert_eq!((err.code, reason(&err)), (error_codes::UNSUPPORTED, "MEDIA_TOO_LARGE"), "{err:?}");
+    let err = e.media(&fits, Some("PNG")).await.unwrap_err();
+    assert_eq!(err.code, error_codes::INVALID_PARAMS, "{err:?}");
+}
+
 #[tokio::test]
 async fn attributes_reflect_backend_and_sessions() {
     let (e, _) = engine(allowed()).await;

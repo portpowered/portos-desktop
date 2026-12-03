@@ -95,6 +95,17 @@ impl Release {
     }
 }
 
+/// Writes a stand-in binary the test will run, keeping it executable on
+/// Unix (a swap may have left a file without the execute bit there).
+fn write_exe(path: &Path, bytes: &[u8]) {
+    std::fs::write(path, bytes).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().fold(String::new(), |mut s, b| {
         use std::fmt::Write as _;
@@ -262,7 +273,7 @@ fn i19_a_signed_release_replaces_the_binary_and_keeps_the_previous_one() {
     }
 
     // Rolling back puts all of them back, and keeps the newer ones as .old.
-    std::fs::write(&install.exe, &install.original).unwrap(); // the stand-in cannot run
+    write_exe(&install.exe, &install.original); // the stand-in cannot run
     std::fs::write(&previous, b"previous").unwrap();
     let o = install.portos(None, &["update", "--rollback"]);
     assert!(o.status.success(), "{}", stderr(&o));
@@ -465,7 +476,7 @@ fn rollback_puts_the_previous_binary_back_and_keeps_this_one() {
 
     // As an update leaves it: the earlier binary beside this one.
     let earlier = std::fs::read(workspace_bin("portos-mock-light-worker")).unwrap();
-    std::fs::write(&previous, &earlier).unwrap();
+    write_exe(&previous, &earlier);
 
     let dry = install.portos(None, &["update", "--rollback", "--dry-run"]);
     assert!(dry.status.success(), "{}", stderr(&dry));
@@ -481,7 +492,7 @@ fn rollback_puts_the_previous_binary_back_and_keeps_this_one() {
     assert!(!install.exe.with_file_name(".portos-rollback").exists(), "nothing left aside");
 
     // The installed binary is now the stand-in; put portos back to check usage.
-    std::fs::write(&install.exe, &install.original).unwrap();
+    write_exe(&install.exe, &install.original);
     let o = install.portos(None, &["update", "--rollback", "--from", "x"]);
     assert_eq!(o.status.code(), Some(2), "--rollback takes no source: {}", stderr(&o));
 }

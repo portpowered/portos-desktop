@@ -35,7 +35,7 @@ portos app-server --listen unix:///run/my-app/portos.sock   # Linux and macOS
 portos app-server --listen pipe://my-app-portos              # Windows: \\.\pipe\my-app-portos
 ```
 
-- A `unix://` path must be absolute. The socket is created with mode 0600 and removed when the app-server stops. A stale socket at the path is replaced; any other file there makes the app-server refuse to start (exit code 2).
+- A `unix://` path must be absolute. The socket is created with mode 0600 and removed when the app-server stops. A connection from a user other than the one running the app-server (or root) is closed unread. A stale socket at the path is replaced; any other file there makes the app-server refuse to start (exit code 2).
 - A `pipe://` name must have no slashes. It is refused if the pipe already exists, and it takes no connections from other computers.
 - Each connection is one JSON-RPC session, as on stdio, and `initialize` is optional.
 - It stops when a client sends `shutdown`, or when its stdin closes. Keep a pipe to its stdin open for as long as it should run, so it never outlives your program; started with stdin from `/dev/null` (or `NUL`), it stops at once.

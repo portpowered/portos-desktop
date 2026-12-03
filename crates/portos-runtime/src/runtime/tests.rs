@@ -518,6 +518,34 @@ async fn ipc_serves_local_api() {
     e.rt.shutdown().await;
 }
 
+/// The local API closes a connection from another user unread, so a
+/// loosened socket mode does not open the daemon to them (test plan §12:
+/// local socket permissions and peer identity). The listener's own peer
+/// credentials are checked by `ipc_serves_local_api` and the broker test.
+#[cfg(unix)]
+#[tokio::test]
+async fn ipc_refuses_a_peer_of_another_user() {
+    use crate::ipc::PeerInfo;
+    let e = env();
+    let stop = CancellationToken::new();
+    let tracked: Arc<std::sync::Mutex<tokio::task::JoinSet<()>>> = Arc::default();
+    let on = crate::ipc::api_connections(LocalApi::new(e.rt.clone(), stop.clone()), stop.clone(), tracked.clone());
+    let who = |uid: Option<u32>| PeerInfo { uid, pid: Some(4242), owner_uid: Some(1000) };
+    for (info, served) in [(who(Some(1000)), true), (who(Some(0)), true), (who(Some(1001)), false), (who(None), false)] {
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        on(Box::new(server), info.clone());
+        let (r, w) = tokio::io::split(client);
+        let peer = portos_jsonrpc::Peer::spawn(r, w, "client", Arc::new(portos_jsonrpc::NoopHandler), portos_jsonrpc::Limits::default());
+        let reply = peer.request("daemon/status", Value::Null, Some(Duration::from_secs(5))).await;
+        assert_eq!(reply.is_ok(), served, "{info:?}: {reply:?}");
+        peer.close().await;
+    }
+    stop.cancel();
+    let mut set = std::mem::take(&mut *tracked.lock().unwrap());
+    while set.join_next().await.is_some() {}
+    e.rt.shutdown().await;
+}
+
 /// M01: `daemon/stop` always gets its reply, even though it cancels the
 /// server, and the server still ends with an idle client connected.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

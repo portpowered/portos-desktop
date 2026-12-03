@@ -107,6 +107,7 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(done.returncode, 0, f"portos {' '.join(args)}\n{done.stdout}{done.stderr}")
             return done.stdout
 
+        self.assertRegex(portos("--version"), r"^portos \d+\.\d+\.\d+")
         portos("init")
         config = home / "config" / "portos.toml"
         config.write_text(config.read_text(encoding="utf-8").replace("allow_unsigned = false", "allow_unsigned = true"), encoding="utf-8")

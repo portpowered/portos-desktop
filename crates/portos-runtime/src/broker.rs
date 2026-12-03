@@ -127,7 +127,8 @@ mod tests {
         {
             use std::os::unix::fs::MetadataExt;
             let uid = std::fs::metadata(th.home.root()).unwrap().uid();
-            assert!(seen.iter().all(|i| i.uid == Some(uid) && i.pid == Some(std::process::id())), "{seen:?}");
+            let ours = |i: &PeerInfo| i.uid == Some(uid) && i.owner_uid == Some(uid) && i.pid == Some(std::process::id());
+            assert!(seen.iter().all(ours), "{seen:?}");
         }
 
         remote.close().await;

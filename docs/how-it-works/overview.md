@@ -35,7 +35,7 @@ Everything a runtime knows lives in one home directory ([the home directory](../
                                    (computer-use)        (philips-hue)
 ```
 
-- **Clients to the runtime** use the local API: JSON-RPC 2.0, one JSON object per line. A daemon serves it on a named pipe on Windows and on `state/portos.sock` (mode 0600) elsewhere. `portos app-server` serves the same methods on its stdin and stdout. Every method is in the [local API reference](../reference/local-api.md).
+- **Clients to the runtime** use the local API: JSON-RPC 2.0, one JSON object per line. A daemon serves it on a named pipe on Windows and on `state/portos.sock` (mode 0600) elsewhere, and on Unix refuses a connection from another user even if the socket's mode is loosened. `portos app-server` serves the same methods on its stdin and stdout. Every method is in the [local API reference](../reference/local-api.md).
 - **The runtime to plugin workers** uses the plugin protocol over each worker's stdin and stdout. Workers open no sockets for it. See [plugins](plugins.md) and the [protocol reference](../reference/plugin-protocol.md).
 - **The runtime to Port OS Cloud** is a WebSocket to the device gateway, held only while the computer is linked and `[device_client] enabled = true`. See [below](#the-port-os-cloud-connection).
 
