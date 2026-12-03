@@ -24,8 +24,14 @@ REPO = Path(__file__).resolve().parents[2]
 PLUGIN = REPO / "plugins" / "philips-hue"
 SDK = REPO / "sdk" / "python" / "portos_sdk"
 sys.path.insert(0, str(REPO / "tests" / "fixtures" / "hue-bridge"))
+sys.path.insert(0, str(PLUGIN))
+# Importing from the plugin directory must not leave bytecode in it: the
+# directory is what gets installed and signed.
+sys.dont_write_bytecode = True
 
+import hue_discovery  # noqa: E402
 from fake_bridge import DEFAULT_KEY, FakeBridge  # noqa: E402
+from fake_mdns import FakeResponder, reply  # noqa: E402
 
 PREFIX = "port1/systems/zero/capability-interfaces/"
 LIVING, HALLWAY, DESK = "00-17-88-01-00-aa-bb-01-0b", "00-17-88-01-00-aa-bb-02-0b", "00-17-88-01-00-aa-bb-05-0b"
@@ -279,6 +285,74 @@ class HueTests(unittest.TestCase):
         paired = subprocess.run(pair, capture_output=True, timeout=30)
         self.assertEqual(paired.returncode, 0, paired.stderr)
         self.assertEqual(paired.stdout.decode().strip(), DEFAULT_KEY)
+        self.assertIn(f'bridge_host = "{self.bridge.host}"', paired.stderr.decode())
+
+
+BRIDGE_A = ("Hue Bridge - 0A0B0C", "192.168.1.20", "001788fffe0a0b0c")
+BRIDGE_B = ("Hue Bridge - 1D2E3F", "192.168.1.21", "001788fffe1d2e3f")
+
+
+class DiscoveryTests(unittest.TestCase):
+    def responder(self, *bridges):
+        r = FakeResponder(list(bridges)).start()
+        self.addCleanup(r.stop)
+        return r
+
+    def pair(self, *args):
+        cmd = [sys.executable, "-E", "-s", "-B", str(PLUGIN / "pair.py"), "--discovery-timeout", "0.5", *args]
+        return subprocess.run(cmd, capture_output=True, timeout=30)
+
+    def test_the_query_asks_for_hue_bridges(self):
+        query_id, _ = hue_discovery.parse_response(hue_discovery.build_query(77))
+        self.assertEqual(query_id, 77)
+        self.assertIn(b"\x04_hue\x04_tcp\x05local\x00\x00\x0c\x00\x01", hue_discovery.build_query(77))
+
+    def test_compressed_replies_are_parsed(self):
+        query_id, records = hue_discovery.parse_response(reply(9, [BRIDGE_A]))
+        self.assertEqual(query_id, 9)
+        self.assertEqual(
+            hue_discovery.bridges_from(records),
+            [{"address": "192.168.1.20", "id": "001788fffe0a0b0c", "name": "Hue Bridge - 0A0B0C"}],
+        )
+
+    def test_malformed_packets_are_rejected(self):
+        packet = reply(9, [BRIDGE_A])
+        for bad in (b"", packet[:11], packet[:40], packet[:12] + b"\xc0\x0c"):
+            with self.assertRaises(ValueError, msg=bad):
+                hue_discovery.parse_response(bad)
+
+    def test_discover_merges_duplicates_and_ignores_junk(self):
+        r = self.responder(BRIDGE_B, BRIDGE_A)
+        found = hue_discovery.discover(0.5, r.address)
+        self.assertEqual([b["address"] for b in found], ["192.168.1.20", "192.168.1.21"])
+        self.assertEqual(len(r.queries), 1)
+
+    def test_pair_lists_bridges(self):
+        r = self.responder(BRIDGE_A, BRIDGE_B)
+        listed = self.pair("--discover", "--mdns", "%s:%d" % r.address)
+        self.assertEqual((listed.returncode, listed.stdout.decode().split()), (0, ["192.168.1.20", "192.168.1.21"]))
+
+    def test_pair_needs_an_address_when_several_bridges_answer(self):
+        r = self.responder(BRIDGE_A, BRIDGE_B)
+        several = self.pair("--mdns", "%s:%d" % r.address)
+        self.assertEqual(several.returncode, 2)
+        self.assertEqual(several.stdout, b"")
+        self.assertIn("192.168.1.21", several.stderr.decode())
+
+    def test_pair_uses_the_only_bridge_that_answers(self):
+        # Nothing serves the Hue API at this address, so pairing then fails
+        # as unreachable; the point is that discovery chose it.
+        r = self.responder(("Hue Bridge - 0A0B0C", "127.0.0.1", "001788fffe0a0b0c"))
+        one = self.pair("--mdns", "%s:%d" % r.address, "--wait", "0")
+        self.assertEqual(one.returncode, 1)
+        self.assertEqual(one.stdout, b"")
+        self.assertIn("found the bridge at 127.0.0.1  (Hue Bridge - 0A0B0C, id 001788fffe0a0b0c)", one.stderr.decode())
+
+    def test_pair_without_any_bridge(self):
+        r = self.responder()
+        none = self.pair("--mdns", "%s:%d" % r.address)
+        self.assertEqual(none.returncode, 1)
+        self.assertIn("no Hue bridge answered", none.stderr.decode())
 
 
 if __name__ == "__main__":

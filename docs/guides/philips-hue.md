@@ -28,13 +28,18 @@ allow_system_python = true
 
 ## 2. Pair with the bridge
 
-Find the bridge's IP address in the Hue app's bridge settings, or in your router's list of devices. Then press the round link button on top of the bridge and, within 30 seconds, run:
+Press the round link button on top of the bridge and, within 30 seconds, run:
 
 ```sh
-python hue-release/pair.py 192.168.1.20 | portos secrets set hue application-key
+python hue-release/pair.py | portos secrets set hue application-key
 ```
 
-`pair.py` asks the bridge for a new application key and prints it; `portos secrets set` stores it for the instance `hue` without echoing it. If the button was not pressed in time, `pair.py` exits with code 3: press it and run the command again.
+`pair.py` finds the bridge on your local network (mDNS), asks it for a new application key and prints the key; `portos secrets set` stores it for the instance `hue` without echoing it. `pair.py` also prints the line to use in step 3, such as `bridge_host = "192.168.1.20"`, on the terminal.
+
+- If the button was not pressed in time, `pair.py` exits with code 3: press it and run the command again.
+- If several bridges answer, it lists them and exits with code 2. Pass the address of the one you want: `python hue-release/pair.py 192.168.1.20 | ...`.
+- If none answers (some networks block mDNS), it exits with code 1. Find the address in the Hue app's bridge settings or your router's device list, and pass it as above.
+- `python hue-release/pair.py --discover` only lists the bridges it finds.
 
 The key is stored in `private/secrets/hue/application-key` in your Port OS home until operating-system key stores are supported. Anyone who can read that file can control your lights.
 
@@ -104,6 +109,6 @@ Start with `portos doctor`: it reports invalid configuration and a missing appli
 
 ## Limits
 
-- The plugin uses the bridge's local API over plain HTTP on your network (Hue API v1). Discovery is not automatic: you enter the bridge's address.
+- The plugin uses the bridge's local API over plain HTTP on your network (Hue API v1). Discovery happens only when you run `pair.py`; the plugin itself always uses the configured `bridge_host`, so if the bridge's address changes, update `bridge_host`. A DHCP reservation on your router avoids that.
 - One bridge per instance. Create another instance file, with its own `id` and key, for a second bridge.
 - Rooms, zones and scenes are not exposed yet; each light is its own device.
