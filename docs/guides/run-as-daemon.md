@@ -27,6 +27,7 @@ If this computer is [linked to Port OS Cloud](connect-to-port-os.md) and `[devic
 
 - **Linux:** a systemd user unit, `~/.config/systemd/user/portos.service`, enabled and started with `systemctl --user`.
 - **macOS:** a launchd LaunchAgent, `~/Library/LaunchAgents/com.portoperatingsystem.portos.plist`, loaded with `launchctl`.
+- **Windows:** a Task Scheduler logon task, `PortOS\daemon`, created with `schtasks` from `<home>\service\portos-task.xml` (see below).
 
 See what it would do first; this changes nothing:
 
@@ -54,7 +55,7 @@ portos service uninstall
 
 This stops the daemon and removes the service definition. The home and everything in it are kept; see [uninstalling and your data](uninstall-and-data.md).
 
-On Windows, the Port OS installer registers the service (M4). Until then, run `portos daemon` in a terminal.
+On Windows, `portos service install` registers a Task Scheduler task, `PortOS\daemon`, that starts the daemon when you log in, as you and without administrator rights. It runs through `portosw.exe`, which came in the archive beside `portos.exe`, so no console window opens, and restarts it a minute after a crash. The task definition is `<home>\service\portos-task.xml`. `portos service uninstall` stops the daemon and deletes the task. A system service that runs without anyone logged in comes with the Port OS installer (M4).
 
 ## Logs
 
@@ -63,6 +64,7 @@ On Windows, the Port OS installer registers the service (M4). Until then, run `p
 | In a terminal | The terminal (stderr) |
 | Linux user service | The journal: `journalctl --user -u portos` |
 | macOS LaunchAgent | `<home>/logs/daemon.log` |
+| Windows logon task | `<home>\logs\daemon.log` |
 
 Set the level with `log_level` under `[daemon]` in `config/portos.toml`, or with the `PORTOS_LOG` environment variable, as described in [the CLI guide](cli.md#logs).
 

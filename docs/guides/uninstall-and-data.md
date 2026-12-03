@@ -13,7 +13,7 @@ Port OS keeps everything it knows in one home directory (see [the CLI guide](cli
 | `private/cloud/` | The Port OS Cloud link, events waiting to be sent, and the record of recent remote commands | **Yes** |
 | `state/installation.json` | The installation identity; every route ID includes it | No, but keep it to keep your route IDs |
 | `state/`, `cache/` | Runtime state and caches; rebuilt when missing | No |
-| `logs/` | The macOS per-user service log | Possibly |
+| `logs/` | The macOS and Windows per-user service log | Possibly |
 
 ## Unlink from Port OS Cloud first
 
@@ -37,7 +37,7 @@ Otherwise stop a running daemon with `portos stop`.
 
 ## Remove the program
 
-Delete the `portos` binary, the `portos.old` binary a `portos update` kept beside it (if any), and the `plugins/computer-use` folder that came with it in the archive. Installed packages (MSI, PKG, `.deb`) arrive with the installers and will have their own uninstaller, which keeps the home in the same way.
+Delete the `portos` binary (and `portosw.exe` on Windows), the `portos.old` binary a `portos update` kept beside it (if any), and the `plugins/computer-use` folder that came with it in the archive. Installed packages (MSI, PKG, `.deb`) arrive with the installers and will have their own uninstaller, which keeps the home in the same way.
 
 ## Remove your data
 

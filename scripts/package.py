@@ -66,6 +66,9 @@ def contents(build: Path):
         ("README.md", REPO / "README.md", False),
     ]
     files += [(p.name, p, False) for p in sorted(REPO.glob("LICENSE*")) if p.is_file()]
+    if EXE:
+        # Runs the daemon from the Windows logon task without a console.
+        files.append(("portosw.exe", build / "portosw.exe", True))
     return sorted(files)
 
 

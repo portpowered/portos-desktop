@@ -89,7 +89,7 @@ pub async fn run(cli: Cli) -> Result<(), Failure> {
         Command::Cloud(CloudCmd::Link { no_browser }) => link(&home, out, no_browser).await,
         Command::Cloud(CloudCmd::Unlink) => one_shot(&home, ne, Need::Nothing, "cloud/unlink", Value::Null, |v, _| out.value(v)).await,
         Command::Service(ServiceCmd::Install { dry_run }) => service_install(&home, out, dry_run).await,
-        Command::Service(ServiceCmd::Uninstall { dry_run }) => service_uninstall(&home, out, dry_run),
+        Command::Service(ServiceCmd::Uninstall { dry_run }) => service_uninstall(&home, out, dry_run).await,
         Command::Cloud(CloudCmd::Publish { instance }) => publication(&home, ne, &out, &instance, true).await,
         Command::Cloud(CloudCmd::Unpublish { instance }) => publication(&home, ne, &out, &instance, false).await,
         Command::Update { from, dry_run } => self_update(&home, out, &from, dry_run).await,
@@ -128,13 +128,29 @@ async fn self_update(home: &Home, out: Out, from: &Path, dry_run: bool) -> Resul
     // A registered per-user service for this home and binary restarts on
     // the new version; anything else keeps running the old one.
     let restart = match service_definition(home) {
-        Ok(d) if std::fs::read_to_string(&d.path).is_ok_and(|c| c == d.contents) => Some(d),
+        Ok(d) if std::fs::read(&d.path).is_ok_and(|c| c == d.bytes()) => Some(d),
         _ => None,
     };
     let restarted = match &restart {
-        Some(d) => d.unload.iter().chain(&d.load).try_for_each(|c| service::run(c)).map(|()| true).map_err(|e| {
-            Failure::new(exit::FAILURE, format!("updated to {}, but restarting the service failed: {e}; restart it yourself", v.version))
-        })?,
+        Some(d) => {
+            let failed = |e: String| {
+                Failure::new(
+                    exit::FAILURE,
+                    format!("updated to {}, but restarting the service failed: {e}; restart it yourself", v.version),
+                )
+            };
+            if cfg!(windows) {
+                stop_daemon(home).await.map_err(|f| failed(f.message))?;
+            }
+            // Unloading a service that is not running may fail; loading must not.
+            for c in &d.unload {
+                if let Err(e) = service::run(c) {
+                    tracing::warn!("{e}");
+                }
+            }
+            d.load.iter().try_for_each(|c| service::run(c)).map_err(failed)?;
+            true
+        }
         None => false,
     };
     report["serviceRestarted"] = json!(restarted);
@@ -178,12 +194,7 @@ fn service_definition(home: &Home) -> Result<service::Definition, Failure> {
     let unsupported = |e: String| Failure::new(exit::FAILURE, e);
     let exe = std::env::current_exe().map_err(|e| unsupported(format!("cannot find the portos executable: {e}")))?;
     let root = std::path::absolute(home.root()).map_err(|e| unsupported(format!("{}: {e}", home.root().display())))?;
-    // Windows is refused by `definition` before any user directory matters.
-    let dirs = if cfg!(windows) {
-        service::UserDirs { home: std::path::PathBuf::new(), config_home: None, uid: None }
-    } else {
-        service::UserDirs::current().map_err(unsupported)?
-    };
+    let dirs = service::UserDirs::current().map_err(unsupported)?;
     service::definition(std::env::consts::OS, &exe, &root, &dirs).map_err(unsupported)
 }
 
@@ -221,12 +232,18 @@ async fn service_install(home: &Home, out: Out, dry_run: bool) -> Result<(), Fai
             "a daemon is already running for this home; stop it with `portos stop`, then install the service",
         ));
     }
+    if cfg!(windows) {
+        let portosw = std::env::current_exe()?.with_file_name("portosw.exe");
+        if !portosw.is_file() {
+            return Err(Failure::new(exit::FAILURE, format!("{} is missing; it came in the archive beside portos.exe", portosw.display())));
+        }
+    }
     if let Some(dir) = d.path.parent() {
         std::fs::create_dir_all(dir)?;
     }
     // launchd writes the daemon's log here but does not create the folder.
     std::fs::create_dir_all(home.logs_dir())?;
-    std::fs::write(&d.path, &d.contents)?;
+    std::fs::write(&d.path, d.bytes())?;
     for c in &d.load {
         service::run(c).map_err(|e| {
             Failure::new(
@@ -250,11 +267,34 @@ The definition is in {}; remove it with `portos service uninstall`.",
     Ok(())
 }
 
-fn service_uninstall(home: &Home, out: Out, dry_run: bool) -> Result<(), Failure> {
+/// Asks the daemon for this home to stop and waits until it has. Ending
+/// the Windows task stops only `portosw`, not the daemon it started.
+async fn stop_daemon(home: &Home) -> Result<(), Failure> {
+    let Ok(Some(peer)) = ipc::connect(home).await else { return Ok(()) };
+    let stopped = peer.request("daemon/stop", Value::Null, Some(std::time::Duration::from_secs(30))).await;
+    peer.close().await;
+    if let Err(e) = stopped {
+        return Err(Failure::new(exit::HOME_BUSY, format!("cannot stop the running daemon: {e:?}")));
+    }
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    while let Ok(Some(peer)) = ipc::connect(home).await {
+        peer.close().await;
+        if tokio::time::Instant::now() >= deadline {
+            return Err(Failure::new(exit::HOME_BUSY, "the daemon did not stop within 30 seconds"));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    Ok(())
+}
+
+async fn service_uninstall(home: &Home, out: Out, dry_run: bool) -> Result<(), Failure> {
     let d = service_definition(home)?;
     let installed = d.path.exists();
     let report = json!({"definition": d.path.display().to_string(), "installed": installed, "commands": commands_json(&d.unload), "dryRun": dry_run});
     if !dry_run && installed {
+        if cfg!(windows) {
+            stop_daemon(home).await?;
+        }
         // Unloading a service that is not loaded fails; removing the file is
         // what matters, so a failure is only reported.
         for c in &d.unload {

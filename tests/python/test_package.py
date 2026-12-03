@@ -81,6 +81,8 @@ class PackageTests(unittest.TestCase):
         expected = [f"portos{exe}", "README.md", "plugins/computer-use/config.schema.json", "plugins/computer-use/plugin.toml"]
         expected.append(f"plugins/computer-use/bin/portos-computer-use-worker{exe}")
         expected += [p.name for p in REPO.glob("LICENSE*") if p.is_file()]
+        if exe:
+            expected.append("portosw.exe")
         self.assertEqual(names, sorted(expected))
         if os.name != "nt":
             self.assertTrue(os.access(root / "portos", os.X_OK))

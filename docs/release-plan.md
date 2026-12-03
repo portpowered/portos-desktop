@@ -101,7 +101,7 @@ Tracked as an issue template in the repo (`.github/ISSUE_TEMPLATE/release.md`), 
 
 **Archive layout (implemented, unsigned).** `scripts/package.py` builds `portos-<version>-<platform>.{zip,tar.gz}` from a cargo build on the target system. It contains one top-level directory holding:
 
-- `portos`;
+- `portos`, and on Windows `portosw.exe`, which the logon task from `portos service install` runs the daemon through without a console window;
 - `plugins/computer-use/` (manifest, schema and `bin/portos-computer-use-worker`), for `portos plugin install --from`;
 - `README.md` and any `LICENSE*` file.
 

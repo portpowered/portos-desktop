@@ -709,8 +709,8 @@ fn i07_without_a_network_local_control_works_and_the_cloud_degrades() {
 
 /// M10 (archive part): `portos service install|uninstall` registers this
 /// binary for this home as a per-user service. `--dry-run` shows the
-/// definition and commands and changes nothing; Windows is left to the
-/// installer.
+/// definition and commands and changes nothing. On Windows it is a logon
+/// task that runs the daemon through `portosw`.
 #[test]
 fn m10_service_install_shows_the_definition_without_changing_anything() {
     let th = TestHome::new();
@@ -719,9 +719,19 @@ fn m10_service_install_shows_the_definition_without_changing_anything() {
     let service = |args: &[&str]| portos(h).args(args).env("HOME", user.path()).env_remove("XDG_CONFIG_HOME").output().unwrap();
 
     if cfg!(windows) {
-        let o = service(&["service", "install", "--dry-run"]);
-        assert_eq!(o.status.code(), Some(1));
-        assert!(stderr(&o).contains("installer"), "{}", stderr(&o));
+        let o = service(&["--json", "service", "install", "--dry-run"]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+        let contents = v["contents"].as_str().unwrap();
+        assert!(contents.contains(r"\portosw.exe</Command>") && contents.contains("daemon --home"), "{contents}");
+        assert!(contents.contains(h.to_str().unwrap()), "{contents}");
+        assert_eq!(
+            v["commands"][0].as_str().unwrap().split(' ').take(4).collect::<Vec<_>>(),
+            ["schtasks", "/Create", "/TN", r"PortOS\daemon"]
+        );
+        assert!(!h.join("service").exists(), "a dry run writes nothing");
+        let o = service(&["service", "uninstall"]);
+        assert!(o.status.success() && stdout(&o).contains("No Port OS service is installed"), "{}", stderr(&o));
         return;
     }
     let o = service(&["--json", "service", "install", "--dry-run"]);

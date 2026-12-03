@@ -11,6 +11,10 @@ publish = false
 name = "portos"
 path = "src/main.rs"
 
+[[bin]]
+name = "portosw"
+path = "src/bin/portosw.rs"
+
 [dependencies]
 portos-cloud.workspace = true
 portos-config.workspace = true
