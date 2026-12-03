@@ -595,3 +595,114 @@ fn cloud_publish_edits_the_instance_file() {
     assert!(std::fs::read_to_string(&file).unwrap().contains("publish = false"));
     assert_eq!(run(h, &["cloud", "publish", "garage"]).status.code(), Some(7));
 }
+
+/// Rewrites `[device_client]`: `enabled`, and `auth_url`/`api_url` when given.
+fn set_device_client(th: &TestHome, enabled: bool, url: Option<&str>) {
+    let file = th.home.config_file();
+    let text = std::fs::read_to_string(&file).unwrap();
+    let start = text.find("[device_client]").expect("a [device_client] table");
+    let (head, rest) = text.split_at(start);
+    let mut table: Vec<String> = Vec::new();
+    let mut lines = rest.lines();
+    table.push(lines.next().unwrap().to_owned());
+    if let Some(url) = url {
+        table.push(format!("auth_url = \"{url}\"\napi_url = \"{url}\""));
+    }
+    let mut after = Vec::new();
+    let mut in_table = true;
+    for line in lines {
+        if line.starts_with('[') {
+            in_table = false;
+        }
+        if !in_table {
+            after.push(line);
+        } else if line.starts_with("enabled") {
+            table.push(format!("enabled = {enabled}"));
+        } else if !(url.is_some() && (line.starts_with("auth_url") || line.starts_with("api_url"))) {
+            table.push(line.to_owned());
+        }
+    }
+    std::fs::write(&file, format!("{head}{}\n\n{}\n", table.join("\n").trim_end(), after.join("\n"))).unwrap();
+}
+
+fn store_grant(th: &TestHome) -> std::path::PathBuf {
+    let dir = th.home.private_dir().join("cloud");
+    std::fs::create_dir_all(&dir).unwrap();
+    let seed = format!("{}=", "A".repeat(43));
+    let grant = json!({"accessToken": "secret-at", "refreshToken": "secret-rt", "expiresAt": 4_102_444_800u64, "scope": "endpoint:read", "dpopSeed": seed});
+    std::fs::write(dir.join("grant.json"), grant.to_string()).unwrap();
+    dir.join("grant.json")
+}
+
+fn cloud_checks(h: &Path) -> (bool, Vec<(String, String)>) {
+    let o = run(h, &["--json", "doctor"]);
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(o.status.success(), v["ok"] == true);
+    assert!(!stdout(&o).contains("secret") && !stderr(&o).contains("secret"), "no token in doctor output");
+    let checks = v["checks"].as_array().unwrap().iter().filter(|c| c["check"] == "cloud");
+    (v["ok"] == true, checks.map(|c| (c["status"].as_str().unwrap().to_owned(), c["message"].as_str().unwrap().to_owned())).collect())
+}
+
+/// `portos doctor` checks the cloud link offline: the token service
+/// settings, a stored link that cannot be read, and a link through which
+/// Port OS Cloud could reach nothing. It never prints a token.
+#[test]
+fn doctor_checks_the_cloud_link_offline() {
+    let th = home_with_lights();
+    let h = th.home.root();
+    let (ok, checks) = cloud_checks(h);
+    assert!(ok);
+    assert_eq!(checks, [("ok".to_owned(), "not linked to Port OS Cloud".to_owned())]);
+
+    set_device_client(&th, false, Some("http://auth.example.com"));
+    let (ok, checks) = cloud_checks(h);
+    assert!(!ok && checks.iter().any(|(s, m)| s == "fail" && m.contains("auth_url must be an https://")), "{checks:?}");
+    set_device_client(&th, false, Some("https://auth.example.com"));
+
+    let grant = store_grant(&th);
+    let (ok, checks) = cloud_checks(h);
+    assert!(ok, "warnings only: {checks:?}");
+    let warns: Vec<_> = checks.iter().filter(|(s, _)| s == "warn").map(|(_, m)| m.as_str()).collect();
+    assert!(warns.iter().any(|m| m.contains("[device_client] enabled = false")), "{warns:?}");
+    assert!(warns.iter().any(|m| m.contains("no instance is shared")), "{warns:?}");
+
+    set_device_client(&th, true, None);
+    assert!(run(h, &["cloud", "publish", "lights"]).status.success());
+    let (ok, checks) = cloud_checks(h);
+    assert!(ok);
+    assert_eq!(checks, [("ok".to_owned(), "linked to Port OS Cloud (endpoint:read)".to_owned())]);
+
+    std::fs::write(&grant, "{not json").unwrap();
+    let (ok, checks) = cloud_checks(h);
+    assert!(!ok && checks.iter().any(|(s, m)| s == "fail" && m.contains("cloud unlink")), "{checks:?}");
+}
+
+/// I07: without a network, local control works, linking fails with a typed
+/// error, and unlinking still forgets the link here and says the server
+/// was not told.
+#[test]
+fn i07_without_a_network_local_control_works_and_the_cloud_degrades() {
+    let th = home_with_lights();
+    let h = th.home.root();
+    // A loopback port nothing listens on: connections are refused at once.
+    let closed = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://{}", l.local_addr().unwrap())
+    };
+    set_device_client(&th, true, Some(&closed));
+
+    let o = run(h, &["cloud", "link", "--no-browser"]);
+    assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
+    assert!(stderr(&o).contains("cannot reach Port OS Cloud"), "{}", stderr(&o));
+    assert!(!th.home.private_dir().join("cloud").join("grant.json").exists());
+
+    let o = run(h, &["devices", "control", "Kitchen", "power", "turn-off"]);
+    assert!(o.status.success(), "local control without the cloud: {}", stderr(&o));
+
+    let grant = store_grant(&th);
+    let o = run(h, &["--json", "cloud", "unlink"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v, json!({"linked": false, "wasLinked": true, "revokedAtServer": false}));
+    assert!(!grant.exists());
+}

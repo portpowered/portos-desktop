@@ -268,7 +268,8 @@ fn write_private(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
 async fn doctor(home: &Home, out: Out) -> Result<(), Failure> {
     let mut checks: Vec<Value> = Vec::new();
     let mut add = |check: &str, status: &str, message: String| checks.push(json!({"check": check, "status": status, "message": message}));
-    match load_snapshot(home) {
+    let snapshot = load_snapshot(home);
+    match &snapshot {
         Ok(desired) => {
             add("config", "ok", format!("valid, {} instance(s)", desired.instances.len()));
             let secrets = FileSecrets::new(home);
@@ -293,6 +294,11 @@ async fn doctor(home: &Home, out: Out) -> Result<(), Failure> {
         Ok(None) => add("identity", "ok", "no installation identity yet; the first run creates it".to_owned()),
         Err(e) => add("identity", "fail", e.to_string()),
     }
+    if let Ok(desired) = &snapshot {
+        for (status, message) in cloud_checks(home, desired) {
+            add("cloud", status, message);
+        }
+    }
     for p in list_plugins(home).iter().filter(|p| p.get("error").is_some()) {
         add("plugins", "warn", format!("{} {}: {}", s(&p["id"]), s(&p["version"]), s(&p["error"])));
     }
@@ -307,6 +313,36 @@ async fn doctor(home: &Home, out: Out) -> Result<(), Failure> {
     let ok = !checks.iter().any(|c| c["status"] == "fail");
     out.doctor(&checks, ok);
     if ok { Ok(()) } else { Err(Failure::silent(exit::FAILURE)) }
+}
+
+/// The Port OS Cloud link, checked offline: the token service settings, the
+/// stored link, and whether Port OS Cloud could reach any device through
+/// it. Never prints a token.
+fn cloud_checks(home: &Home, desired: &portos_config::DesiredState) -> Vec<(&'static str, String)> {
+    let mut checks = Vec::new();
+    let client = &desired.config.device_client;
+    if let Err(e) = portos_cloud::Endpoints::from_config(client) {
+        checks.push(("fail", e.message));
+    }
+    let status = match portos_cloud::stored_status(home) {
+        Ok(status) => status,
+        Err(e) => {
+            checks.push(("fail", format!("the stored link cannot be read ({}); remove it with `portos cloud unlink`", e.message)));
+            return checks;
+        }
+    };
+    if status["linked"] != true {
+        checks.push(("ok", "not linked to Port OS Cloud".to_owned()));
+        return checks;
+    }
+    checks.push(("ok", format!("linked to Port OS Cloud ({})", s(&status["scope"]))));
+    if !client.enabled {
+        checks.push(("warn", "linked, but [device_client] enabled = false, so Port OS Cloud cannot reach this computer".to_owned()));
+    }
+    if !desired.instances.values().any(|i| i.spec.instance.enabled && i.spec.cloud.publish) {
+        checks.push(("warn", "linked, but no instance is shared; share one with `portos cloud publish <instance>`".to_owned()));
+    }
+    checks
 }
 
 fn s(v: &Value) -> String {
