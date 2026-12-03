@@ -179,6 +179,15 @@ async fn desktop_plugins_are_gated_by_origin() {
     assert!(err.message.contains("allow_computer_use"));
     let err = e.rt.dispatch("kitchen", off(), json!({}), Origin::Cloud, None).await.unwrap_err();
     assert!(err.message.contains("not shared"));
+
+    // `[desktop] enabled = false` refuses every origin, local included.
+    let cfg = e.th.home.config_file();
+    let text = std::fs::read_to_string(&cfg).unwrap().replace("[desktop]\nenabled = true", "[desktop]\nenabled = false");
+    std::fs::write(&cfg, text).unwrap();
+    e.rt.reconcile(None).await.unwrap();
+    let err = e.rt.dispatch("kitchen", off(), json!({}), Origin::Local, None).await.unwrap_err();
+    assert_eq!(err.kind(), Some("DENIED"));
+    assert!(err.message.contains("[desktop] enabled"), "{}", err.message);
     e.rt.shutdown().await;
 }
 

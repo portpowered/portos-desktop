@@ -1,0 +1,97 @@
+# Configuration reference
+
+All configuration lives in the home directory (see [the CLI guide](../guides/cli.md#the-home-directory)). Files are TOML. Unknown keys are errors, so a typo shows up in `portos config validate` instead of being ignored.
+
+A drift test (`crates/portos-config/tests/reference_docs.rs`) fails if a key in the configuration model is missing from this page.
+
+## `config/portos.toml`
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `schema_version` | integer | required | Must be `1`. |
+| `daemon.name` | string | `"Port OS"` | Display name of this installation. |
+| `daemon.log_level` | string | `"info"` | Default log filter for `daemon`, `app-server` and `mcp` when `PORTOS_LOG` is unset. Any [`tracing` filter](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html) works, e.g. `"debug"` or `"warn,portos_runtime=debug"`. Other commands log at `warn`. |
+| `plugins.allow_unsigned` | bool | `false` | Load plugins without a signature. For development only; signatures arrive in M4. |
+| `runtimes.python.manager` | string | `"uv"` | Python environment manager (Release 2, M6). |
+| `runtimes.python.default_version` | string | `"3.13"` | Python version for plugins that do not pin one (M6). |
+| `runtimes.python.allow_system_python` | bool | `false` | Allow a system Python instead of the managed one (M6). |
+| `device_client.enabled` | bool | `false` | Run the built-in Port OS device client (M3). It makes no network connection until `portos cloud link`. |
+| `device_client.provider` | string | `"portos"` | The cloud provider the device client links to. |
+| `desktop.enabled` | bool | `true` | Master switch for plugins that declare `permissions.desktop`, such as computer use. When `false`, every request to them is refused (`DENIED`), local ones included. |
+| `desktop.remote_control` | bool | `false` | Allow Port OS Cloud to control desktop plugins. Cloud requests also need the instance's `cloud.publish`. |
+| `mcp.allow_computer_use` | bool | `false` | Offer desktop plugins to local MCP clients (`portos mcp`, or `origin: "mcp"` on the local API). |
+
+## `config/instances.d/<file>.toml`
+
+One file per plugin instance. The file name does not matter; `instance.id` does.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `schema_version` | integer | required | Must be `1`. |
+| `instance.id` | string | required | Unique ID; used in route IDs and the data directory `instances/<id>/data`. |
+| `instance.plugin` | string | required | Installed plugin ID. |
+| `instance.version` | string | required | Installed plugin version. |
+| `instance.enabled` | bool | `true` | `false` stops the instance and withdraws its routes; its data is kept. |
+| `lifecycle.mode` | string | `"always"` | `always`: start with the runtime. `on-demand`: start on first use (treated as `always` for now). `user-session`: tied to the signed-in user session (M4). `manual`: never started automatically. |
+| `lifecycle.restart` | string | `"on-failure"` | `on-failure`: restart a crashed worker with backoff. `never`: leave it stopped. |
+| `cloud.publish` | bool | `false` | Publish this instance's routes to Port OS Cloud once linked (M3). |
+| `config` | table | `{}` | Plugin-specific settings, checked against the plugin's `config.schema.json`. |
+
+Example:
+
+```toml
+schema_version = 1
+
+[instance]
+id = "computer"
+plugin = "computer-use"
+version = "0.1.0"
+
+[lifecycle]
+mode = "always"
+restart = "on-failure"
+
+[config]
+backend = "fake"
+allowed_apps = ["fixture-app"]
+```
+
+### `computer-use` plugin settings (`[config]`)
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `backend` | `"native"` or `"fake"` | `"native"` | Must match the backend built into the worker. This build has `fake` only. |
+| `name` | string | `"This computer"` | Display name of the route. |
+| `allowed_apps` | array of app IDs | `[]` | Applications sessions may observe and control. Empty refuses every session (`CONSENT_REQUIRED`). |
+| `allow_display_capture` | bool | `false` | Allow whole-display `snapshot/get-snapshot`. |
+| `session_ttl_seconds` | integer | `300` | Session lifetime. |
+| `observation_ttl_seconds` | integer | `60` | How long an observation can be used to target input. |
+
+## `plugins/<id>/<version>/plugin.toml`
+
+Written by plugin authors; read when an instance uses the plugin.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `manifest_version` | integer | required | Must be `1`. |
+| `plugin.id` | string | required | Plugin ID; must match the install directory. |
+| `plugin.version` | string | required | Release version; must match the install directory. |
+| `plugin.name` | string | required | Display name. |
+| `protocol.minimum` | integer | required | Lowest plugin protocol version the worker speaks. |
+| `protocol.maximum` | integer | required | Highest plugin protocol version the worker speaks. The runtime speaks version 1. |
+| `protocol.transport` | string | required | `"stdio-jsonrpc"`. |
+| `runtime.kind` | string | required | `native`, or `python` (M6). |
+| `runtime.executable` | string | — | Native: path to the worker inside the plugin directory, without `.exe`. |
+| `runtime.python` | string | — | Python: required interpreter version (M6). |
+| `runtime.entrypoint` | string | — | Python: module or script to run (M6). |
+| `runtime.lockfile` | string | — | Python: locked dependency file (M6). |
+| `instance.config_schema` | string | — | JSON Schema file for the instance `[config]` table. |
+| `instance.state_schema_version` | integer | `1` | Version of the plugin's stored data layout. |
+| `instance.process_model` | string | `"per-instance"` | One worker process per instance. |
+| `execution.max_concurrent_requests` | integer | `8` | Requests the host sends the worker at once; more are queued. |
+| `execution.startup_timeout_ms` | integer | `30000` | Time allowed for the worker to start. |
+| `execution.shutdown_timeout_ms` | integer | `10000` | Time allowed for a clean stop before the worker is killed. |
+| `permissions.local_network` | bool | `false` | The worker may use the local network. |
+| `permissions.secrets` | array of strings | `[]` | Secret names the worker may request from the host. |
+| `permissions.desktop` | bool | `false` | The worker controls the desktop; subject to the `desktop` and `mcp` policy above. |
+| `artifacts` | table | `{}` | `"relative/path" = "sha256:<hex>"`; each file is verified when the plugin loads. |

@@ -5,6 +5,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -132,4 +133,44 @@ fn relative_markdown_links_resolve() {
         }
     }
     assert!(broken.is_empty(), "broken relative links:\n{}", broken.join("\n"));
+}
+
+fn help(args: &[&str]) -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_portos")).args(args).arg("--help").output().unwrap();
+    assert!(out.status.success());
+    // Same text on every OS: no `.exe`, no trailing spaces.
+    let text = String::from_utf8(out.stdout).unwrap().replace("portos.exe", "portos");
+    text.lines().map(str::trim_end).collect::<Vec<_>>().join("\n").trim_end().to_owned()
+}
+
+fn render_cli_reference() -> String {
+    fn section(path: &[&str], out: &mut String) {
+        let title = if path.is_empty() { "portos".to_owned() } else { format!("portos {}", path.join(" ")) };
+        let _ = write!(out, "\n## `{title}`\n\n```text\n{}\n```\n", help(path));
+        for sub in subcommands(path) {
+            let mut next = path.to_vec();
+            next.push(&sub);
+            section(&next, out);
+        }
+    }
+    let mut out = String::from(
+        "# CLI reference\n\n<!-- Generated from `portos --help` by crates/portos/tests/docs.rs. Do not edit.\n     Regenerate: PORTOS_UPDATE_DOCS=1 cargo test -p portos --test docs -->\n\nTask-oriented help is in [the CLI guide](../guides/cli.md).\n",
+    );
+    section(&[], &mut out);
+    out
+}
+
+#[test]
+fn cli_reference_matches_the_binary() {
+    let path = repo().join("docs/reference/cli.md");
+    let expected = render_cli_reference();
+    if std::env::var_os("PORTOS_UPDATE_DOCS").is_some() {
+        std::fs::write(&path, &expected).unwrap();
+        return;
+    }
+    let actual = std::fs::read_to_string(&path).unwrap_or_default().replace("\r\n", "\n");
+    assert!(
+        actual == expected,
+        "docs/reference/cli.md is out of date; run `PORTOS_UPDATE_DOCS=1 cargo test -p portos --test docs` and commit the result"
+    );
 }

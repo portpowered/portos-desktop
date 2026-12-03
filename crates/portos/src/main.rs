@@ -146,7 +146,7 @@ pub enum CloudCmd {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    init_tracing(&cli.command);
+    init_tracing(&cli);
     let rt = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(rt) => rt,
         Err(e) => {
@@ -168,13 +168,25 @@ fn main() -> ExitCode {
     }
 }
 
-/// Logs go to stderr (stdout carries protocol or command output). Filter
-/// with `PORTOS_LOG`, e.g. `PORTOS_LOG=debug`.
-fn init_tracing(command: &Command) {
-    let default = match command {
-        Command::Daemon { .. } | Command::AppServer { .. } | Command::Mcp => "info",
-        _ => "warn",
-    };
-    let filter = tracing_subscriber::EnvFilter::try_from_env("PORTOS_LOG").unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(default));
+/// Logs go to stderr (stdout carries protocol or command output). The
+/// filter is `PORTOS_LOG` if set (e.g. `PORTOS_LOG=debug`); otherwise
+/// `[daemon] log_level` for long-running modes, and `warn` for commands.
+fn init_tracing(cli: &Cli) {
+    let long_running = matches!(cli.command, Command::Daemon { .. } | Command::AppServer { .. } | Command::Mcp);
+    let filter = tracing_subscriber::EnvFilter::try_from_env("PORTOS_LOG").unwrap_or_else(|_| {
+        let configured = if long_running { configured_log_level(cli) } else { None };
+        configured
+            .and_then(|level| tracing_subscriber::EnvFilter::try_new(level).ok())
+            .unwrap_or_else(|| tracing_subscriber::EnvFilter::new(if long_running { "info" } else { "warn" }))
+    });
     let _ = tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).with_target(false).try_init();
+}
+
+/// `[daemon] log_level` from the home's `portos.toml`, if it parses.
+/// Invalid configuration is reported later by the runtime, not here.
+fn configured_log_level(cli: &Cli) -> Option<String> {
+    let home = portos_config::Home::resolve(cli.home.clone());
+    let text = std::fs::read_to_string(home.config_file()).ok()?;
+    let config: portos_config::model::PortosConfig = toml::from_str(&text).ok()?;
+    Some(config.daemon.log_level)
 }

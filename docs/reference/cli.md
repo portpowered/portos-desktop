@@ -1,0 +1,400 @@
+# CLI reference
+
+<!-- Generated from `portos --help` by crates/portos/tests/docs.rs. Do not edit.
+     Regenerate: PORTOS_UPDATE_DOCS=1 cargo test -p portos --test docs -->
+
+Task-oriented help is in [the CLI guide](../guides/cli.md).
+
+## `portos`
+
+```text
+Port OS: control local devices and services, alone or linked to Port OS Cloud.
+
+Usage: portos [OPTIONS] <COMMAND>
+
+Commands:
+  init        Create the home directory layout and a default portos.toml
+  status      Show runtime, instance and cloud status
+  config      Validate, preview or apply configuration
+  daemon      Run the runtime in the foreground (Ctrl-C stops it)
+  stop        Stop the running daemon for this home
+  app-server  Serve the local API as JSON-RPC to a parent process
+  mcp         Serve local devices to an MCP client (Codex, Claude Code, ...) on stdio
+  instances   List configured plugin instances
+  devices     Find, inspect and control devices
+  plugin      Manage installed plugins
+  cloud       Port OS Cloud connection
+  help        Print this message or the help of the given subcommand(s)
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+  -V, --version       Print version
+```
+
+## `portos init`
+
+```text
+Create the home directory layout and a default portos.toml
+
+Usage: portos init [OPTIONS]
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos status`
+
+```text
+Show runtime, instance and cloud status
+
+Usage: portos status [OPTIONS]
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos config`
+
+```text
+Validate, preview or apply configuration
+
+Usage: portos config [OPTIONS] <COMMAND>
+
+Commands:
+  validate  Check portos.toml, instances and plugins without changing anything
+  plan      Show what applying the configuration would start, replace or stop
+  apply     Ask the running daemon to apply the configuration now
+  help      Print this message or the help of the given subcommand(s)
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos config validate`
+
+```text
+Check portos.toml, instances and plugins without changing anything
+
+Usage: portos config validate [OPTIONS]
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos config plan`
+
+```text
+Show what applying the configuration would start, replace or stop
+
+Usage: portos config plan [OPTIONS]
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos config apply`
+
+```text
+Ask the running daemon to apply the configuration now
+
+Usage: portos config apply [OPTIONS]
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos daemon`
+
+```text
+Run the runtime in the foreground (Ctrl-C stops it)
+
+Usage: portos daemon [OPTIONS]
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --service       Run under the OS service manager
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos stop`
+
+```text
+Stop the running daemon for this home
+
+Usage: portos stop [OPTIONS]
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos app-server`
+
+```text
+Serve the local API as JSON-RPC to a parent process
+
+Usage: portos app-server [OPTIONS]
+
+Options:
+      --home <DIR>       Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --listen <LISTEN>  Transport. Only `stdio://` in this build [default: stdio://]
+      --no-ephemeral     Fail instead of starting a temporary runtime when no daemon is running
+      --json             Print machine-readable JSON
+  -h, --help             Print help
+```
+
+## `portos mcp`
+
+```text
+Serve local devices to an MCP client (Codex, Claude Code, ...) on stdio
+
+Usage: portos mcp [OPTIONS]
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos instances`
+
+```text
+List configured plugin instances
+
+Usage: portos instances [OPTIONS] <COMMAND>
+
+Commands:
+  list  List instances and their state
+  help  Print this message or the help of the given subcommand(s)
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos instances list`
+
+```text
+List instances and their state
+
+Usage: portos instances list [OPTIONS]
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos devices`
+
+```text
+Find, inspect and control devices
+
+Usage: portos devices [OPTIONS] <COMMAND>
+
+Commands:
+  list     List devices (routes)
+  show     Read a device's current attributes
+  control  Send a capability message, e.g. `portos devices control "Living room" power turn-off`
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos devices list`
+
+```text
+List devices (routes)
+
+Usage: portos devices list [OPTIONS]
+
+Options:
+      --home <DIR>             Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --query <QUERY>          Case-insensitive name or ID substring
+      --interface <INTERFACE>  Only devices implementing this interface, e.g. `power`
+      --no-ephemeral           Fail instead of starting a temporary runtime when no daemon is running
+      --json                   Print machine-readable JSON
+  -h, --help                   Print help
+```
+
+## `portos devices show`
+
+```text
+Read a device's current attributes
+
+Usage: portos devices show [OPTIONS] <TARGET>
+
+Arguments:
+  <TARGET>
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos devices control`
+
+```text
+Send a capability message, e.g. `portos devices control "Living room" power turn-off`
+
+Usage: portos devices control [OPTIONS] <TARGET> <CAPABILITY> <MESSAGE>
+
+Arguments:
+  <TARGET>      Route ID, `instance/native-id`, native ID or exact display name
+  <CAPABILITY>  Capability interface, e.g. `power`
+  <MESSAGE>     Message name, optionally `@version`, e.g. `turn-off`
+
+Options:
+      --body <BODY>              Message body as JSON
+      --home <DIR>               Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral             Fail instead of starting a temporary runtime when no daemon is running
+      --timeout-ms <TIMEOUT_MS>  Dispatch timeout in milliseconds
+      --json                     Print machine-readable JSON
+  -h, --help                     Print help
+```
+
+## `portos plugin`
+
+```text
+Manage installed plugins
+
+Usage: portos plugin [OPTIONS] <COMMAND>
+
+Commands:
+  list     List installed plugin releases
+  install  Install a plugin release from a local directory containing plugin.toml
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos plugin list`
+
+```text
+List installed plugin releases
+
+Usage: portos plugin list [OPTIONS]
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos plugin install`
+
+```text
+Install a plugin release from a local directory containing plugin.toml
+
+Usage: portos plugin install [OPTIONS] --from <DIR>
+
+Options:
+      --from <DIR>
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --force         Replace an installed release with the same version
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos cloud`
+
+```text
+Port OS Cloud connection
+
+Usage: portos cloud [OPTIONS] <COMMAND>
+
+Commands:
+  status  Show the Port OS Cloud link state
+  link    Link this installation to Port OS Cloud (device-code flow)
+  unlink  Unlink from Port OS Cloud
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos cloud status`
+
+```text
+Show the Port OS Cloud link state
+
+Usage: portos cloud status [OPTIONS]
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos cloud link`
+
+```text
+Link this installation to Port OS Cloud (device-code flow)
+
+Usage: portos cloud link [OPTIONS]
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos cloud unlink`
+
+```text
+Unlink from Port OS Cloud
+
+Usage: portos cloud unlink [OPTIONS]
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```

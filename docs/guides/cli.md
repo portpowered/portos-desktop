@@ -94,6 +94,8 @@ While it runs, the daemon watches `config/` and applies valid changes within abo
 
 ## Commands
 
+The full `--help` text of every command is in the [CLI reference](../reference/cli.md); every configuration key is in the [configuration reference](../reference/config.md).
+
 | Command | What it does |
 |---|---|
 | `portos init` | Creates the home layout and a default `portos.toml`. Safe to repeat. |

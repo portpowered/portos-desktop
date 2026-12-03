@@ -22,7 +22,7 @@ A task is finished only when build, test, clippy and fmt all pass. If you could 
 
 ## Rules
 
-- Do not hand-edit generated files: `Cargo.lock` (change it only through cargo), and `docs/reference/` once it exists (it will be generated from clap and the JSON Schemas).
+- Do not hand-edit generated files: `Cargo.lock` (change it only through cargo) and `docs/reference/cli.md` (regenerate with `PORTOS_UPDATE_DOCS=1 cargo test -p portos --test docs`). `docs/reference/config.md` is hand-written, but a test fails when a config key is missing from it.
 - Keep `portos-jsonrpc` and `portos-domain` free of desktop-specific code; they are moving to the shared `portos-rs` repository.
 - Every new error path returns a typed JSON-RPC error (`portos_jsonrpc::error_codes`) with `data.type` and, where useful, `data.reason`. Map it to an exit code in `crates/portos/src/exit.rs`.
 - A side-effecting call that may have reached a worker must fail with `OUTCOME_UNKNOWN`, never a retry-safe error.

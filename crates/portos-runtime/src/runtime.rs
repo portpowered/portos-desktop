@@ -453,6 +453,9 @@ impl Runtime {
     async fn check_policy(&self, route: &Route, desktop: bool, published: bool, origin: Origin) -> Result<(), RpcError> {
         let config = self.config().await;
         let deny = |why: &str| Err(RpcError::new(error_codes::DENIED, format!("{}: {why}", route.display_name)));
+        if desktop && !config.as_ref().is_none_or(|c| c.desktop.enabled) {
+            return deny("desktop control is turned off; set [desktop] enabled = true to allow it");
+        }
         match origin {
             Origin::Local => Ok(()),
             Origin::Mcp if desktop && !config.as_ref().is_some_and(|c| c.mcp.allow_computer_use) => {

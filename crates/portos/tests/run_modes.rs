@@ -316,3 +316,19 @@ fn mcp_controls_devices_for_an_mcp_client() {
     drop(s.stdin.take());
     assert_eq!(wait_exit(&mut s.child.0, Duration::from_secs(20)), Some(0));
 }
+
+#[test]
+fn log_level_in_portos_toml_sets_the_default_filter() {
+    let th = TestHome::new();
+    let mcp_stderr = || {
+        // stdin closes at once, so `portos mcp` starts, logs and exits.
+        let out = portos(th.home.root()).env_remove("PORTOS_LOG").arg("mcp").stdin(Stdio::null()).output().unwrap();
+        assert!(out.status.success(), "{}", stderr(&out));
+        stderr(&out)
+    };
+    assert!(mcp_stderr().contains("serving on stdio"), "info is the default");
+    let cfg = th.home.config_file();
+    let text = std::fs::read_to_string(&cfg).unwrap();
+    std::fs::write(&cfg, text.replace("log_level = \"info\"", "log_level = \"error\"")).unwrap();
+    assert!(!mcp_stderr().contains("serving on stdio"), "log_level = error hides info lines");
+}
