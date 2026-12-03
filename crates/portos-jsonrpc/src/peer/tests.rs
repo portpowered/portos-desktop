@@ -199,3 +199,34 @@ async fn a_request_flood_gets_one_reply_each_and_does_not_block_replies() {
     assert_eq!((done, overloaded), (2, 198));
     drop(answer.await.unwrap());
 }
+
+/// A reader that never yields data and records when it is dropped.
+struct DropFlag(Arc<std::sync::atomic::AtomicBool>);
+
+impl tokio::io::AsyncRead for DropFlag {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+        _buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Pending
+    }
+}
+
+impl Drop for DropFlag {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn close_returns_only_after_the_reader_is_dropped() {
+    // A Windows named pipe stays open until both halves are dropped, so a
+    // listener can create its next first instance only after `close`.
+    for round in 0..200 {
+        let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let peer = Peer::spawn(DropFlag(dropped.clone()), tokio::io::sink(), "t", Arc::new(TestHandler), Limits::default());
+        peer.close().await;
+        assert!(dropped.load(Ordering::SeqCst), "round {round}: the read half outlived close()");
+    }
+}

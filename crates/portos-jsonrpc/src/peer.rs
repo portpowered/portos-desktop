@@ -110,6 +110,7 @@ struct Inner {
     outgoing_slots: Semaphore,
     shutdown: CancellationToken,
     writer: Mutex<Option<JoinHandle<()>>>,
+    reader: Mutex<Option<JoinHandle<()>>>,
 }
 
 /// A cheap, cloneable handle to a running JSON-RPC peer.
@@ -140,13 +141,17 @@ impl Peer {
             outgoing_slots: Semaphore::new(limits.max_outgoing_inflight.max(1)),
             shutdown: shutdown.clone(),
             writer: Mutex::new(None),
+            reader: Mutex::new(None),
         });
         let peer = Peer { inner };
         let writer_task = tokio::spawn(write_loop(writer, out_rx, shutdown));
         if let Ok(mut slot) = peer.inner.writer.lock() {
             *slot = Some(writer_task);
         }
-        tokio::spawn(read_loop(BufReader::new(reader), peer.clone(), handler, limits));
+        let reader_task = tokio::spawn(read_loop(BufReader::new(reader), peer.clone(), handler, limits));
+        if let Ok(mut slot) = peer.inner.reader.lock() {
+            *slot = Some(reader_task);
+        }
         peer
     }
 
@@ -204,13 +209,18 @@ impl Peer {
     }
 
     /// Stops reading, fails pending calls, flushes queued output and waits
-    /// for the writer to finish (which closes the outgoing stream).
+    /// for the writer and the reader to finish, so both halves of the
+    /// stream are dropped when it returns. (On Windows a named pipe instance
+    /// stays open until both halves are gone, and a listener cannot create a
+    /// new first instance of that name before then.)
     pub async fn close(&self) {
         self.inner.shutdown.cancel();
         self.fail_pending();
-        let task = self.inner.writer.lock().ok().and_then(|mut w| w.take());
-        if let Some(task) = task {
-            let _ = task.await;
+        for slot in [&self.inner.writer, &self.inner.reader] {
+            let task = slot.lock().ok().and_then(|mut t| t.take());
+            if let Some(task) = task {
+                let _ = task.await;
+            }
         }
     }
 
