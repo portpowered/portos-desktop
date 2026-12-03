@@ -373,3 +373,69 @@ async fn f05_reenabled_instance_keeps_route_ids_and_data() {
     assert_eq!(e.spawner.spawns(), 2);
     e.rt.shutdown().await;
 }
+
+/// Installs a copy of the mock light release as `version`.
+fn install_mock_version(th: &TestHome, version: &str) {
+    let from = th.home.plugin_dir("mock-light", "0.1.0");
+    let to = th.home.plugin_dir("mock-light", version);
+    std::fs::create_dir_all(to.join("bin")).unwrap();
+    for entry in walk(&from) {
+        let rel = entry.strip_prefix(&from).unwrap();
+        std::fs::copy(&entry, to.join(rel)).unwrap();
+    }
+    let manifest = to.join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap().replace("version = \"0.1.0\"", &format!("version = \"{version}\""));
+    std::fs::write(manifest, text).unwrap();
+}
+
+fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() { out.extend(walk(&path)) } else { out.push(path) }
+    }
+    out
+}
+
+fn pin_version(th: &TestHome, version: &str, extra_toml: &str) {
+    let body = format!("schema_version = 1\n[instance]\nid = \"lights\"\nplugin = \"mock-light\"\nversion = \"{version}\"\n{extra_toml}");
+    std::fs::write(th.home.instances_dir().join("lights.toml"), body).unwrap();
+}
+
+/// F09: upgrading an instance's plugin replaces the worker and keeps its
+/// data and route IDs; an upgrade that fails to start is an explicit
+/// degraded state with the data intact; a missing release keeps the
+/// last accepted state running.
+#[tokio::test]
+async fn f09_upgrades_keep_data_and_fail_explicitly() {
+    let e = env();
+    install_mock_version(&e.th, "0.2.0");
+    e.th.add_mock_instance("lights", "");
+    e.rt.reconcile(None).await.unwrap();
+    let ids: Vec<String> = e.rt.routes().await.into_iter().map(|r| r.local_route_id).collect();
+    e.rt.dispatch("kitchen", off(), json!({}), Origin::Local, None).await.unwrap();
+
+    pin_version(&e.th, "0.2.0", "");
+    let r = e.rt.reconcile(None).await.unwrap();
+    assert!(matches!(r.results[0].action, Action::Replace { .. }), "{r:?}");
+    assert_eq!(e.rt.instances().await[0].status, InstanceStatus::Ready);
+    assert_eq!(e.rt.routes().await.into_iter().map(|r| r.local_route_id).collect::<Vec<_>>(), ids);
+    assert_eq!(power(&e.rt, "kitchen").await, "off");
+
+    // Not installed: the configuration is invalid and 0.2.0 keeps running.
+    pin_version(&e.th, "0.3.0", "");
+    assert!(e.rt.reconcile(None).await.is_err());
+    assert_eq!(e.rt.instances().await[0].status, InstanceStatus::Ready);
+    assert_eq!(e.spawner.spawns(), 2);
+
+    // Installed but failing to start: degraded with the reason, data kept.
+    install_mock_version(&e.th, "0.3.0");
+    pin_version(&e.th, "0.3.0", "[config]\nfail_start = true\n");
+    let r = e.rt.reconcile(None).await.unwrap();
+    assert!(!r.all_ok());
+    let info = &e.rt.instances().await[0];
+    assert_eq!(info.status, InstanceStatus::Degraded);
+    assert!(info.last_error.as_deref().unwrap().contains("fail_start"));
+    assert!(e.th.home.instance_data_dir("lights").join("state.json").is_file());
+    e.rt.shutdown().await;
+}
