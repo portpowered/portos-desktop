@@ -73,6 +73,11 @@ fn revision_changes_with_config_only() {
     write_instance(&f, "a.toml", &instance("a", "[config]\nlights = [1]\n"));
     let r2 = load_snapshot(&f.home).unwrap().instances["a"].revision.clone();
     assert_ne!(r1, r2);
+    // Sharing is policy, not the worker's input.
+    write_instance(&f, "a.toml", &instance("a", "[config]\nlights = [1]\n[cloud]\npublish = true\n"));
+    let shared = load_snapshot(&f.home).unwrap().instances["a"].clone();
+    assert!(shared.spec.cloud.publish);
+    assert_eq!(shared.revision, r2);
 }
 
 #[test]

@@ -284,7 +284,10 @@ impl Runtime {
                     }
                     Ok(())
                 }
-                Action::Keep { .. } => Ok(()),
+                Action::Keep { instance } => {
+                    self.keep(&desired.instances[instance]).await;
+                    Ok(())
+                }
             };
             results.push(StepResult { action, ok: outcome.is_ok(), error: outcome.err() });
         }
@@ -305,6 +308,27 @@ impl Runtime {
                 (id.clone(), ObservedInstance { revision: r.desired.revision.clone(), running })
             })
             .collect()
+    }
+
+    /// Takes the settings a running instance's revision does not cover
+    /// (`[cloud]`), so a change to them applies to the next command without
+    /// replacing the worker. A newly shared instance's current attributes go
+    /// to the cloud connection at once.
+    async fn keep(&self, desired: &DesiredInstance) {
+        let id = desired.id();
+        let mut records = self.records.write().await;
+        let Some(r) = records.get_mut(id) else { return };
+        let newly_shared = desired.spec.cloud.publish && !r.desired.spec.cloud.publish;
+        r.desired = desired.clone();
+        if newly_shared && r.worker.as_ref().is_some_and(|w| w.is_alive()) {
+            for wr in r.routes.iter().filter(|wr| !wr.attributes.is_empty()) {
+                let _ = self.shared_tx.send(SharedAttributes {
+                    route: local_route_id(&self.installation_id, id, &wr.native_id),
+                    interfaces: wr.interfaces.iter().map(|i| i.name.clone()).collect(),
+                    attributes: wr.attributes.clone(),
+                });
+            }
+        }
     }
 
     /// Starts a new generation. `fresh` (a start from the configuration,

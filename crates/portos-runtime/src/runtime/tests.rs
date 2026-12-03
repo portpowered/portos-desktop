@@ -704,12 +704,7 @@ async fn f21_events_from_an_old_generation_are_ignored() {
 async fn only_shared_instances_report_attributes_to_the_cloud() {
     let e = env();
     e.th.add_mock_instance("private", "");
-    e.th.add_mock_instance(
-        "shared",
-        "[cloud]
-publish = true
-",
-    );
+    e.th.add_mock_instance("shared", "[cloud]\npublish = true\n");
     assert!(e.rt.reconcile(None).await.unwrap().all_ok());
     let snapshot = e.rt.shared_snapshot().await;
     assert_eq!(snapshot.len(), 2, "{snapshot:?}");
@@ -739,6 +734,39 @@ publish = true
     assert_eq!(change.attributes["power"], "off");
     assert_eq!(change.interfaces, [format!("{}power", portos_domain::CAPABILITY_PREFIX)]);
     assert!(changes.try_recv().is_err(), "the unshared instance's change was broadcast");
+    e.rt.shutdown().await;
+}
+
+/// Sharing an instance, or no longer sharing it, applies at once without
+/// replacing its worker, and a newly shared instance's state goes to the
+/// cloud connection straight away.
+#[tokio::test]
+async fn publishing_an_instance_keeps_its_worker() {
+    let e = env();
+    e.th.add_mock_instance("lights", "");
+    assert!(e.rt.reconcile(None).await.unwrap().all_ok());
+    let generation = e.rt.instances().await[0].generation_id.clone();
+    let mut changes = e.rt.subscribe_shared();
+    let cloud = |e: &Env| {
+        let rt = e.rt.clone();
+        async move { rt.dispatch("kitchen", off(), json!({}), Origin::Cloud, None).await.map(|_| ()).map_err(|e| e.message) }
+    };
+    set_device_client(&e, true);
+
+    e.th.add_mock_instance("lights", "[cloud]\npublish = true\n");
+    assert!(e.rt.reconcile(None).await.unwrap().all_ok());
+    assert_eq!(e.rt.instances().await[0].generation_id, generation, "sharing replaced the worker");
+    let mut routes: Vec<String> = [changes.try_recv().unwrap(), changes.try_recv().unwrap()].into_iter().map(|c| c.route).collect();
+    routes.sort();
+    assert!(routes[0].ends_with(":lights:kitchen") && routes[1].ends_with(":lights:living-room"), "{routes:?}");
+    cloud(&e).await.unwrap();
+
+    e.th.add_mock_instance("lights", "");
+    assert!(e.rt.reconcile(None).await.unwrap().all_ok());
+    assert_eq!(e.rt.instances().await[0].generation_id, generation);
+    assert!(cloud(&e).await.unwrap_err().contains("not shared"));
+    assert_eq!(e.rt.shared_snapshot().await, []);
+    assert_eq!(e.spawner.spawns(), 1);
     e.rt.shutdown().await;
 }
 

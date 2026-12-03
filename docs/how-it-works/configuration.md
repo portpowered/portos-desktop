@@ -52,7 +52,7 @@ Stops come first, and a replacement starts only after the old worker has stopped
 Applying a plan is called a reconcile. One runs at a time; a second waits for the first. It:
 
 1. Loads and checks all the files, as `config validate` does. If anything is wrong, it stops here and changes nothing (see [below](#when-a-bad-edit-lands)).
-2. Compares each instance's **revision** with the running one. The revision is a SHA-256 over the instance file's `[instance]`, `[lifecycle]`, `[cloud]` and `[config]` tables and the plugin's manifest. Changing any of them, including `[cloud] publish` or reinstalling the plugin with a different manifest, replaces the instance.
+2. Compares each instance's **revision** with the running one. The revision is a SHA-256 over the instance file's `[instance]`, `[lifecycle]` and `[config]` tables and the plugin's manifest: what the worker is started with. Changing any of them, including reinstalling the plugin with a different manifest, replaces the instance. `[cloud]` is not part of it, because the worker never sees it: sharing an instance or no longer sharing it (`portos cloud publish` and `unpublish`) keeps the running worker and applies to the next command.
 3. Runs the actions in order and reports each one with `ok` and, on failure, the error. One instance failing to start does not stop the others; it is marked `degraded`.
 
 Changes to `portos.toml` alone restart no worker. Its policy settings, such as `[desktop] enabled` and `[mcp] allow_computer_use`, apply to the next command once the reconcile has accepted them.

@@ -474,12 +474,14 @@ fn is_safe_component(s: &str) -> bool {
     s != "." && s != ".." && !s.contains(['/', '\\', ':']) && s.chars().all(|c| !c.is_control())
 }
 
+/// What the worker is started with. `[cloud]` is policy the runtime
+/// applies, not something the worker sees, so sharing an instance or
+/// stopping does not replace its worker.
 fn revision(spec: &InstanceFile, manifest: &PluginManifest, config: &Value) -> String {
     // serde_json maps are ordered (BTreeMap), so this encoding is canonical.
     let canonical = json!({
         "instance": spec.instance,
         "lifecycle": spec.lifecycle,
-        "cloud": spec.cloud,
         "config": config,
         "manifest": manifest,
     });
