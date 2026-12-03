@@ -28,6 +28,9 @@ This page is written by hand. A drift test (`crates/portos/tests/docs.rs`) fails
 | `plugins/remove` | `{plugin, version}` | `{plugin, version, path, removed}`; removes a release, as `portos plugin remove` does. `CONFLICT` with reason [`PLUGIN_IN_USE`](errors.md#plugin_in_use) and `data.instances` while an instance file names it, or while the applied configuration still runs it (apply first); `NOT_FOUND` when it is not installed |
 | `plugins/list` | — | `{plugins}`: each installed release as `{id, version, name, signature, key, path}` (`signature` is `trusted`, `untrusted` or `unsigned`), or `{id, version, error, path}` for one that does not load, as `portos plugin list --json` prints them |
 | `instances/enable`, `instances/disable` | `{instance}` | `{instance, enabled, changed, applied}`; sets `[instance] enabled` in the instance file. `applied` is `true` when a daemon or app-server applied it before answering |
+| `instances/create` | `{instance, plugin, version, config?}` | `{instance, file, changed, applied}`; writes `instances/<instance>.toml` with `config` (a JSON object) as its `[config]`, after checking it as an apply would. `INVALID_CONFIG` with `data.issues` when it would not be valid, `CONFLICT` ([`INSTANCE_EXISTS`](errors.md#instance_exists)) when an instance file already has the ID |
+| `instances/update` | `{instance, config}` | `{instance, file, changed, applied}`; replaces the instance's `[config]`, keeping the rest of its file. `changed` is `false` when it already had that configuration |
+| `instances/delete` | `{instance}` | `{instance, file, changed, applied}`; removes the instance's file. Its secrets and saved state are kept |
 | `instances/restart` | `{instance}` | `{instance}`; stops the instance's worker, if any, and starts a new generation from the applied configuration. `UNAVAILABLE` in a one-shot runtime or when it does not start, `NOT_FOUND` for an unknown instance, `CONFLICT` ([`INSTANCE_DISABLED`](errors.md#instance_disabled)) for a disabled one |
 | `endpoints/list` (alias `routes/list`) | — | `{routes}` |
 | `endpoints/query` | `{query?, interface?}` | `{routes}` |
@@ -43,4 +46,4 @@ This page is written by hand. A drift test (`crates/portos/tests/docs.rs`) fails
 
 `origin` may be `"local"` (the default) or `"mcp"`. Use `"mcp"` when you forward requests from an AI assistant, so the MCP policy applies. A client can never claim the cloud origin.
 
-Unknown params fields are errors for `media/get`, `cloud/publication/update` and the `instances/enable`, `instances/disable`, `instances/restart`, `plugins/versions` and `plugins/remove` methods; other methods ignore them.
+Unknown params fields are errors for `media/get`, `cloud/publication/update` and the `instances/*` (other than `instances/list`), `plugins/versions` and `plugins/remove` methods; other methods ignore them.

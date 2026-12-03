@@ -282,14 +282,59 @@ pub(crate) fn instance_files(dir: &Path, issues: &mut ConfigIssues) -> Vec<PathB
 }
 
 fn load_instance(home: &Home, file: &Path, trust: &Trust, system_python: bool, issues: &mut ConfigIssues) -> Option<DesiredInstance> {
-    let text = match std::fs::read_to_string(file) {
-        Ok(t) => t,
+    match std::fs::read_to_string(file) {
+        Ok(text) => instance_from_text(home, file, &text, trust, system_python, issues),
         Err(e) => {
             issues.push(file, e.to_string());
-            return None;
+            None
+        }
+    }
+}
+
+/// Checks an instance file's text as if it were `file`, before it is
+/// written: what [`load_snapshot`] checks for one file, and that no other
+/// instance file has its ID. `portos.toml` must load.
+pub(crate) fn check_instance(home: &Home, file: &Path, text: &str) -> Result<DesiredInstance, ConfigIssues> {
+    let mut issues = ConfigIssues::default();
+    let config = match load_config(home) {
+        Ok(c) => c,
+        Err(e) => {
+            issues.push(&home.config_file(), e);
+            return Err(issues);
         }
     };
-    let spec: InstanceFile = match toml::from_str(&text) {
+    let trust = match Trust::from_config(&config) {
+        Ok(t) => t,
+        Err(errors) => {
+            for e in errors {
+                issues.push(&home.config_file(), e);
+            }
+            return Err(issues);
+        }
+    };
+    let system_python = config.runtimes.python.as_ref().is_some_and(|p| p.allow_system_python);
+    let Some(inst) = instance_from_text(home, file, text, &trust, system_python, &mut issues) else { return Err(issues) };
+    for other in instance_files(&home.instances_dir(), &mut issues).iter().filter(|o| o.as_path() != file) {
+        let id = std::fs::read_to_string(other)
+            .ok()
+            .and_then(|t| toml::from_str::<toml::Value>(&t).ok())
+            .and_then(|v| v.get("instance").and_then(|i| i.get("id")).and_then(toml::Value::as_str).map(str::to_owned));
+        if id.as_deref() == Some(inst.id()) {
+            issues.push(file, format!("duplicate instance id {:?} (also in {})", inst.id(), other.display()));
+        }
+    }
+    if issues.0.is_empty() { Ok(inst) } else { Err(issues) }
+}
+
+fn instance_from_text(
+    home: &Home,
+    file: &Path,
+    text: &str,
+    trust: &Trust,
+    system_python: bool,
+    issues: &mut ConfigIssues,
+) -> Option<DesiredInstance> {
+    let spec: InstanceFile = match toml::from_str(text) {
         Ok(s) => s,
         Err(e) => {
             issues.push(file, e.message().to_owned());

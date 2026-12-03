@@ -53,20 +53,7 @@ pub async fn run(cli: Cli) -> Result<(), Failure> {
             out.plan_or_report(&r?);
             Ok(())
         }
-        Command::Instances(InstancesCmd::List) => {
-            one_shot(&home, ne, Need::Nothing, "instances/list", Value::Null, |v, _| out.instances(v)).await
-        }
-        Command::Instances(InstancesCmd::Enable { instance }) => {
-            one_shot(&home, ne, Need::Nothing, "instances/enable", json!({"instance": instance}), |v, _| out.enabled(v)).await
-        }
-        Command::Instances(InstancesCmd::Disable { instance }) => {
-            one_shot(&home, ne, Need::Nothing, "instances/disable", json!({"instance": instance}), |v, _| out.enabled(v)).await
-        }
-        // Restarting in a one-shot runtime would stop it again at once.
-        Command::Instances(InstancesCmd::Restart { instance }) => {
-            let params = json!({"instance": instance});
-            one_shot(&home, true, Need::Nothing, "instances/restart", params, |v, _| out.restarted(v)).await
-        }
+        Command::Instances(cmd) => instances(&home, ne, cmd, out).await,
         Command::Devices(DevicesCmd::List { query, interface }) => {
             let params = json!({"query": query, "interface": interface});
             one_shot(&home, ne, Need::All, "endpoints/query", strip_nulls(params), |v, _| out.devices(v)).await
@@ -558,6 +545,46 @@ async fn config_plan(home: &Home, out: Out) -> Result<(), Failure> {
 }
 
 /// `("trusted" | "untrusted" | "unsigned", key)`.
+/// `portos instances ...`, each one local API call.
+async fn instances(home: &Home, ne: bool, cmd: InstancesCmd, out: Out) -> Result<(), Failure> {
+    match cmd {
+        InstancesCmd::List => one_shot(home, ne, Need::Nothing, "instances/list", Value::Null, |v, _| out.instances(v)).await,
+        InstancesCmd::Enable { instance } => {
+            one_shot(home, ne, Need::Nothing, "instances/enable", json!({"instance": instance}), |v, _| out.enabled(v)).await
+        }
+        InstancesCmd::Disable { instance } => {
+            one_shot(home, ne, Need::Nothing, "instances/disable", json!({"instance": instance}), |v, _| out.enabled(v)).await
+        }
+        InstancesCmd::Create { instance, plugin, version, config } => {
+            let config = config.as_deref().map(json_object).transpose()?.unwrap_or(Value::Null);
+            let params = json!({"instance": instance, "plugin": plugin, "version": version, "config": config});
+            one_shot(home, ne, Need::Nothing, "instances/create", params, |v, _| out.instance_edited("Created", v)).await
+        }
+        InstancesCmd::Update { instance, config } => {
+            let params = json!({"instance": instance, "config": json_object(&config)?});
+            one_shot(home, ne, Need::Nothing, "instances/update", params, |v, _| out.instance_edited("Updated", v)).await
+        }
+        InstancesCmd::Delete { instance } => {
+            let params = json!({"instance": instance});
+            one_shot(home, ne, Need::Nothing, "instances/delete", params, |v, _| out.instance_edited("Deleted", v)).await
+        }
+        // Restarting in a one-shot runtime would stop it again at once.
+        InstancesCmd::Restart { instance } => {
+            let params = json!({"instance": instance});
+            one_shot(home, true, Need::Nothing, "instances/restart", params, |v, _| out.restarted(v)).await
+        }
+    }
+}
+
+/// `--config`: a JSON object.
+fn json_object(text: &str) -> Result<Value, Failure> {
+    match serde_json::from_str(text) {
+        Ok(v @ Value::Object(_)) => Ok(v),
+        Ok(_) => Err(Failure::new(exit::USAGE, "--config must be a JSON object, e.g. '{\"level\": 3}'")),
+        Err(e) => Err(Failure::new(exit::USAGE, format!("--config is not valid JSON: {e}"))),
+    }
+}
+
 fn keygen(file: &Path, out: Out) -> Result<(), Failure> {
     let key = signing::generate_key().map_err(|e| Failure::new(exit::FAILURE, e))?;
     write_private(file, signing::format_secret_key(&key).as_bytes())

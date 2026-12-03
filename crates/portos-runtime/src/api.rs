@@ -74,6 +74,7 @@ impl LocalApi {
                 }
                 Ok(json!({"instance": p.instance, "enabled": enabled, "changed": changed, "applied": applied}))
             }
+            "instances/create" | "instances/update" | "instances/delete" => self.edit_instance(method, params).await,
             "instances/restart" => {
                 let p: InstanceParams = parse(params)?;
                 if !rt.is_serving() {
@@ -151,6 +152,39 @@ impl LocalApi {
             }
         }
         json!({"ok": all_ok(&checks), "checks": checks})
+    }
+
+    /// `instances/create`, `instances/update` and `instances/delete`: the
+    /// instance file is checked as an apply would check it, then written or
+    /// removed. A daemon or app-server applies it before answering.
+    async fn edit_instance(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        use portos_config::{create_instance, delete_instance, update_instance_config};
+        let rt = &self.runtime;
+        let home = rt.home().clone();
+        let (instance, file, changed) = match method {
+            "instances/create" => {
+                let p: CreateInstanceParams = parse(params)?;
+                let id = p.instance.clone();
+                let file = blocking(move || create_instance(&home, &p.instance, &p.plugin, &p.version, &p.config)).await?;
+                (id, file, true)
+            }
+            "instances/update" => {
+                let p: UpdateInstanceParams = parse(params)?;
+                let id = p.instance.clone();
+                let (file, changed) = blocking(move || update_instance_config(&home, &p.instance, &p.config)).await?;
+                (id, file, changed)
+            }
+            _ => {
+                let p: InstanceParams = parse(params)?;
+                let id = p.instance.clone();
+                (id, blocking(move || delete_instance(&home, &p.instance)).await?, true)
+            }
+        };
+        let applied = changed && rt.is_serving();
+        if applied {
+            rt.reconcile(None).await.map_err(config_error)?;
+        }
+        Ok(json!({"instance": instance, "file": file.display().to_string(), "changed": changed, "applied": applied}))
     }
 
     /// The `plugins/*` methods: installed releases, read and removed from
@@ -295,6 +329,47 @@ fn issues_json(issues: &portos_config::ConfigIssues) -> Value {
 
 fn config_error(issues: portos_config::ConfigIssues) -> RpcError {
     RpcError::new(error_codes::INVALID_CONFIG, "configuration is invalid; nothing was changed").with_data("issues", issues_json(&issues))
+}
+
+/// Runs an instance file edit off the async threads.
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, portos_config::InstanceEditError> + Send + 'static,
+) -> Result<T, RpcError> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| RpcError::internal(format!("instance file task failed: {e}")))?
+        .map_err(instance_edit_error)
+}
+
+/// An instance file was not written or removed; nothing was changed.
+fn instance_edit_error(e: portos_config::InstanceEditError) -> RpcError {
+    use portos_config::InstanceEditError as E;
+    match e {
+        E::InvalidName(_) | E::BadConfig(_) => RpcError::invalid_params(e.to_string()),
+        E::Exists { .. } => RpcError::new(error_codes::CONFLICT, e.to_string()).with_data("reason", json!("INSTANCE_EXISTS")),
+        E::NotFound { .. } => RpcError::new(error_codes::NOT_FOUND, e.to_string()),
+        E::Invalid(issues) => RpcError::new(error_codes::INVALID_CONFIG, "the instance would not be valid; nothing was changed")
+            .with_data("issues", issues_json(&issues)),
+        E::Unreadable { .. } => RpcError::new(error_codes::INVALID_CONFIG, e.to_string()),
+        E::Io { .. } => RpcError::internal(e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateInstanceParams {
+    instance: String,
+    plugin: String,
+    version: String,
+    #[serde(default)]
+    config: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateInstanceParams {
+    instance: String,
+    config: Value,
 }
 
 /// A plugin release could not be listed or removed; nothing was changed.

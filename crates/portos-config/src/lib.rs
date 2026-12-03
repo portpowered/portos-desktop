@@ -13,6 +13,7 @@
 
 mod edit;
 mod home;
+mod instances;
 mod known_good;
 mod load;
 pub mod model;
@@ -24,6 +25,7 @@ mod write;
 
 pub use edit::{set_instance_enabled, set_instance_publish};
 pub use home::{DEFAULT_DIR_NAME, HOME_ENV, Home, LAYOUT_FILE, LayoutError};
+pub use instances::{InstanceEditError, create_instance, delete_instance, update_instance_config};
 pub use known_good::{last_known_good_dir, load_last_known_good, save_last_known_good};
 pub use load::{
     ConfigIssue, ConfigIssues, DesiredInstance, DesiredState, InstalledPlugin, Launch, Trust, artifact_digest, find_system_python,

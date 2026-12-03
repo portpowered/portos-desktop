@@ -102,6 +102,21 @@ impl Out {
         }
     }
 
+    /// `instances create|update|delete`.
+    pub fn instance_edited(self, verb: &str, v: &Value) {
+        if self.json {
+            return self.print_json(v);
+        }
+        let id = s(&v["instance"]);
+        if v["changed"] != true {
+            println!("{id} already has that configuration.");
+        } else if v["applied"] == true {
+            println!("{verb} {id} ({}); applied.", s(&v["file"]));
+        } else {
+            println!("{verb} {id} ({}); it takes effect when a daemon or app-server starts.", s(&v["file"]));
+        }
+    }
+
     pub fn restarted(self, v: &Value) {
         if self.json {
             return self.print_json(v);

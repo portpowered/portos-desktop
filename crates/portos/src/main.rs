@@ -151,6 +151,28 @@ pub enum InstancesCmd {
     Disable { instance: String },
     /// Stop an instance's worker and start a new one (needs a running daemon).
     Restart { instance: String },
+    /// Write a new instance file for an installed plugin release; a running daemon starts it.
+    Create {
+        instance: String,
+        /// Plugin ID, e.g. `philips-hue`.
+        #[arg(long)]
+        plugin: String,
+        /// The installed release to use.
+        #[arg(long)]
+        version: String,
+        /// The instance's `[config]` as a JSON object.
+        #[arg(long)]
+        config: Option<String>,
+    },
+    /// Replace an instance's `[config]`, keeping the rest of its file; a running daemon applies it.
+    Update {
+        instance: String,
+        /// The new `[config]` as a JSON object; `{}` empties it.
+        #[arg(long)]
+        config: String,
+    },
+    /// Remove an instance's file; a running daemon stops it. Its secrets and state are kept.
+    Delete { instance: String },
 }
 
 #[derive(Subcommand)]

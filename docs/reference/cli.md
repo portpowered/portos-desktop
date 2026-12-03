@@ -198,6 +198,9 @@ Commands:
   enable   Set `enabled = true` in an instance's file; a running daemon starts it
   disable  Set `enabled = false` in an instance's file; a running daemon stops it. Its data is kept
   restart  Stop an instance's worker and start a new one (needs a running daemon)
+  create   Write a new instance file for an installed plugin release; a running daemon starts it
+  update   Replace an instance's `[config]`, keeping the rest of its file; a running daemon applies it
+  delete   Remove an instance's file; a running daemon stops it. Its secrets and state are kept
   help     Print this message or the help of the given subcommand(s)
 
 Options:
@@ -261,6 +264,61 @@ Options:
 Stop an instance's worker and start a new one (needs a running daemon)
 
 Usage: portos instances restart [OPTIONS] <INSTANCE>
+
+Arguments:
+  <INSTANCE>
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos instances create`
+
+```text
+Write a new instance file for an installed plugin release; a running daemon starts it
+
+Usage: portos instances create [OPTIONS] --plugin <PLUGIN> --version <VERSION> <INSTANCE>
+
+Arguments:
+  <INSTANCE>
+
+Options:
+      --home <DIR>         Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --plugin <PLUGIN>    Plugin ID, e.g. `philips-hue`
+      --no-ephemeral       Fail instead of starting a temporary runtime when no daemon is running
+      --version <VERSION>  The installed release to use
+      --config <CONFIG>    The instance's `[config]` as a JSON object
+      --json               Print machine-readable JSON
+  -h, --help               Print help
+```
+
+## `portos instances update`
+
+```text
+Replace an instance's `[config]`, keeping the rest of its file; a running daemon applies it
+
+Usage: portos instances update [OPTIONS] --config <CONFIG> <INSTANCE>
+
+Arguments:
+  <INSTANCE>
+
+Options:
+      --config <CONFIG>  The new `[config]` as a JSON object; `{}` empties it
+      --home <DIR>       Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral     Fail instead of starting a temporary runtime when no daemon is running
+      --json             Print machine-readable JSON
+  -h, --help             Print help
+```
+
+## `portos instances delete`
+
+```text
+Remove an instance's file; a running daemon stops it. Its secrets and state are kept
+
+Usage: portos instances delete [OPTIONS] <INSTANCE>
 
 Arguments:
   <INSTANCE>

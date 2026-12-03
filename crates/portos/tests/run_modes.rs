@@ -504,6 +504,45 @@ fn instances_are_disabled_enabled_and_restarted_from_the_cli() {
     assert_eq!(run(h, &["instances", "restart", "garage"]).status.code(), Some(7));
 }
 
+/// `portos instances create|update|delete`: checked before anything is
+/// written, then applied by a running daemon.
+#[test]
+fn instances_are_created_updated_and_deleted_from_the_cli() {
+    let th = home_with_lights();
+    let h = th.home.root();
+    let file = th.home.instances_dir().join("porch.toml");
+    let create = ["instances", "create", "porch", "--plugin", "mock-light", "--version", "0.1.0"];
+    let o = run(h, &[&create[..], &["--config", r#"{"colour": 1}"#]].concat());
+    assert_eq!(o.status.code(), Some(3), "invalid against the schema: {}", stderr(&o));
+    assert!(stderr(&o).contains("colour"), "{}", stderr(&o));
+    assert!(!file.exists());
+    assert_eq!(run(h, &[&create[..], &["--config", "[1]"]].concat()).status.code(), Some(2));
+    let o = run(h, &create);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stdout(&o).contains("takes effect when a daemon or app-server starts"), "{}", stdout(&o));
+    assert_eq!(run(h, &create).status.code(), Some(7), "exists");
+
+    let _daemon = start_daemon(h);
+    let listed = |h: &Path| -> Value { serde_json::from_slice(&run(h, &["--json", "instances", "list"]).stdout).unwrap() };
+    let ready = |v: &Value, id: &str| v["instances"].as_array().unwrap().iter().any(|i| i["id"] == id && i["status"] == "ready");
+    // The daemon is ready once it answers; the instance starts meanwhile.
+    wait_for(Duration::from_secs(20), "porch to be ready", || ready(&listed(h), "porch").then_some(()));
+    let o = run(h, &["--json", "instances", "update", "porch", "--config", r#"{"dispatch_delay_ms": 1}"#]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!((&v["changed"], &v["applied"]), (&json!(true), &json!(true)), "{v}");
+    assert!(std::fs::read_to_string(&file).unwrap().contains("dispatch_delay_ms = 1"));
+    let o = run(h, &["instances", "update", "porch", "--config", r#"{"dispatch_delay_ms": 1}"#]);
+    assert_eq!(stdout(&o).trim(), "porch already has that configuration.");
+    let o = run(h, &["instances", "delete", "porch"]);
+    assert!(stdout(&o).contains("applied"), "{}", stdout(&o));
+    assert!(!file.exists());
+    let v = listed(h);
+    assert!(!v["instances"].as_array().unwrap().iter().any(|i| i["id"] == "porch"), "{v}");
+    assert!(ready(&v, "lights"), "{v}");
+    assert_eq!(run(h, &["instances", "delete", "porch"]).status.code(), Some(7));
+}
+
 /// `portos plugin remove`: refused while an instance file names the
 /// release, then removes it; exit codes follow the failure.
 #[test]

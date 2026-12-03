@@ -82,7 +82,7 @@ Reasons: [`UNSUPPORTED_OPERATION`](#unsupported_operation), [`MEDIA_TOO_LARGE`](
 
 The request no longer matches the current state. From the CLI, this usually means a device name matched several routes. The message lists the candidates; pass a route ID instead.
 
-Reasons: [`STALE_OBSERVATION`](#stale_observation), [`DUPLICATE_COMMAND`](#duplicate_command), [`ALREADY_LINKED`](#already_linked), [`INSTANCE_DISABLED`](#instance_disabled), [`PLUGIN_IN_USE`](#plugin_in_use).
+Reasons: [`STALE_OBSERVATION`](#stale_observation), [`DUPLICATE_COMMAND`](#duplicate_command), [`ALREADY_LINKED`](#already_linked), [`INSTANCE_DISABLED`](#instance_disabled), [`INSTANCE_EXISTS`](#instance_exists), [`PLUGIN_IN_USE`](#plugin_in_use).
 
 ## Reasons
 
@@ -255,6 +255,10 @@ Type `UNAVAILABLE`. A plugin published an event while this runtime holds no Port
 #### `INSTANCE_DISABLED`
 
 Type `CONFLICT`. `portos instances restart` (or the local API's `instances/restart`) named an instance whose file has `enabled = false`. Nothing was started. Run `portos instances enable <instance>`, which also starts it on a running daemon.
+
+#### `INSTANCE_EXISTS`
+
+Type `CONFLICT`. `portos instances create` (or `instances/create`) named an ID that an instance file already has, perhaps under another file name. Nothing was written. Pick another ID, or change the existing instance with `portos instances update`.
 
 ### Plugins
 
