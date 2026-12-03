@@ -148,6 +148,101 @@ mod tests {
         server.await.unwrap();
     }
 
+    /// The production chain with fake backends: a worker process attaches
+    /// through the daemon's broker endpoint to a helper process that dialled
+    /// it, and a computer-use click dispatched to the worker over the plugin
+    /// protocol lands in the helper.
+    #[tokio::test]
+    async fn worker_process_to_helper_process_through_the_broker_endpoint() {
+        use std::process::Stdio;
+        use std::time::Duration;
+
+        use portos_domain::CAPABILITY_PREFIX;
+        use portos_domain::protocol::methods;
+        use portos_jsonrpc::{Limits, NoopHandler, Peer};
+        use serde_json::Value;
+        use tokio::process::Command;
+
+        let th = TestHome::new();
+        let broker = Broker::new();
+        let script = Script::new(vec![Some(who(Role::Helper, "s1")), Some(who(Role::Worker, "service"))]);
+        let stop = CancellationToken::new();
+        let server = serve_broker(&th.home, broker.clone(), script.identify(), stop.clone()).unwrap();
+        let endpoint = ipc::broker_endpoint(&th.home);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+
+        let mut helper = Command::new(portos_testkit::workspace_bin("portos-computer-use-helper"))
+            .args(["--backend", "fake", "--session", "s1", "--connect", &endpoint])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        while broker.sessions().is_empty() {
+            assert!(tokio::time::Instant::now() < deadline, "the helper process never registered");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        let mut worker = Command::new(portos_testkit::workspace_bin("portos-computer-use-worker"))
+            .env("PORTOS_COMPUTER_USE_BROKER", &endpoint)
+            .env("PORTOS_COMPUTER_USE_SESSION", "s1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let (r, w) = (worker.stdout.take().unwrap(), worker.stdin.take().unwrap());
+        let host = Peer::spawn(r, w, "host", Arc::new(NoopHandler), Limits::default());
+        let t = Some(Duration::from_secs(10));
+        let init = json!({"supportedProtocolVersions": [1], "hostVersion": "test", "generationId": "g1"});
+        host.request(methods::INITIALIZE, init, t).await.unwrap();
+        let data = th.home.root().join("cu-data");
+        std::fs::create_dir_all(&data).unwrap();
+        let start = json!({"instanceId": "computer", "configRevision": "sha256:x", "dataDirectory": data,
+            "config": {"backend": "fake", "allowed_apps": [FIXTURE_APP]}});
+        host.request(methods::INSTANCE_START, start, t).await.unwrap();
+        assert!(broker.sessions()[0].attached, "the worker attached through the endpoint");
+
+        let mut n = 0;
+        let mut send = async |name: &str, body: Value| -> Value {
+            n += 1;
+            let header = json!({"namespace": format!("{CAPABILITY_PREFIX}computer-use"), "name": name, "version": "1.0"});
+            let params = json!({"instanceId": "computer", "localRouteId": "computer", "dispatchId": format!("d{n}"),
+                "timeoutMs": 10_000, "message": {"header": header, "body": body}});
+            host.request(methods::MESSAGE_DISPATCH, params, t).await.unwrap()["response"]["body"].clone()
+        };
+        let sid = send("start-session", json!({})).await["sessionId"].clone();
+        let target = json!({"appId": FIXTURE_APP, "windowId": "win-1"});
+        let o = send("observe", json!({"sessionId": sid, "target": target})).await;
+        let field = json!({"x": 20, "y": 60});
+        send("click", json!({"sessionId": sid, "observationId": o["observationId"], "target": target, "position": field})).await;
+        send("type-text", json!({"sessionId": sid, "observationId": o["observationId"], "target": target, "text": "hi"})).await;
+        let o2 = send("observe", json!({"sessionId": sid, "target": target})).await;
+        let names: Vec<&str> = o2["elements"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap()).collect();
+        assert!(names.contains(&"Name: hi"), "the helper process applied the input: {names:?}");
+
+        // The worker going away ends the single-use attachment; the helper exits.
+        worker.kill().await.unwrap();
+        let status = tokio::time::timeout(Duration::from_secs(10), helper.wait()).await.expect("helper exits").unwrap();
+        assert_eq!(status.code(), Some(0));
+        stop.cancel();
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_worker_without_a_reachable_broker_fails_to_start() {
+        let th = TestHome::new();
+        let out = tokio::process::Command::new(portos_testkit::workspace_bin("portos-computer-use-worker"))
+            .env("PORTOS_COMPUTER_USE_BROKER", ipc::broker_endpoint(&th.home))
+            .env("PORTOS_COMPUTER_USE_SESSION", "s1")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("cannot reach the broker"), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+
     #[test]
     fn the_broker_has_its_own_endpoint() {
         let th = TestHome::new();

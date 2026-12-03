@@ -303,3 +303,32 @@ pub async fn register_helper<S: Stream>(stream: S, session: &str) -> Result<(u64
 pub async fn attach_worker<S: Stream>(stream: S, session: &str) -> Result<(u64, Link<S>), RpcError> {
     handshake(stream, "broker/attach", session).await
 }
+
+fn unreachable_broker(endpoint: &str, e: Option<&std::io::Error>) -> RpcError {
+    let why = e.map_or_else(|| "nothing is listening".to_owned(), ToString::to_string);
+    RpcError::new(error_codes::UNAVAILABLE, format!("cannot reach the broker at {endpoint}: {why}"))
+}
+
+async fn dial_broker(endpoint: &str) -> Result<crate::transport::BoxStream, RpcError> {
+    match crate::transport::dial(endpoint).await {
+        Ok(Some(stream)) => Ok(stream),
+        Ok(None) => Err(unreachable_broker(endpoint, None)),
+        Err(e) => Err(unreachable_broker(endpoint, Some(&e))),
+    }
+}
+
+/// The helper side over the daemon's broker endpoint: dials it and
+/// registers `session`.
+pub async fn connect_helper(endpoint: &str, session: &str) -> Result<(u64, Link<crate::transport::BoxStream>), RpcError> {
+    register_helper(dial_broker(endpoint).await?, session).await
+}
+
+/// The worker side over the daemon's broker endpoint: dials it, attaches to
+/// the helper of `session` and handshakes the helper protocol.
+pub async fn connect_worker(endpoint: &str, session: &str) -> Result<crate::RemoteBackend, RpcError> {
+    let (_, link) = attach_worker(dial_broker(endpoint).await?, session).await?;
+    let (r, w) = tokio::io::split(link);
+    crate::RemoteBackend::connect_streams(r, w)
+        .await
+        .map_err(|e| RpcError::new(error_codes::UNAVAILABLE, format!("helper handshake through the broker: {}", e.message)))
+}

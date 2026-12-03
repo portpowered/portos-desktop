@@ -24,6 +24,7 @@ pub mod broker;
 pub mod encode;
 pub mod fake;
 pub mod remote;
+pub mod transport;
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, RwLock};

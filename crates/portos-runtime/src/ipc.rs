@@ -14,22 +14,16 @@
 use std::fmt::Write as _;
 use std::io;
 use std::sync::Arc;
-use std::time::Duration;
 
 use portos_config::Home;
 use portos_jsonrpc::{Limits, NoopHandler, Peer};
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::api::LocalApi;
 
-/// An accepted or dialled IPC connection.
-pub trait IpcStream: AsyncRead + AsyncWrite + Unpin + Send + 'static {}
-impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> IpcStream for T {}
-
-pub type BoxStream = Box<dyn IpcStream>;
+pub use portos_computer_use::transport::{BoxStream, IpcStream, dial};
 
 /// What the transport knows about the connecting process. Unix sockets
 /// report the peer's uid and pid (`SO_PEERCRED`/`getpeereid`); the Windows
@@ -153,34 +147,6 @@ pub fn serve(home: &Home, api: LocalApi, stop: CancellationToken) -> io::Result<
         });
     });
     listen(&endpoint(home), on_connection, stop)
-}
-
-/// Dials an endpoint. `Ok(None)` means nothing is listening.
-pub async fn dial(name: &str) -> io::Result<Option<BoxStream>> {
-    #[cfg(windows)]
-    {
-        use tokio::net::windows::named_pipe::ClientOptions;
-        // ERROR_PIPE_BUSY: all instances busy; retry briefly.
-        const PIPE_BUSY: i32 = 231;
-        for _ in 0..50 {
-            match ClientOptions::new().open(name) {
-                Ok(client) => return Ok(Some(Box::new(client))),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-                Err(e) if e.raw_os_error() == Some(PIPE_BUSY) => tokio::time::sleep(Duration::from_millis(20)).await,
-                Err(e) => return Err(e),
-            }
-        }
-        Err(io::Error::other("daemon pipe stayed busy"))
-    }
-    #[cfg(unix)]
-    {
-        let _ = Duration::ZERO;
-        match tokio::net::UnixStream::connect(name).await {
-            Ok(stream) => Ok(Some(Box::new(stream))),
-            Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => Ok(None),
-            Err(e) => Err(e),
-        }
-    }
 }
 
 /// Connects to the daemon for a home. `Ok(None)` means no daemon is running.
