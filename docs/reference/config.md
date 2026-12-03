@@ -41,7 +41,7 @@ One file per plugin instance. The file name does not matter; `instance.id` does.
 | `lifecycle.mode` | string | `"always"` | `always`: start with the runtime. `on-demand`: start for a command and stop after `idle_timeout_seconds` without one; its devices stay listed meanwhile (see [plugins](../how-it-works/plugins.md#on-demand-instances)). `user-session`: tied to the signed-in user session (M4). `manual`: never started automatically. |
 | `lifecycle.idle_timeout_seconds` | integer | `300` | For `on-demand` only: how long the instance runs without a command, from 1 to 86400. Checked every 30 seconds. Changing it does not restart the worker. |
 | `lifecycle.restart` | string | `"on-failure"` | `on-failure`: restart a crashed worker with jittered backoff, up to ten quick crashes in a row. `never`: leave it stopped. |
-| `cloud.publish` | bool | `false` | Let Port OS Cloud send commands to this instance's routes once linked; commands for an unpublished instance are refused. Routes are not declared to Port OS Cloud yet (M3). `portos cloud publish <instance>` and `portos cloud unpublish <instance>` set it and keep the file's comments. |
+| `cloud.publish` | bool | `false` | Let Port OS Cloud send commands to this instance's routes once linked; commands for an unpublished instance are refused. While connected, a published instance's routes are declared to Port OS Cloud, so its devices appear there ([replies and events](../how-it-works/cloud-connection.md#replies-and-events)). `portos cloud publish <instance>` and `portos cloud unpublish <instance>` set it and keep the file's comments. |
 | `config` | table | `{}` | Plugin-specific settings, checked against the plugin's `config.schema.json`. |
 
 Example:
