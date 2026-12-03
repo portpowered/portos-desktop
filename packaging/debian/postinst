@@ -1,0 +1,25 @@
+#!/bin/sh
+# Creates the portos service user and its home, then starts the daemon.
+# On upgrade the daemon restarts on the new version; the home is kept.
+set -e
+
+HOME_DIR=/var/lib/portos
+
+if [ "$1" = configure ]; then
+    if ! getent passwd portos >/dev/null; then
+        adduser --system --group --home "$HOME_DIR" --no-create-home --gecos "Port OS daemon" portos >/dev/null
+    fi
+    install -d -o portos -g portos -m 0750 "$HOME_DIR"
+    runuser -u portos -- /usr/bin/portos --home "$HOME_DIR" init >/dev/null
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload
+        systemctl enable portos.service >/dev/null 2>&1
+        if [ -n "$2" ]; then
+            systemctl restart portos.service
+        else
+            systemctl start portos.service
+        fi
+    fi
+fi
+
+exit 0

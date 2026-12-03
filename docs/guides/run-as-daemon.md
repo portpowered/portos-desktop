@@ -6,7 +6,7 @@
 |---|---|---|---|
 | In a terminal: `portos daemon` | When you run it | Ctrl-C or `portos stop` | Trying things out, development |
 | Per-user service: `portos service install` | At login, and again after a crash | `portos service uninstall` | A computer you use every day; a Raspberry Pi with lingering enabled |
-| Installed service (installer) | At boot | The OS service manager | Desktop app customers (arrives with the installers, M4) |
+| Installed service (Debian package, installers) | At boot | The OS service manager | Linux servers and Raspberry Pi (`.deb`); desktop app customers (MSI and PKG arrive with the installers, M4) |
 
 All three run the same runtime on the same home, so you can move between them without losing configuration, plugin secrets, the installation identity or the Port OS Cloud link. Only one can own a home at a time: stop one before starting another.
 
@@ -57,12 +57,37 @@ This stops the daemon and removes the service definition. The home and everythin
 
 On Windows, `portos service install` registers a Task Scheduler task, `PortOS\daemon`, that starts the daemon when you log in, as you and without administrator rights. It runs through `portosw.exe`, which came in the archive beside `portos.exe`, so no console window opens, and restarts it a minute after a crash. The task definition is `<home>\service\portos-task.xml`. `portos service uninstall` stops the daemon and deletes the task. A system service that runs without anyone logged in comes with the Port OS installer (M4).
 
+## From the Debian package (Linux)
+
+The `portos` Debian package (`portos_<version>_<arch>.deb`, amd64 and arm64) installs `/usr/bin/portos` and a system service, `portos.service`, that runs at boot without anyone logged in. Release builds do not publish it yet; the signed APT repository comes with Release 2.
+
+```sh
+sudo apt install ./portos_0.1.0_amd64.deb
+systemctl status portos
+```
+
+Installing it:
+
+- creates a system user and group, `portos`, with no login shell;
+- creates the home `/var/lib/portos`, readable only by `portos` (mode 0750), and runs `portos init` on it as that user;
+- enables and starts `portos.service`, which runs `portos daemon --home /var/lib/portos` as `portos` and restarts it after a crash. An upgrade restarts it on the new version and keeps the home.
+
+The computer-use plugin comes in `/usr/lib/portos/plugins/computer-use`. Run commands as the service user, on its home:
+
+```sh
+sudo -u portos portos --home /var/lib/portos status
+sudo -u portos portos --home /var/lib/portos plugin install --from /usr/lib/portos/plugins/computer-use
+```
+
+The service uses its own home, so a per-user service from `portos service install` on the same computer is a separate installation. Stop the system service with `sudo systemctl stop portos`; removing the package is covered in [uninstalling and your data](uninstall-and-data.md#remove-the-program).
+
 ## Logs
 
 | How it runs | Where the logs go |
 |---|---|
 | In a terminal | The terminal (stderr) |
 | Linux user service | The journal: `journalctl --user -u portos` |
+| Linux system service (`.deb`) | The journal: `journalctl -u portos` |
 | macOS LaunchAgent | `<home>/logs/daemon.log` |
 | Windows logon task | `<home>\logs\daemon.log` |
 

@@ -10,6 +10,7 @@ import hashlib
 import io
 import json
 import sys
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -161,6 +162,31 @@ class CollectAndManifest(unittest.TestCase):
         code, _, err = run("metadata", str(self.dist), "--version", "1.3.0")
         self.assertEqual(code, 1)
         self.assertIn("is not a portos 1.3.0 archive", err)
+
+    def test_a_debian_package_is_recorded_but_is_not_an_archive(self):
+        linux = self.sources[2]
+        deb = linux / "portos_1.2.0_amd64.deb"
+        deb.write_bytes(b"deb")
+        self.assertIn("portos_1.2.0_amd64.deb is not listed in SHA256SUMS", release.package.verify(linux))
+        release.package.record_checksum(linux / "SHA256SUMS", deb)
+        release.collect(self.dist, self.sources)
+        for target in self.targets:
+            self.write_gates(target)
+        evidence = release.manifest(self.dist, self.gates, "abc123", "1.2.0")
+        self.assertTrue(evidence["passed"], evidence["problems"])
+        kinds = {a["name"]: (a["kind"], a["target"]) for a in evidence["artifacts"]}
+        self.assertEqual(kinds["portos_1.2.0_amd64.deb"], ("deb", "linux-amd64"))
+        # APT updates a package install, so release.json leaves the .deb out.
+        metadata = release.release_metadata(self.dist, "1.2.0", 30, now=0)
+        self.assertEqual(metadata["archives"]["linux-amd64"]["name"], "portos-1.2.0-linux-amd64.zip")
+
+        # A .deb alone does not stand in for the target's archive.
+        only_deb = self.root / "only-deb"
+        only_deb.mkdir()
+        shutil.copyfile(deb, only_deb / deb.name)
+        release.package.record_checksum(only_deb / "SHA256SUMS", only_deb / deb.name)
+        evidence = release.manifest(only_deb, self.gates, "abc123", "1.2.0")
+        self.assertIn("no archive for linux-amd64", evidence["problems"])
 
     def test_a_skipped_failed_or_missing_gate_fails_the_release(self):
         release.collect(self.dist, self.sources[:2])

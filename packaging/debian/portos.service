@@ -1,0 +1,23 @@
+# Port OS daemon, installed by the portos Debian package (architecture
+# plan §11). Runs as the unprivileged portos user on /var/lib/portos.
+[Unit]
+Description=Port OS daemon
+After=network.target
+
+[Service]
+Type=simple
+User=portos
+Group=portos
+ExecStart=/usr/bin/portos daemon --home /var/lib/portos
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+StateDirectory=portos
+StateDirectoryMode=0750
+UMask=0027
+NoNewPrivileges=true
+ProtectSystem=full
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

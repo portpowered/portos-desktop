@@ -37,7 +37,14 @@ Otherwise stop a running daemon with `portos stop`.
 
 ## Remove the program
 
-Delete the `portos` binary (and `portosw.exe` on Windows), the `portos.old` binary a `portos update` kept beside it (if any), and the `plugins/computer-use` folder that came with it in the archive. Installed packages (MSI, PKG, `.deb`) arrive with the installers and will have their own uninstaller, which keeps the home in the same way.
+Delete the `portos` binary (and `portosw.exe` on Windows), the `portos.old` binary a `portos update` kept beside it (if any), and the `plugins/computer-use` folder that came with it in the archive. The MSI and PKG installers arrive with M4 and will have their own uninstaller, which keeps the home in the same way.
+
+For the Debian package, `sudo apt remove portos` stops and disables the service and removes the program, keeping `/var/lib/portos` and the `portos` user. `sudo apt purge portos` also deletes `/var/lib/portos` and the `portos` user and group. Purging does not contact Port OS Cloud, so unlink first:
+
+```sh
+sudo -u portos portos --home /var/lib/portos cloud unlink
+sudo apt purge portos
+```
 
 ## Remove your data
 

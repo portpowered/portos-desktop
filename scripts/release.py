@@ -22,6 +22,7 @@ runs them; each also runs locally.
     python scripts/release.py metadata DIR [--version V] [--expires-days N]
         Writes DIR/release.json from DIR/SHA256SUMS: the update metadata
         `portos update --from` verifies (release plan §3, test plan I19).
+        Debian packages are left out; APT updates those.
         Release engineering signs its exact bytes with the release key into
         release.json.sig, in the protected signing environment; this script
         never sees a key.
@@ -123,15 +124,19 @@ def manifest(out: Path, gates_dir: Path, commit: str, version: str, config_file:
     artifacts = []
     for line in (out / "SHA256SUMS").read_text(encoding="utf-8").splitlines() if (out / "SHA256SUMS").exists() else []:
         digest, name = line.split("  ", 1)
-        target = next((t for t in config["targets"] if f"-{t}." in name), None)
-        artifacts.append({"name": name, "sha256": digest, "target": target, "signed": False})
+        deb = re.fullmatch(r"portos_[^_]+_([a-z0-9]+)\.deb", name)
+        if deb:
+            kind, target = "deb", f"linux-{deb.group(1)}"
+        else:
+            kind, target = "archive", next((t for t in config["targets"] if f"-{t}." in name), None)
+        artifacts.append({"name": name, "kind": kind, "sha256": digest, "target": target, "signed": False})
     results = {}
     for file in sorted(gates_dir.glob("*.json")):
         data = json.loads(file.read_text(encoding="utf-8"))
         results.setdefault(data["target"], {}).update(data["gates"])
     gates = {}
     for target in config["targets"]:
-        if not any(a["target"] == target for a in artifacts):
+        if not any(a["target"] == target and a["kind"] == "archive" for a in artifacts):
             problems.append(f"no archive for {target}")
         gates[target] = {}
         for gate in config["gates"]:
@@ -168,6 +173,8 @@ def release_metadata(out: Path, version: str, expires_days: int, now: float = No
         if not line.strip():
             continue
         digest, name = line.split("  ", 1)
+        if name.endswith(".deb"):
+            continue  # APT updates a package install, not `portos update`
         found = re.fullmatch(rf"portos-{re.escape(version)}-([a-z0-9]+-[a-z0-9]+)\.(zip|tar\.gz)", name)
         if not found:
             raise Failed(f"{name} is not a portos {version} archive")

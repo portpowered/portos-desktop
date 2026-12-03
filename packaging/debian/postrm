@@ -1,0 +1,21 @@
+#!/bin/sh
+# Removing the package keeps /var/lib/portos (configuration, plugins, the
+# cloud link). Purging deletes it and the portos user. Run
+# `sudo -u portos portos --home /var/lib/portos cloud unlink` first to
+# revoke the link at Port OS Cloud.
+set -e
+
+if [ "$1" = purge ]; then
+    rm -rf /var/lib/portos
+    if getent passwd portos >/dev/null; then
+        deluser --system portos >/dev/null 2>&1 || true
+    fi
+    if getent group portos >/dev/null; then
+        delgroup --system portos >/dev/null 2>&1 || true
+    fi
+fi
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+fi
+
+exit 0

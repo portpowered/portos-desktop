@@ -497,7 +497,7 @@ async fn run(config: Config, deps: RuntimeDeps, shutdown: CancellationToken) -> 
 |---|---|---|---|---|
 | Windows x64 (ARM64 gated) | Signed MSI via WiX | SCM service `PortOS`; recovery restart, restricted service identity; visible in services.msc | Per-user logon startup, named pipe | Service boot; helper login |
 | macOS arm64/x64 or universal | Signed/notarized PKG/app | launchd LaunchDaemon for system boot; LaunchAgent for optional per-user mode | LaunchAgent/LoginItem using stable signed app identity | Boot or login per mode |
-| Linux amd64/arm64 | `.deb`; signed APT channel | systemd service, non-root `portos` user | Optional user service / autostart | Boot; helper login |
+| Linux amd64/arm64 | `.deb` (built by `scripts/package_deb.py`, unsigned; [release plan §6](release-plan.md#6-artifacts-per-release)); signed APT channel | systemd service `portos.service`, non-root `portos` system user, home `/var/lib/portos` (`packaging/debian`) | Optional user service / autostart | Boot; helper login |
 
 Example systemd unit (packaging must validate per distro):
 
