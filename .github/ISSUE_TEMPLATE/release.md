@@ -10,7 +10,7 @@ Train: <!-- Release 1 (Computer Use + Connect) / Release 2 (Hue + headless CLI) 
 
 - [ ] **Scope frozen.** `CHANGELOG.md` has a `## [X.Y.Z] - <date>` section with a `### Security and privacy` part; the supported-platform and capability matrix is updated. `python scripts/release.py check-tag vX.Y.Z` passes.
 - [ ] **Backend prerequisites in production** (release plan §4, test plan R03): desktop OAuth client present; device-route and WebSocket features deployed; capability schema digests match the pinned fixture pack.
-- [ ] **Single tagged build.** The `vX.Y.Z` tag ran the `release` workflow once; the draft release holds its archives and `SHA256SUMS`. Signing, notarization, SBOM and provenance: <!-- done / not set up yet -->
+- [ ] **Single tagged build.** The `vX.Y.Z` tag ran the `release` workflow once; the draft release holds its archives and `SHA256SUMS`. One `.cdx.json` SBOM per target. Signing, notarization and provenance: <!-- done / not set up yet -->
 - [ ] **Update metadata signed.** `release.json` (written by the workflow from `SHA256SUMS`) is signed with the release key in the protected environment into `release.json.sig`, both attached, and `portos update --from` on the previous release's binary accepts it. <!-- not set up yet: no release key -->
 - [ ] **Required gates pass on the exact artifacts.** `evidence.json` from the workflow has `"passed": true`, and every `notShipped` entry matches what this release does not advertise (test plan R08).
 - [ ] **Docs ready.** Docs for the release merged; docs-driven install tests pass (test plan §8a).

@@ -78,6 +78,8 @@ jobs:
           if [ "$RUNNER_OS" = macOS ]; then
             python scripts/package_pkg.py --profile release --out dist
           fi
+          # The CycloneDX SBOM of the crates this target's binaries contain.
+          python scripts/sbom.py --out dist
           python scripts/package.py --verify dist
       - if: always()
         shell: bash
@@ -147,7 +149,8 @@ jobs:
         run: |
           python3 scripts/package_managers.py homebrew dist --base-url "$BASE" --output manifests
           if [ -n "$WINGET_IDENTIFIER" ] && [ -n "$WINGET_PUBLISHER" ]; then
-            python3 scripts/package_managers.py winget dist --base-url "$BASE" --output manifests               --identifier "$WINGET_IDENTIFIER" --publisher "$WINGET_PUBLISHER"
+            python3 scripts/package_managers.py winget dist --base-url "$BASE" --output manifests \
+              --identifier "$WINGET_IDENTIFIER" --publisher "$WINGET_PUBLISHER"
           fi
       - if: always()
         uses: actions/upload-artifact@v4

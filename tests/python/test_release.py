@@ -60,8 +60,10 @@ def target_dir(root: Path, target: str, content: bytes = b"archive") -> Path:
     d.mkdir(parents=True)
     name = f"portos-1.2.0-{target}.zip"
     (d / name).write_bytes(content + target.encode())
-    digest = hashlib.sha256((d / name).read_bytes()).hexdigest()
-    (d / "SHA256SUMS").write_text(f"{digest}  {name}\n", encoding="utf-8")
+    sbom = f"portos-1.2.0-{target}.cdx.json"
+    (d / sbom).write_bytes(b'{"bomFormat": "CycloneDX"}')
+    lines = [f"{hashlib.sha256((d / f).read_bytes()).hexdigest()}  {f}\n" for f in sorted((sbom, name))]
+    (d / "SHA256SUMS").write_text("".join(lines), encoding="utf-8")
     return d
 
 
@@ -121,9 +123,11 @@ class CollectAndManifest(unittest.TestCase):
         (self.gates / f"{target}.json").write_text(json.dumps({"target": target, "gates": gates}), encoding="utf-8")
 
     def test_collect_merges_checksums_and_refuses_a_bad_archive(self):
-        self.assertEqual(len(release.collect(self.dist, self.sources)), 3)
+        self.assertEqual(len(release.collect(self.dist, self.sources)), 6)
         lines = (self.dist / "SHA256SUMS").read_text(encoding="utf-8").splitlines()
-        self.assertEqual([line.split("  ")[1] for line in lines], sorted(f"portos-1.2.0-{t}.zip" for t in self.targets))
+        self.assertEqual(
+            [line.split("  ")[1] for line in lines], sorted(f"portos-1.2.0-{t}.{ext}" for t in self.targets for ext in ("zip", "cdx.json"))
+        )
 
         tampered = target_dir(self.root / "bad", "linux-amd64")
         (tampered / "portos-1.2.0-linux-amd64.zip").write_bytes(b"changed")
@@ -142,6 +146,9 @@ class CollectAndManifest(unittest.TestCase):
         self.assertEqual(evidence["commit"], "abc123")
         self.assertEqual({a["target"] for a in evidence["artifacts"]}, set(self.targets))
         self.assertTrue(all(not a["signed"] and len(a["sha256"]) == 64 for a in evidence["artifacts"]))
+        # Each target's SBOM is recorded by kind and named in `sbom`.
+        self.assertEqual(evidence["sbom"], {t: f"portos-1.2.0-{t}.cdx.json" for t in self.targets})
+        self.assertEqual(sorted(a["kind"] for a in evidence["artifacts"]), ["archive"] * 3 + ["sbom"] * 3)
         # Unshipped features are named, never recorded as passing.
         self.assertIn("installers", evidence["notShipped"]["install"])
         self.assertNotIn("install", evidence["gates"]["windows-x64"])
@@ -225,6 +232,7 @@ class CollectAndManifest(unittest.TestCase):
             "macos-arm64: required gate package is fail",
             "linux-amd64: required gate rust-tests is missing",
             "no archive for linux-amd64",
+            "no SBOM for linux-amd64",
         ]:
             self.assertIn(problem, err)
         evidence = json.loads((self.dist / "evidence.json").read_text(encoding="utf-8"))

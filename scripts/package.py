@@ -107,7 +107,7 @@ def record_checksum(sums: Path, archive: Path) -> str:
     return digest
 
 
-ARCHIVE_SUFFIXES = (".zip", ".tar.gz", ".deb", ".pkg", ".msi")
+ARCHIVE_SUFFIXES = (".zip", ".tar.gz", ".deb", ".pkg", ".msi", ".cdx.json")
 
 
 def verify(out: Path) -> list:

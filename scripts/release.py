@@ -95,6 +95,7 @@ def check_tag(tag: str, root: Path = REPO) -> str:
 
 
 INSTALLER_KINDS = {".pkg": "pkg", ".msi": "msi"}
+SBOM_SUFFIX = ".cdx.json"  # scripts/sbom.py, one per target
 
 
 def collect(out: Path, sources) -> list:
@@ -130,6 +131,8 @@ def manifest(out: Path, gates_dir: Path, commit: str, version: str, config_file:
         deb = re.fullmatch(r"portos_[^_]+_([a-z0-9]+)\.deb", name)
         if deb:
             kind, target = "deb", f"linux-{deb.group(1)}"
+        elif name.endswith(SBOM_SUFFIX):
+            kind, target = "sbom", next((t for t in config["targets"] if name.endswith(f"-{t}{SBOM_SUFFIX}")), None)
         else:
             # Installers name their target like archives do; only archives count as the target's archive.
             kind = INSTALLER_KINDS.get(Path(name).suffix, "archive")
@@ -143,6 +146,8 @@ def manifest(out: Path, gates_dir: Path, commit: str, version: str, config_file:
     for target in config["targets"]:
         if not any(a["target"] == target and a["kind"] == "archive" for a in artifacts):
             problems.append(f"no archive for {target}")
+        if not any(a["target"] == target and a["kind"] == "sbom" for a in artifacts):
+            problems.append(f"no SBOM for {target}")
         gates[target] = {}
         for gate in config["gates"]:
             status = results.get(target, {}).get(gate, "missing")
@@ -156,7 +161,7 @@ def manifest(out: Path, gates_dir: Path, commit: str, version: str, config_file:
         "gates": gates,
         "gateDescriptions": config["gates"],
         "notShipped": config["notShipped"],
-        "sbom": None,
+        "sbom": {t: next((a["name"] for a in artifacts if a["target"] == t and a["kind"] == "sbom"), None) for t in config["targets"]},
         "provenance": None,
         "approval": None,
         "passed": not problems,
@@ -178,8 +183,8 @@ def release_metadata(out: Path, version: str, expires_days: int, now: float = No
         if not line.strip():
             continue
         digest, name = line.split("  ", 1)
-        if name.endswith((".deb", *INSTALLER_KINDS)):
-            continue  # APT and the installers update their own installs, not `portos update`
+        if name.endswith((".deb", SBOM_SUFFIX, *INSTALLER_KINDS)):
+            continue  # APT and the installers update their own installs, not `portos update`; an SBOM is not installed
         found = re.fullmatch(rf"portos-{re.escape(version)}-([a-z0-9]+-[a-z0-9]+)\.(zip|tar\.gz)", name)
         if not found:
             raise Failed(f"{name} is not a portos {version} archive")
