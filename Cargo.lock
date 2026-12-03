@@ -616,6 +616,7 @@ dependencies = [
 name = "portos-runtime"
 version = "0.1.0"
 dependencies = [
+ "portos-computer-use",
  "portos-config",
  "portos-domain",
  "portos-jsonrpc",

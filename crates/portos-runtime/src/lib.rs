@@ -5,6 +5,7 @@
 //! swaps the lifetime source and the local API transport.
 
 mod api;
+pub mod broker;
 mod deps;
 pub mod ipc;
 mod lock;
