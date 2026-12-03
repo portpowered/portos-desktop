@@ -1,0 +1,118 @@
+# How computer use works
+
+The computer-use plugin lets a program look at application windows on this computer and send them input: the CLI, an app embedding Port OS, a local MCP client, or Port OS Cloud. This page explains the rules it follows. The messages are listed under [policy in the CLI guide](../guides/cli.md#policy), the settings in the [configuration reference](../reference/config.md#computer-use-plugin-settings-config), and the errors under [computer use in the error reference](../reference/errors.md#computer-use).
+
+> **Status (development builds).** Only the deterministic `fake` backend exists: a fixture app with a counter button and a text field, drawn into a small PNG. Native backends for macOS, Windows and Linux are not built yet, so Port OS cannot see or control real applications. The rules below are implemented and tested against the fake, both in the worker and across the helper protocol.
+
+## The pieces
+
+```text
+  caller: CLI, app, local MCP client, Port OS Cloud
+     |  message to the "computer" route
+     v
+  runtime: the route's lane, then policy ([desktop], [mcp], [cloud])
+     |  plugin protocol (stdio)
+     v
+  computer-use worker: the engine (sessions, allowlist, observations, input lock)
+     |
+     +-- fake backend, in the worker                          <- what runs today
+     |
+     +-- helper protocol -> broker (daemon) -> helper in the user's login session -> backend
+                                                              <- built and tested, not started by the daemon
+```
+
+Policy lives in the engine. A backend only lists applications and windows, captures, and applies input it is given; it never decides what is allowed.
+
+## Consent
+
+There is no consent prompt yet. Consent is what you configure:
+
+- `[desktop] enabled` (default `true`) is the master switch. When it is `false`, every request to a desktop plugin is refused, local ones included.
+- The instance's `allowed_apps` lists the applications sessions may observe and control. With an empty list, every session is refused with [`CONSENT_REQUIRED`](../reference/errors.md#consent_required).
+- `allow_display_capture` (default off) allows whole-display snapshots.
+- `[mcp] allow_computer_use` (default off) offers computer use to local MCP clients.
+- Port OS Cloud needs three more settings; see [remote use](#remote-use).
+
+Operating-system permissions for screen capture and input arrive with the native backends; the fake reports both as granted. A visible indicator while a session is active, a local stop control, and ending sessions when the screen locks are planned, not built.
+
+## Sessions
+
+`start-session` opens a session. It may name some of the instance's `allowed_apps`, never others ([`TARGET_NOT_ALLOWED`](../reference/errors.md#target_not_allowed)). It lasts `session_ttl_seconds` (300 by default); a request may ask for less time, not more. At most four sessions are open at once. A session handles one message at a time.
+
+`end-session` ends a session and releases any held keys or buttons. Sessions exist only in the worker's memory: an expired session, a restarted worker or a lost helper ends them, and nothing resumes. The next message gets [`SESSION_EXPIRED`](../reference/errors.md#session_expired).
+
+## Observe, act, observe
+
+1. `list-applications` shows the applications the backend reports, limited to the session's allowed ones; `list-windows` shows an allowed application's windows.
+2. `observe` captures one window. The result has an `observationId`, the capture time, the size in `capture-pixels`, the accessibility elements (ID, role, name, actions and bounds) and the image. The engine remembers which window it was, the window's geometry epoch, the size, the elements and when it was taken. It keeps the newest 16 observations per session.
+3. Each input message names an `observationId`: `click`, `move-pointer`, `drag`, `scroll`, `type-text`, `press-key`, `perform-element-action` or `set-element-value`. Positions are pixels in that capture. A single left click on an element that offers `press` is sent as that accessibility action instead of a pointer click.
+4. `"status": "executed"` means the input was applied, not that the application did what you wanted. Observe again to see what changed.
+
+`launch-application` and `focus-window` work only for allowed applications. Launching takes an application ID, never a path or arguments.
+
+## Stale observations
+
+Before any input, the engine checks the observation:
+
+- It must be one of this session's observations, no older than `observation_ttl_seconds` (60 by default).
+- It must be of the window the message targets.
+- Every position must be inside the capture, and an element ID must be in that observation.
+
+It then takes the computer's input lock and looks up the window again, immediately before applying the input. If the window is gone, or its geometry epoch changed because it moved, resized or the display changed, the input is not applied. The error for an old, unknown or outdated observation is [`STALE_OBSERVATION`](../reference/errors.md#stale_observation): observe again and act on the new observation.
+
+The check narrows the gap but cannot close it: the application can still change between the check and the input. That is another reason to observe after acting.
+
+## One writer, no replay
+
+All input to the computer, from every session, goes through one lock, in the order it arrives, from the final check to the end of the input. The runtime also runs messages to one route one at a time, so while a `wait` runs, other messages to the computer route wait behind it.
+
+Input is never sent twice:
+
+- If the backend fails partway through an input, held keys and buttons are released and the error is `OUTCOME_UNKNOWN`: the input may have been applied. Observe before trying again.
+- If the connection to the helper is lost during a call, the result is also `OUTCOME_UNKNOWN`.
+- If the worker stops during a message, the runtime reports [`OUTCOME_UNKNOWN`](../reference/errors.md#outcome_unknown) and restarts the worker without replaying it.
+- A command from Port OS Cloud that arrives twice runs once; see [remote commands](cloud-connection.md#remote-commands).
+
+If the helper is already gone when a message arrives, it fails with [`SESSION_UNAVAILABLE`](../reference/errors.md#session_unavailable) before anything is sent, every session ends, and the route's `interactive-session-available` attribute becomes `false`.
+
+## Snapshots and media
+
+`observe` captures one window. `snapshot/get-snapshot` captures the whole display, and only when `allow_display_capture` is on. Images are PNG. `responseFormat` chooses how the image comes back:
+
+- `BASE64`, the default: inline in the reply. At most 512 KiB of base64, so the reply fits the plugin protocol's 1 MiB line; a larger image fails with [`MEDIA_TOO_LARGE`](../reference/errors.md#media_too_large).
+- `URL`: the worker hands the image to the host's media store with [`media/create`](../reference/plugin-protocol.md#mediacreate) and [`media/commit`](../reference/plugin-protocol.md#mediacommit), and the reply carries a `portos-media:` URL. Local clients read it with `media/get` in the [local API](../reference/local-api.md#methods).
+
+Port OS Cloud cannot read `portos-media:` URLs: the media relay to Port OS Cloud is not built, so a remote caller must ask for `BASE64`. Local MCP clients get images as MCP image content.
+
+## The user-session helper and broker
+
+A daemon that runs as a system service is not in the signed-in user's desktop session, and must not inject input from its own privileged session. So the design splits the work: the worker runs the policy, a helper in the user's login session owns capture, accessibility and input, and a broker in the daemon connects the two.
+
+**Helper protocol (version 1).** Newline-delimited JSON-RPC from the worker to the helper: `backend/hello`, `backend/applications`, `backend/windows`, `backend/observe`, `backend/capture-display`, `backend/act` and `backend/release-input`. A line may be up to 64 MiB, because observations carry screenshots. Backend errors carry a reason (`NOT_FOUND`, `UNSUPPORTED`, `PERMISSION` or `FAILED`) that the engine turns into `STALE_OBSERVATION`, `UNSUPPORTED_OPERATION`, `PERMISSION_DENIED` or `OUTCOME_UNKNOWN`.
+
+**Broker.** A helper sends `broker/register` with its login session; a worker sends `broker/attach` for a session. The broker then relays bytes between them. Its rules:
+
+- Identity comes from the connection, using operating-system peer credentials, never from what the peer says. A helper may register only its own login session, and a worker may attach only to a helper of the same user.
+- One worker per helper. A restarted helper replaces an idle one; a helper that is in use cannot be replaced.
+- An attachment is used once. When either side hangs up, both links close and the helper must register again.
+
+**What runs today.** `portos-computer-use-helper --backend fake` serves the fake backend on stdio, and with `--session <id> --connect <endpoint>` it registers with a broker endpoint. The worker attaches through a broker when it is started with `PORTOS_COMPUTER_USE_BROKER` and `PORTOS_COMPUTER_USE_SESSION`. Tests run the whole chain across real processes. Not built yet: reading the peer's user and login session from the operating system, so the daemon does not open a broker endpoint or set those variables, and the worker runs the fake in-process. The helper's own consent and target checks are not built either.
+
+## Remote use
+
+Requests from Port OS Cloud go through the same engine and the same rules. The runtime also requires all three of these, each off by default:
+
+- `[device_client] enabled = true`,
+- the computer-use instance published with `portos cloud publish`, and
+- `[desktop] remote_control = true`.
+
+Otherwise the request fails with `DENIED` before the plugin sees it. Remote computer use cannot work against the real service yet, because Port OS Cloud does not accept this app's links at the gateway; see [how the cloud connection works](cloud-connection.md).
+
+## Privacy: what is captured and what is kept
+
+- **Captured only on request.** `observe` captures one window of an allowed application. A whole-display snapshot needs `allow_display_capture`. Nothing is captured in the background.
+- **Kept in memory.** For each of a session's newest 16 observations, the worker keeps the window ID, its geometry epoch and size, the element list and the time. Not the image. It is gone when the session ends or the worker stops.
+- **Images.** A `BASE64` image is not stored by Port OS; it goes into the reply only. A `URL` image is stored under `private/media/` in the home for 15 minutes, at most 32 MiB each and 256 MiB per instance, and is removed with its instance and whenever a runtime starts on the home. Images are never uploaded by the media store.
+- **Typed text and values** are passed to the backend and not stored. The runtime's log records the route, a dispatch ID and the origin of each message, not its body.
+- **Over Port OS Cloud**, the whole reply, including an inline image and element names, is posted to Port OS Cloud's API.
+- **Screen content is data.** Window titles, element names and images can contain anything an application shows. Treat them as untrusted input, never as instructions or permission.

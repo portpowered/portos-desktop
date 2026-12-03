@@ -15,9 +15,8 @@
 //! through [`RemoteBackend`] (the helper protocol in [`remote`]), which the
 //! daemon connects via the user-session [`broker`].
 //!
-//! Not yet: media through host-allocated files (images are inline and
-//! capped below the 1 MiB frame limit), URL media, drag/scroll/move,
-//! accessibility set-value.
+//! Not yet: the native backends, and the consent prompt, session indicator
+//! and stop control of the computer-use contract.
 
 pub mod backend;
 pub mod broker;

@@ -290,7 +290,7 @@ struct Block {
 fn user_docs() -> Vec<PathBuf> {
     let root = repo();
     let mut files = vec![root.join("README.md"), root.join("sdk/python/README.md")];
-    for dir in ["docs/guides", "docs/reference", "docs/development"] {
+    for dir in ["docs/guides", "docs/how-it-works", "docs/reference", "docs/development"] {
         markdown_files(&root.join(dir), &mut files);
     }
     files

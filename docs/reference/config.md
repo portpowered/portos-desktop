@@ -39,7 +39,7 @@ One file per plugin instance. The file name does not matter; `instance.id` does.
 | `instance.enabled` | bool | `true` | `false` stops the instance and withdraws its routes; its data is kept. |
 | `lifecycle.mode` | string | `"always"` | `always`: start with the runtime. `on-demand`: start on first use (treated as `always` for now). `user-session`: tied to the signed-in user session (M4). `manual`: never started automatically. |
 | `lifecycle.restart` | string | `"on-failure"` | `on-failure`: restart a crashed worker with backoff. `never`: leave it stopped. |
-| `cloud.publish` | bool | `false` | Publish this instance's routes to Port OS Cloud once linked (M3). `portos cloud publish <instance>` and `portos cloud unpublish <instance>` set it and keep the file's comments. |
+| `cloud.publish` | bool | `false` | Let Port OS Cloud send commands to this instance's routes once linked; commands for an unpublished instance are refused. Routes are not declared to Port OS Cloud yet (M3). `portos cloud publish <instance>` and `portos cloud unpublish <instance>` set it and keep the file's comments. |
 | `config` | table | `{}` | Plugin-specific settings, checked against the plugin's `config.schema.json`. |
 
 Example:

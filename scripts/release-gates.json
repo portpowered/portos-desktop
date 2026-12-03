@@ -49,21 +49,10 @@
     "notWritten": {
       "SECURITY.md": "needs the maintainers' disclosure contact and supported-versions policy",
       "docs/adr": "written as the plan-validation decisions are ratified (docs/plan-validation.md)",
-      "docs/how-it-works/overview.md": "not written yet",
-      "docs/how-it-works/cloud-connection.md": "not written yet",
-      "docs/how-it-works/computer-use.md": "not written yet",
-      "docs/how-it-works/plugins.md": "not written yet",
-      "docs/how-it-works/configuration.md": "not written yet",
       "docs/guides/install-windows.md": "the desktop app and the signed MSI are not built yet",
       "docs/guides/install-macos.md": "the desktop app and the signed, notarized PKG are not built yet",
-      "docs/guides/install-cli-archive.md": "not written yet",
       "docs/guides/computer-use-permissions.md": "the native computer-use backends, and the OS permissions they need, do not exist yet",
-      "docs/guides/use-with-ai-assistants.md": "Port OS Cloud does not accept this app's links at the device gateway yet",
-      "docs/guides/embed-app-server.md": "not written yet",
-      "docs/guides/local-mcp-codex-claude.md": "not written yet",
-      "docs/guides/troubleshooting.md": "not written yet",
-      "docs/guides/upgrade.md": "not written yet",
-      "docs/development/RELEASING.md": "not written yet"
+      "docs/guides/use-with-ai-assistants.md": "Port OS Cloud does not accept this app's links at the device gateway yet"
     }
   }
 }

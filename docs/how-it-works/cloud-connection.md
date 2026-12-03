@@ -1,0 +1,126 @@
+# How the Port OS Cloud connection works
+
+This page explains what happens between this computer and Port OS Cloud: how the link is made and kept, how a command from Port OS Cloud reaches a device, and what goes back. To set it up, follow [Connect to Port OS Cloud](../guides/connect-to-port-os.md).
+
+> **Status (development builds).** The link, the gateway connection and remote commands are tested against a local stand-in for Port OS Cloud. Port OS Cloud does not accept this app's links at the device gateway yet, so against the real service the connection shows `refused` and no commands arrive. Other parts that are not there yet are marked below.
+
+## The pieces
+
+```text
+  Port OS Cloud                                     this computer
+  -------------                                     -------------
+  token service  <--- device code, tokens, -------  portos cloud link
+  (auth_url)          refresh, revoke (HTTPS)       device client (daemon or app-server)
+                                                        |
+  device gateway ---- commands (WebSocket) ------->     |   one route's lane -> policy -> plugin worker
+  (gateway_url)  <--- "ping" / "pong" -------------     |                                     |
+                                                        |   <------------- result ------------+
+  REST API       <--- POST /messages: replies -----     |
+  (api_url)           and events (HTTPS)                v
+```
+
+The three addresses are the `[device_client]` keys in the [configuration reference](../reference/config.md). Each must be `https://` or `wss://`, except on a loopback address for testing.
+
+Only a long-running runtime holds the connection: the daemon, or a program embedding `portos app-server`. One-shot commands never connect, because the gateway keeps one connection per link and a second one would replace the daemon's. Local control never waits for the connection, and the connection never starts or stops plugin workers.
+
+## Linking with a device code
+
+`portos cloud link`, or `cloud/link` in the [local API](../reference/local-api.md#methods), runs the OAuth device authorization grant (RFC 8628):
+
+1. Port OS makes a new Ed25519 key for this link.
+2. It asks `{auth_url}/auth/device-authorization` for a code, sending the desktop client ID (`port1/systems/zero/oauth-clients/desktop`), the key's public half, the scopes `endpoint:read endpoint:write message:read message:send`, and `api_url` as the resource the tokens are for (RFC 8707).
+3. You approve the code in a browser.
+4. Meanwhile Port OS polls `{auth_url}/auth/token` at the interval the service gives (5 seconds if it gives none, never slower than 60), and 5 seconds slower each time it is told `slow_down`. A decline ends with [`LINK_DENIED`](../reference/errors.md#link_denied), an expired code with [`LINK_EXPIRED`](../reference/errors.md#link_expired).
+
+Every request to the token service carries a DPoP proof (RFC 9449): a short token signed with the link's key that names the HTTP method, the URL, a fresh ID and the key's thumbprint. The tokens are bound to the key, so a copied refresh token is of no use without it. Access tokens are sent to the gateway and the API as plain Bearer tokens. Port OS follows no redirects from the token service, because a proof is valid only for the URL it names.
+
+## The stored grant
+
+The link is stored in `private/cloud/grant.json` in the home: the access token, the refresh token, the expiry, the granted scope and the DPoP key. The file is replaced atomically and is mode `0600` on Unix. It is a plain file until operating-system key stores are supported, so treat `private/` like a password. `portos cloud status` and `portos doctor` never print a token.
+
+## Token refresh
+
+Every part of Port OS that needs an access token gets it from one owner, so a refresh token is spent once even when several requests are rejected at the same moment.
+
+- The token is refreshed 60 seconds before it expires.
+- When the gateway rejects a token (HTTP 401, or close code 4401), it is refreshed, unless another request already replaced it.
+- If the refresh reply has no new refresh token, the old one is kept. The new grant is kept in memory even if saving it fails, because the old refresh token may already be spent.
+- If the token service answers `invalid_grant`, or the access token expired and there is no refresh token, the link is removed from the home. Requests fail with [`GRANT_REVOKED`](../reference/errors.md#grant_revoked) and the connection shows `revoked`.
+
+## Sharing instances
+
+A new link shares nothing. `portos cloud publish <instance>` sets `[cloud] publish = true` in that instance's file, and a running daemon applies it before the command returns. See [choosing what Port OS Cloud can reach](../guides/connect-to-port-os.md#choose-what-port-os-cloud-can-reach).
+
+Publishing is a local rule that this computer checks on every remote command. Nothing is sent to Port OS Cloud when you publish: this build does not declare its routes to Port OS Cloud yet, because the cloud side for device-declared routes does not exist yet ([plan validation §4](../plan-validation.md#4-route-registration-the-owners-direction)).
+
+## The gateway connection
+
+While the home is linked and `[device_client] enabled = true`, the runtime opens a WebSocket to `gateway_url`. `{authLinkId}` in the URL is replaced by the auth link named in the access token (its `https://portpowered.com/auth-link` claim), and the access token goes in the `Authorization` header.
+
+- If the access token names no auth link, the connection is `refused` without dialling. This is what happens against the real service today: Port OS Cloud does not yet give this app's links the auth link the gateway needs.
+- Every 45 seconds the client sends the text `ping`; the gateway answers `pong`. Nothing else goes up the socket.
+- A command frame may be at most 64 KiB.
+- When `[device_client]` changes or the link changes, a running daemon starts, stops or restarts the connection to match.
+
+## Remote commands
+
+A command arrives as a text frame `{header: {namespace, name, version: "1.0", id}, body, context: {deviceId}}`. Frames with another version, without an ID, or for a namespace that is not a Port OS capability interface are dropped. `context.deviceId` must be a local route ID exactly; a display name is refused, because names can change.
+
+A command then takes the same path as a local one:
+
+1. **Replay check.** The command's ID is recorded as started in `private/cloud/replay.json` before it runs. A repeat of a finished command gets the recorded result and does not run again. A repeat of one still running gets [`DUPLICATE_COMMAND`](../reference/errors.md#duplicate_command). A repeat of one that was running when the runtime stopped gets `OUTCOME_UNKNOWN` with the reason [`INTERRUPTED`](../reference/errors.md#interrupted), because it may have acted. Records are kept for 24 hours, up to 1024 commands; a result over 64 KiB is not kept.
+2. **The route's lane.** Commands to one route run one at a time, local and remote alike, in the order they arrive. Commands to different routes run in parallel. When a command's turn comes, its route is looked up again, so it goes to the current worker or fails without reaching any.
+3. **Policy, with the cloud origin.** The instance must be published and `[device_client] enabled` must be true. A desktop plugin, such as computer use, also needs `[desktop] enabled` and `[desktop] remote_control`. Otherwise the command fails with `DENIED` and the plugin never sees it. See [policy](../guides/cli.md#policy).
+4. **Dispatch** to the plugin worker. It is never retried. If the worker stops while the command runs, the result is [`OUTCOME_UNKNOWN`](../reference/errors.md#outcome_unknown).
+
+A command keeps running if the connection drops meanwhile. Its result is recorded, so a repeat of the command gets it.
+
+## Replies and events
+
+Replies do not go up the socket, because the gateway accepts only `ping` from a device today. Each reply is posted to `{api_url}/messages` with the access token and an `Idempotency-Key` made from the command ID, so a repeated post is applied once. A post is tried up to three times when there is no answer or a server error; a 4xx answer is final. A message over 8 MiB is dropped. A reply to a command from an earlier connection is not sent. The reply format is provisional: Port OS Cloud does not yet have the path that accepts replies for this app's routes.
+
+Events wait in the outbox, `private/cloud/outbox.json`:
+
+- **Bounded.** At most 1024 events and 1 MiB. Each event expires after 24 hours.
+- **Persisted.** The file is written before an event is accepted, so waiting events survive a restart.
+- **Coalescing.** A new value of an attribute replaces the value still waiting for that route and attribute. When the outbox is full, the oldest attribute values are dropped first. Important events are never dropped to make room: queuing one into a full outbox fails with [`OUTBOX_FULL`](../reference/errors.md#outbox_full).
+- **Sent in order.** Waiting events are sent oldest first as soon as the connection opens, then as they arrive. An event leaves the outbox once the API has answered. If the API does not answer, the event stays, and the client reconnects after a wait and tries again.
+
+Not there yet: the runtime does not put device events into the outbox, so today only command replies are sent.
+
+## Reconnecting and close codes
+
+| What happened | What the client does | `connection` |
+|---|---|---|
+| No network, TLS failure, no answer within 10 seconds, HTTP 5xx, the socket dropped, or close code 4503 (retry later) | Waits, then tries again | `offline` |
+| HTTP 401 when connecting | Refreshes the token; the first time, tries again at once | `connecting` |
+| Close code 4000: the gateway ends every connection after at most an hour | Reconnects at once | `connecting` |
+| Close code 4401: token no longer accepted | Refreshes the token and reconnects; stops after three in a row | `refused` after three |
+| Close code 4403, or HTTP 4xx other than 401 when connecting | Stops | `refused` |
+| Close code 4409: another connection for the same link replaced this one | Stops | `refused` |
+| The token service says the link is revoked | Removes the link and stops | `revoked` |
+
+The wait before a retry is random, between half and all of a ceiling that starts at one second and doubles after each failure, up to a minute. It starts again from one second after a successful connection. A connection that stopped as `refused` or `revoked` stays stopped until the settings or the link change, or the daemon restarts. The `connection` values are described in [checking the link](../guides/connect-to-port-os.md#check-the-link).
+
+## Unlinking and revocation
+
+`portos cloud unlink`, or `cloud/unlink` in the local API:
+
+1. Abandons a link still waiting for approval.
+2. Stops taking remote commands. Commands already running finish.
+3. Asks `{auth_url}/auth/revoke` (RFC 7009) to revoke the refresh token, which revokes the whole grant. `revokedAtServer` is `true` only if the token service answered HTTP 200.
+4. Removes the grant and the waiting events from the home, whether or not Port OS Cloud confirmed.
+5. Closes the connection.
+
+Local devices keep working. See [unlink](../guides/connect-to-port-os.md#unlink) for what to do when `revokedAtServer` is `false`.
+
+If the computer is removed from your account on the Port OS website instead, this computer finds out at its next token refresh: the link is removed and the connection shows `revoked`.
+
+## Not there yet
+
+- Port OS Cloud accepting this app's links at the gateway. Until then the connection is `refused`.
+- Declaring routes to Port OS Cloud. Publishing is only a local rule.
+- Sending device events. The outbox exists, but nothing fills it.
+- Messages from the device over the socket. Replies use `POST /messages` only.
+- Images for Port OS Cloud by URL. The media relay is not built; a remote caller must ask for inline (`BASE64`) images. See [computer use](computer-use.md#snapshots-and-media).
+- Keeping the link in the operating system's key store.

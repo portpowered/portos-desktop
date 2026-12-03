@@ -46,7 +46,15 @@ portos cloud link                         # shows a code to approve on the Port 
 portos plugin install philips-hue
 ```
 
-The [CLI guide](docs/guides/cli.md) covers commands, exit codes, the daemon, embedding with `app-server` and MCP setup. The [Philips Hue guide](docs/guides/philips-hue.md) sets up local control of Hue lights; until packaged plugins arrive it installs the plugin from this repository. To connect your own devices, [write a plugin in Python](docs/guides/plugin-authoring.md). To run Port OS in the background, see [running as a daemon or service](docs/guides/run-as-daemon.md); to link this computer to your account, [connect to Port OS Cloud](docs/guides/connect-to-port-os.md); before removing it, read [uninstalling and your data](docs/guides/uninstall-and-data.md). The [error reference](docs/reference/errors.md) explains every typed error.
+## Documentation
+
+- **Get started:** [install the CLI archive](docs/guides/install-cli-archive.md), then the [CLI guide](docs/guides/cli.md): commands, exit codes, the daemon and policy.
+- **Run it:** [as a daemon or service](docs/guides/run-as-daemon.md), [embedded in another program](docs/guides/embed-app-server.md), or [from Codex or Claude Code](docs/guides/local-mcp-codex-claude.md) over local MCP.
+- **Connect devices:** the [Philips Hue guide](docs/guides/philips-hue.md) sets up local control of Hue lights (until packaged plugins arrive it installs the plugin from this repository); to connect your own devices, [write a plugin in Python](docs/guides/plugin-authoring.md).
+- **Port OS Cloud:** [link this computer to your account](docs/guides/connect-to-port-os.md).
+- **Keep it running:** [upgrade](docs/guides/upgrade.md), [troubleshoot](docs/guides/troubleshooting.md), and before removing it, read [uninstalling and your data](docs/guides/uninstall-and-data.md).
+- **How it works:** [overview](docs/how-it-works/overview.md), [plugins](docs/how-it-works/plugins.md), [configuration](docs/how-it-works/configuration.md), [the cloud connection](docs/how-it-works/cloud-connection.md) and [computer use](docs/how-it-works/computer-use.md).
+- **Reference:** [CLI](docs/reference/cli.md), [configuration](docs/reference/config.md), [errors](docs/reference/errors.md), [local API](docs/reference/local-api.md) and [plugin protocol](docs/reference/plugin-protocol.md).
 
 ## Building from source
 

@@ -19,7 +19,7 @@ The protocol version is `1`. The host refuses a worker that answers `initialize`
 1. The host sends `initialize`; the worker answers with its protocol version.
 2. The host sends the `initialized` notification.
 3. The host sends `instance/start` with the instance's settings, then `routes/enumerate`. Both must answer within the manifest's `execution.startup_timeout_ms`.
-4. The instance is running. The host sends `message/dispatch`, `attributes/query` and `instance/health`. The worker sends `routes/changed` and `attributes/changed`, and may ask for `secret/get`, `media/create` and `media/commit`.
+4. The instance is running. The host sends `message/dispatch` and `attributes/query`. The worker sends `routes/changed` and `attributes/changed`, and may ask for `secret/get`, `media/create` and `media/commit`.
 5. To stop, the host sends `instance/stop`, then `shutdown`, then closes stdin. A worker that has not exited within `execution.shutdown_timeout_ms` is killed.
 
 A worker that exits while a command is running makes that command `OUTCOME_UNKNOWN`. The host restarts the worker with backoff, never replaying the command.
@@ -76,7 +76,7 @@ Host → worker, request, params `{instanceId}`. Stop the instance's work. It mu
 
 ### `instance/health`
 
-Host → worker, request, params `{instanceId}`, with a 5-second timeout.
+Host → worker, request, params `{instanceId}`, with a 5-second timeout. Reserved: the SDKs answer it, but the host does not send it yet.
 
 | Result field | Type | Meaning |
 |---|---|---|

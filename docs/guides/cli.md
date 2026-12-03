@@ -2,18 +2,18 @@
 
 `portos` is one binary. It is the background daemon, the administration CLI, an embedded app-server for other programs, and a local MCP server for AI coding tools. This guide covers all four.
 
-> **Status (M1–M2 development builds).** Everything here works in development builds. Not available yet: Port OS Cloud accepting this app's links at the device gateway (the daemon connects, but reports `refused` until Port OS Cloud supports it; see [connecting to Port OS Cloud](connect-to-port-os.md)), Windows service registration (M10), installers (M4), built-in Port OS release keys, the native computer-use backend (the bundled plugin currently ships a deterministic `fake` backend for testing), and the managed Python runtime (M6; Python plugins run with the system Python for development). Commands for those features return a clear error.
+> **Status (M1–M2 development builds).** Everything here works in development builds. Not available yet: Port OS Cloud accepting this app's links at the device gateway (the daemon connects, but reports `refused` until Port OS Cloud supports it; see [connecting to Port OS Cloud](connect-to-port-os.md)), the Windows system service (a per-user logon task works now; see [running as a daemon or service](run-as-daemon.md)), installers (M4), built-in Port OS release keys, the native computer-use backend (the bundled plugin currently ships a deterministic `fake` backend for testing), and the managed Python runtime (M6; Python plugins run with the system Python for development). Commands for those features return a clear error.
 
 ## Install
 
 Until signed packages exist, build from source (see [CONTRIBUTING.md](../../CONTRIBUTING.md)):
 
 ```sh
-cargo build --release
+cargo build --workspace --release
 # binaries: target/release/portos and target/release/portos-computer-use-worker
 ```
 
-To make the standalone archive that releases will publish, run `python scripts/package.py` after the build. It writes `dist/portos-<version>-<platform>.zip` on Windows, or `.tar.gz` elsewhere, and records its checksum in `dist/SHA256SUMS`; `python scripts/package.py --verify dist` checks every archive there against that file. The archive holds `portos` and, under `plugins/computer-use/`, the bundled plugin, ready for `portos plugin install --from`. It is unsigned, so plugins from it load only with `allow_unsigned = true`, as below.
+To make the standalone archive that releases will publish, run `python scripts/package.py` after the build; the [archive install guide](install-cli-archive.md) installs it. It writes `dist/portos-<version>-<platform>.zip` on Windows, or `.tar.gz` elsewhere, and records its checksum in `dist/SHA256SUMS`; `python scripts/package.py --verify dist` checks every archive there against that file. The archive holds `portos` and, under `plugins/computer-use/`, the bundled plugin, ready for `portos plugin install --from`. It is unsigned, so plugins from it load only with `allow_unsigned = true`, as below.
 
 The build also produces `portos-computer-use-helper`. Until the native user-session helper ships, it serves only the fake backend (`--backend fake`, optionally registering a login session with the broker via `--session`) and is used by tests.
 
@@ -192,7 +192,7 @@ The plugin's `computer-use` messages are:
 - **Sessions:** `start-session` and `end-session`.
 - **Targets:** `list-applications`, `list-windows`, `observe`, `launch-application` and `focus-window`. Launching takes an allowed app ID, never a path or arguments.
 - **Input:** `click` (left, right or middle, `clickCount` 1–3), `move-pointer`, `drag` (a `path` of 2–64 positions), `scroll` (`deltaX`/`deltaY` in lines, up to 100; positive is right and down), `press-key`, `type-text`, `perform-element-action` (an action the element lists) and `set-element-value`.
-- **Waiting:** `wait` (`durationMs` up to 10000). It does not block other messages, and it fails if the session ends meanwhile.
+- **Waiting:** `wait` (`durationMs` up to 10000). It fails if the session ends meanwhile. The plugin holds no lock while waiting, but the runtime runs messages to one route one at a time, so other messages to the computer wait until it ends.
 
 Every input message needs the `observationId` of a recent `observe` of the same window, and positions are pixels in that capture. Input from all sessions on a computer is applied one message at a time, in the order it arrives. A backend that cannot do an operation does not list it in `supported-operations`, and refuses it with `UNSUPPORTED_OPERATION`.
 

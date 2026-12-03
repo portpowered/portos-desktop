@@ -1,0 +1,86 @@
+# Releasing Port OS Desktop
+
+The runbook for one release. It carries out the checklist in the [release plan](../release-plan.md#5-release-checklist-per-release); open a "Release" issue from `.github/ISSUE_TEMPLATE/release.md` and tick it as you go. What is not set up yet is marked **Not set up**, and the release cannot be published to customers until it is.
+
+Every step below runs locally as well as in CI. The scripts need Python 3.9 or later and the standard library only.
+
+## 1. Prepare the version
+
+1. Set the version in `[workspace.package]` in `Cargo.toml`, and let cargo update `Cargo.lock` (`cargo build --workspace`). Never edit `Cargo.lock` by hand.
+2. In `CHANGELOG.md`, rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` and start a new empty `## [Unreleased]` above it. The section needs:
+   - `### Security and privacy`: every change to permissions, data retention, network behaviour or cloud sharing (release plan §7);
+   - `### Upgrade notes`: what someone upgrading from the previous release must know or do. The first release has none.
+3. Check the docs inventory: `scripts/release-gates.json` lists, under `docs.notWritten`, every document the train needs that is not written yet. Remove an entry once its document exists, and agree the rest with the docs owner.
+4. Check the tag before you push it:
+
+   ```sh
+   python scripts/release.py check-tag vX.Y.Z
+   python scripts/release.py notes X.Y.Z
+   ```
+
+5. Merge the change to `main` with the usual review.
+
+## 2. Tag and build
+
+Push an annotated tag on the merged commit:
+
+```sh
+git tag -a vX.Y.Z -m "Port OS Desktop X.Y.Z"
+git push origin vX.Y.Z
+```
+
+The tag starts `.github/workflows/release.yml`, once. Do not re-run it for the same tag; fix the problem and release a new version instead. It:
+
+1. checks the tag and the changelog;
+2. on Windows, macOS and Linux runners, runs the Rust and Python tests on the tagged commit, builds the release archive, the macOS `.pkg`, the `.deb` (when the `PORTOS_DEB_MAINTAINER` repository variable is set) and one CycloneDX SBOM per target, and records each gate's result;
+3. merges the targets' files and `SHA256SUMS`, writes the docs snapshot (`portos-X.Y.Z-docs.tar.gz`) and the unsigned build provenance (`provenance.intoto.json`);
+4. writes `evidence.json`, which fails the run on a missing, skipped or failed gate, a missing archive, SBOM or provenance, or incomplete release docs;
+5. writes `release.json`, the update metadata, and the Homebrew and winget manifests (winget only when `PORTOS_WINGET_IDENTIFIER` and `PORTOS_WINGET_PUBLISHER` are set);
+6. creates a **draft** pre-release with the changelog section as its notes.
+
+Nothing is published by the workflow.
+
+The MSI is not built by the workflow, because the runners have no WiX toolset. Where WiX is installed, build it from a release build of the tagged commit with `python scripts/package_msi.py --profile release --manufacturer <name> --out <dir>`, which adds its line to `<dir>/SHA256SUMS`; the publisher name is passed in, never assumed. Merge it into the release files, then rerun `release.py provenance` and `manifest` so both cover it. **Not set up:** a runner with WiX.
+
+## 3. Review the evidence
+
+Download the `evidence` artifact from the workflow run and check:
+
+- `"passed": true`, and `problems` is empty;
+- every target has its archive and SBOM, and `provenance` names the commit you tagged;
+- every entry under `notShipped` is something this release does not advertise (test plan R08);
+- `docs` has `releaseNotes`, `upgradeNotes` and `snapshot`, and you accept each `notWritten` entry for this release.
+
+To reproduce a check locally, download the draft's files into a directory and run:
+
+```sh
+python scripts/package.py --verify <dir>
+python scripts/release.py manifest <dir> --gates <gates-dir> --commit <sha> --version X.Y.Z
+```
+
+## 4. Sign
+
+**Not set up.** No release signing key, code-signing certificate or notarization account exists yet. When they do, in the protected signing environment and never on a developer machine or a pull-request runner:
+
+- sign the archives and installers, and notarize the macOS package;
+- sign the exact bytes of `release.json` with the release key into `release.json.sig`, and attach both; `portos update --from <dir>` on the previous release's binary must accept them;
+- sign the SBOMs and `provenance.intoto.json` with the other artifacts.
+
+Until then, release builds cannot update themselves (`portos update` trusts only signed metadata) and the draft must stay a pre-release.
+
+## 5. Approve and publish
+
+1. Record the approver in the release issue and in the archived evidence.
+2. Publish the draft. Publishing promotes the same files; never rebuild for promotion.
+3. Open the Homebrew tap and winget-pkgs pull requests from the `package-manager-manifests` artifact once the install tests pass. **Not set up:** the tap repository, the registered winget publisher identity and the signed APT repository.
+4. Update the website download page.
+
+## 6. After the release
+
+- Run the post-release smoke test: a fresh install on clean VMs following the published install guide (test plan R07).
+- Archive `evidence.json` with the release.
+- Announce it, and update the support runbook for any new failure modes.
+
+## Rolling back
+
+Archive installs go back with `portos update --rollback` (see the [upgrade guide](../guides/upgrade.md)). A bad release is withdrawn by re-promoting the previous stable files, never by rebuilding them; see the [release plan](../release-plan.md#8-rollback-and-incident-response). Neither re-enables remote control or widens permissions.
