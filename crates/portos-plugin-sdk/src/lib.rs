@@ -10,12 +10,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use portos_domain::protocol::{
-    AttributesChanged, AttributesQueryParams, DispatchParams, DispatchResult, HealthResult, HealthStatus,
-    InitializeParams, InitializeResult, InstanceRef, InstanceStartParams, PROTOCOL_VERSION, RoutesChanged,
-    RoutesEnumerateResult, SecretGetParams, methods,
+    AttributesChanged, AttributesQueryParams, DispatchParams, DispatchResult, HealthResult, HealthStatus, InitializeParams,
+    InitializeResult, InstanceRef, InstanceStartParams, PROTOCOL_VERSION, RoutesChanged, RoutesEnumerateResult, SecretGetParams, methods,
 };
-pub use portos_jsonrpc::{RpcError, error_codes};
 use portos_jsonrpc::{BoxFuture, CallError, Handler, Limits, Peer};
+pub use portos_jsonrpc::{RpcError, error_codes};
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
 
@@ -34,12 +33,7 @@ impl Context {
 
     /// Reports observed attribute values (coalescible snapshot).
     pub async fn publish_attributes(&self, native_id: &str, revision: u64, attributes: Map<String, Value>) {
-        let change = AttributesChanged {
-            instance_id: self.instance_id.clone(),
-            native_id: native_id.to_owned(),
-            revision,
-            attributes,
-        };
+        let change = AttributesChanged { instance_id: self.instance_id.clone(), native_id: native_id.to_owned(), revision, attributes };
         if let Ok(v) = serde_json::to_value(change) {
             let _ = self.peer.notify(methods::ATTRIBUTES_CHANGED, v).await;
         }
@@ -67,10 +61,7 @@ impl Context {
             .request(methods::SECRET_GET, json!(params), Some(Duration::from_secs(10)))
             .await
             .map_err(CallError::into_rpc_error)?;
-        v.get("value")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-            .ok_or_else(|| RpcError::internal("malformed secret/get result"))
+        v.get("value").and_then(Value::as_str).map(str::to_owned).ok_or_else(|| RpcError::internal("malformed secret/get result"))
     }
 }
 
@@ -86,10 +77,7 @@ pub trait Plugin: Send + Sync + 'static {
     /// Performs one canonical message against one native route.
     fn dispatch(&self, params: DispatchParams) -> impl Future<Output = Result<DispatchResult, RpcError>> + Send;
 
-    fn query_attributes(
-        &self,
-        _params: AttributesQueryParams,
-    ) -> impl Future<Output = Result<Map<String, Value>, RpcError>> + Send {
+    fn query_attributes(&self, _params: AttributesQueryParams) -> impl Future<Output = Result<Map<String, Value>, RpcError>> + Send {
         async { Err(RpcError::new(error_codes::UNSUPPORTED, "attributes/query is not supported by this plugin")) }
     }
 
@@ -151,12 +139,14 @@ impl<P: Plugin> Handler for SdkHandler<P> {
         }
         let needs_binding = matches!(
             method.as_str(),
-            methods::INSTANCE_STOP | methods::INSTANCE_HEALTH | methods::ROUTES_ENUMERATE | methods::ATTRIBUTES_QUERY | methods::MESSAGE_DISPATCH
+            methods::INSTANCE_STOP
+                | methods::INSTANCE_HEALTH
+                | methods::ROUTES_ENUMERATE
+                | methods::ATTRIBUTES_QUERY
+                | methods::MESSAGE_DISPATCH
         );
-        if needs_binding {
-            if let Err(e) = self.bound(&params) {
-                return Box::pin(async move { Err(e) });
-            }
+        if needs_binding && let Err(e) = self.bound(&params) {
+            return Box::pin(async move { Err(e) });
         }
         Box::pin(async move {
             match method.as_str() {
@@ -171,7 +161,11 @@ impl<P: Plugin> Handler for SdkHandler<P> {
                     if let Ok(mut s) = state.lock() {
                         s.initialized = true;
                     }
-                    to_value(&InitializeResult { protocol_version: PROTOCOL_VERSION, plugin_version: version, max_concurrent_requests: None })
+                    to_value(&InitializeResult {
+                        protocol_version: PROTOCOL_VERSION,
+                        plugin_version: version,
+                        max_concurrent_requests: None,
+                    })
                 }
                 methods::PLUGIN_DESCRIBE => Ok(json!({ "pluginVersion": version })),
                 methods::INSTANCE_START => {

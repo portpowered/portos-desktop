@@ -43,17 +43,31 @@ async fn observe_click_observe_loop() {
     let button = o1["elements"].as_array().unwrap().iter().find(|el| el["name"] == "Increment").unwrap()["elementId"].clone();
 
     // Semantic press, then a coordinate click on the same button.
-    let r = e.computer_use("click", &json!({"sessionId": sid, "observationId": o1["observationId"], "target": target(), "elementId": button})).await.unwrap();
+    let r = e
+        .computer_use("click", &json!({"sessionId": sid, "observationId": o1["observationId"], "target": target(), "elementId": button}))
+        .await
+        .unwrap();
     assert_eq!(r["status"], "executed");
     let pos = json!({"x": 20, "y": 20});
-    e.computer_use("click", &json!({"sessionId": sid, "observationId": o1["observationId"], "target": target(), "position": pos})).await.unwrap();
+    e.computer_use("click", &json!({"sessionId": sid, "observationId": o1["observationId"], "target": target(), "position": pos}))
+        .await
+        .unwrap();
     assert_eq!(fake.with_state(|s| s.counter), 2);
 
     // Type into the field.
     let field = json!({"x": 20, "y": 60});
-    e.computer_use("click", &json!({"sessionId": sid, "observationId": o1["observationId"], "target": target(), "position": field})).await.unwrap();
-    e.computer_use("type-text", &json!({"sessionId": sid, "observationId": o1["observationId"], "target": target(), "text": "hi!"})).await.unwrap();
-    e.computer_use("press-key", &json!({"sessionId": sid, "observationId": o1["observationId"], "target": target(), "keys": ["Backspace"]})).await.unwrap();
+    e.computer_use("click", &json!({"sessionId": sid, "observationId": o1["observationId"], "target": target(), "position": field}))
+        .await
+        .unwrap();
+    e.computer_use("type-text", &json!({"sessionId": sid, "observationId": o1["observationId"], "target": target(), "text": "hi!"}))
+        .await
+        .unwrap();
+    e.computer_use(
+        "press-key",
+        &json!({"sessionId": sid, "observationId": o1["observationId"], "target": target(), "keys": ["Backspace"]}),
+    )
+    .await
+    .unwrap();
     assert_eq!(fake.with_state(|s| s.text.clone()), "hi");
 
     // The next observation shows the new state (different image).
@@ -69,16 +83,27 @@ async fn stale_observations_are_rejected_and_nothing_is_applied() {
     let o = observe(&e, &sid).await;
     fake.move_window();
     let err = e
-        .computer_use("click", &json!({"sessionId": sid, "observationId": o["observationId"], "target": target(), "position": {"x": 20, "y": 20}}))
+        .computer_use(
+            "click",
+            &json!({"sessionId": sid, "observationId": o["observationId"], "target": target(), "position": {"x": 20, "y": 20}}),
+        )
         .await
         .unwrap_err();
     assert_eq!(reason(&err), "STALE_OBSERVATION");
     assert_eq!(fake.with_state(|s| s.counter), 0);
-    let err = e.computer_use("click", &json!({"sessionId": sid, "observationId": "obs-nope", "target": target(), "position": {"x": 1, "y": 1}})).await.unwrap_err();
+    let err = e
+        .computer_use("click", &json!({"sessionId": sid, "observationId": "obs-nope", "target": target(), "position": {"x": 1, "y": 1}}))
+        .await
+        .unwrap_err();
     assert_eq!(reason(&err), "STALE_OBSERVATION");
     // A fresh observation works again.
     let o = observe(&e, &sid).await;
-    e.computer_use("click", &json!({"sessionId": sid, "observationId": o["observationId"], "target": target(), "position": {"x": 20, "y": 20}})).await.unwrap();
+    e.computer_use(
+        "click",
+        &json!({"sessionId": sid, "observationId": o["observationId"], "target": target(), "position": {"x": 20, "y": 20}}),
+    )
+    .await
+    .unwrap();
     assert_eq!(fake.with_state(|s| s.counter), 1);
 }
 

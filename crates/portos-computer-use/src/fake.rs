@@ -142,7 +142,13 @@ impl ComputerBackend for FakeBackend {
     }
 
     async fn capture_display(&self) -> BackendResult<NativeObservation> {
-        Ok(self.with_state(|s| NativeObservation { window: None, width: W, height: H, png: png_rgb(W, H, &Self::render(s)), elements: vec![] }))
+        Ok(self.with_state(|s| NativeObservation {
+            window: None,
+            width: W,
+            height: H,
+            png: png_rgb(W, H, &Self::render(s)),
+            elements: vec![],
+        }))
     }
 
     async fn act(&self, action: ValidatedAction) -> BackendResult<()> {

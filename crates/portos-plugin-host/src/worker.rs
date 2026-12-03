@@ -2,9 +2,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use portos_domain::protocol::{
-    AttributesChanged, AttributesQueryParams, DispatchParams, DispatchResult, HealthResult,
-    InitializeParams, InitializeResult, InstanceRef, InstanceStartParams, PROTOCOL_VERSION,
-    RoutesChanged, RoutesEnumerateResult, SecretGetParams, methods,
+    AttributesChanged, AttributesQueryParams, DispatchParams, DispatchResult, HealthResult, InitializeParams, InitializeResult,
+    InstanceRef, InstanceStartParams, PROTOCOL_VERSION, RoutesChanged, RoutesEnumerateResult, SecretGetParams, methods,
 };
 use portos_jsonrpc::{BoxFuture, CallError, Handler, Peer, RpcError, error_codes};
 use serde::Serialize;
@@ -17,10 +16,21 @@ use crate::spawn::{Spawner, WorkerProcess, WorkerSpec};
 /// Events a worker generation reports to the runtime.
 #[derive(Debug, Clone, PartialEq)]
 pub enum WorkerEvent {
-    RoutesChanged { instance_id: String, generation_id: String, revision: u64 },
-    AttributesChanged { instance_id: String, generation_id: String, change: AttributesChanged },
+    RoutesChanged {
+        instance_id: String,
+        generation_id: String,
+        revision: u64,
+    },
+    AttributesChanged {
+        instance_id: String,
+        generation_id: String,
+        change: AttributesChanged,
+    },
     /// The worker's protocol stream closed (exit, crash or stop).
-    Exited { instance_id: String, generation_id: String },
+    Exited {
+        instance_id: String,
+        generation_id: String,
+    },
 }
 
 /// Resolves `secret/get` for a worker. The host has already checked the
@@ -126,11 +136,7 @@ impl Worker {
     pub async fn dispatch(&self, params: DispatchParams) -> Result<DispatchResult, RpcError> {
         let budget = Duration::from_millis(params.timeout_ms) + Duration::from_millis(500);
         let value = serde_json::to_value(&params).map_err(|e| RpcError::internal(e.to_string()))?;
-        let raw = self
-            .peer
-            .request(methods::MESSAGE_DISPATCH, value, Some(budget))
-            .await
-            .map_err(CallError::into_outcome_error)?;
+        let raw = self.peer.request(methods::MESSAGE_DISPATCH, value, Some(budget)).await.map_err(CallError::into_outcome_error)?;
         decode(methods::MESSAGE_DISPATCH, raw)
     }
 
@@ -242,15 +248,18 @@ impl HostHandler {
 impl Handler for HostHandler {
     fn request(&self, _peer: Peer, method: String, params: Value) -> BoxFuture<Result<Value, RpcError>> {
         let result = match method.as_str() {
-            methods::SECRET_GET => serde_json::from_value::<SecretGetParams>(params)
-                .map_err(|e| RpcError::invalid_params(e.to_string()))
-                .and_then(|p| {
+            methods::SECRET_GET => {
+                serde_json::from_value::<SecretGetParams>(params).map_err(|e| RpcError::invalid_params(e.to_string())).and_then(|p| {
                     self.check_binding(&p.instance_id)?;
                     if !self.allowed_secrets.contains(&p.name) {
-                        return Err(RpcError::new(error_codes::DENIED, format!("secret {:?} is not declared in the plugin manifest", p.name)));
+                        return Err(RpcError::new(
+                            error_codes::DENIED,
+                            format!("secret {:?} is not declared in the plugin manifest", p.name),
+                        ));
                     }
                     self.secrets.get(&p.instance_id, &p.name).map(|v| json!({ "value": v }))
-                }),
+                })
+            }
             methods::MESSAGE_PUBLISH => Err(RpcError::new(
                 error_codes::UNSUPPORTED,
                 "message/publish needs the durable event outbox, which arrives with the device client (M3)",

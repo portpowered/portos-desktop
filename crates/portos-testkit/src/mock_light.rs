@@ -57,17 +57,14 @@ impl Plugin for MockLight {
             return Err(RpcError::new(error_codes::INVALID_CONFIG, "fail_start requested by test config"));
         }
         let lights: Vec<(String, String)> = match cfg.get("lights").and_then(Value::as_array) {
-            Some(list) => list
-                .iter()
-                .filter_map(|l| Some((l.get("id")?.as_str()?.to_owned(), l.get("name")?.as_str()?.to_owned())))
-                .collect(),
+            Some(list) => {
+                list.iter().filter_map(|l| Some((l.get("id")?.as_str()?.to_owned(), l.get("name")?.as_str()?.to_owned()))).collect()
+            }
             None => vec![("living-room".into(), "Living room".into()), ("kitchen".into(), "Kitchen".into())],
         };
         let state_file = PathBuf::from(&params.data_directory).join("state.json");
-        let saved: BTreeMap<String, bool> = std::fs::read_to_string(&state_file)
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default();
+        let saved: BTreeMap<String, bool> =
+            std::fs::read_to_string(&state_file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
         let power = lights.iter().map(|(id, _)| (id.clone(), saved.get(id).copied().unwrap_or(true))).collect();
         let started = Started {
             ctx,

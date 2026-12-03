@@ -23,11 +23,8 @@ fn env() -> Env {
     // In-memory workers ignore the executable, but the loader verifies it.
     th.install_mock_light(&std::env::current_exe().unwrap());
     let spawner = Arc::new(InMemorySpawner::default());
-    let deps = RuntimeDeps {
-        spawner: spawner.clone(),
-        secrets: Arc::new(FileSecrets::new(&th.home)),
-        ids: Arc::new(SequentialIds::default()),
-    };
+    let deps =
+        RuntimeDeps { spawner: spawner.clone(), secrets: Arc::new(FileSecrets::new(&th.home)), ids: Arc::new(SequentialIds::default()) };
     let rt = Runtime::open(th.home.clone(), deps).unwrap();
     Env { th, spawner, rt }
 }
@@ -116,7 +113,7 @@ async fn config_changes_replace_disable_and_remove() {
     // Disabled: stopped but still listed.
     e.th.add_mock_instance("lights", "enabled = false\n");
     e.rt.reconcile(None).await.unwrap();
-    assert!(e.rt.routes().await.is_empty());
+    assert_eq!(e.rt.routes().await, [] as [portos_domain::Route; 0]);
     assert_eq!(e.rt.instances().await[0].status, InstanceStatus::Stopped);
 
     // Removed: gone.
@@ -199,7 +196,11 @@ async fn one_shot_starts_only_requested_instances() {
 #[tokio::test]
 async fn installation_id_is_stable() {
     let th = TestHome::new();
-    let deps = || RuntimeDeps { spawner: Arc::new(InMemorySpawner::default()), secrets: Arc::new(FileSecrets::new(&th.home)), ids: Arc::new(UuidIds) };
+    let deps = || RuntimeDeps {
+        spawner: Arc::new(InMemorySpawner::default()),
+        secrets: Arc::new(FileSecrets::new(&th.home)),
+        ids: Arc::new(UuidIds),
+    };
     let a = Runtime::open(th.home.clone(), deps()).unwrap().installation_id().to_owned();
     let b = Runtime::open(th.home.clone(), deps()).unwrap().installation_id().to_owned();
     assert_eq!(a, b);

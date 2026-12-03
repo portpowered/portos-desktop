@@ -43,9 +43,7 @@ fn fixture(allow_unsigned: bool) -> Fixture {
 }
 
 fn instance(id: &str, extra: &str) -> String {
-    format!(
-        "schema_version = 1\n[instance]\nid = \"{id}\"\nplugin = \"mock-light\"\nversion = \"0.1.0\"\n{extra}"
-    )
+    format!("schema_version = 1\n[instance]\nid = \"{id}\"\nplugin = \"mock-light\"\nversion = \"0.1.0\"\n{extra}")
 }
 
 fn write_instance(f: &Fixture, file: &str, body: &str) {

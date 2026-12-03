@@ -66,7 +66,9 @@ impl Client {
             }
         }
         if !matches!(need, Need::Nothing) {
-            eprintln!("hint: no daemon is running, so a temporary runtime handled this command; run `portos daemon` for faster repeated use");
+            eprintln!(
+                "hint: no daemon is running, so a temporary runtime handled this command; run `portos daemon` for faster repeated use"
+            );
         }
         let api = LocalApi::new(runtime.clone(), CancellationToken::new());
         Ok(Self::Ephemeral { runtime, api, _lock: lock })
@@ -78,9 +80,10 @@ impl Client {
 
     pub async fn call(&self, method: &str, params: Value) -> Result<Value, RpcError> {
         match self {
-            Self::Daemon(peer) => peer.request(method, params, Some(IPC_TIMEOUT)).await.map_err(|e| {
-                if method == "message/dispatch" { e.into_outcome_error() } else { CallError::into_rpc_error(e) }
-            }),
+            Self::Daemon(peer) => peer
+                .request(method, params, Some(IPC_TIMEOUT))
+                .await
+                .map_err(|e| if method == "message/dispatch" { e.into_outcome_error() } else { CallError::into_rpc_error(e) }),
             Self::Ephemeral { api, .. } => api.call(method, params).await,
         }
     }
@@ -98,9 +101,13 @@ async fn daemon(home: &Home) -> Result<Option<Peer>, Failure> {
     let Some(peer) = ipc::connect(home).await.map_err(|e| Failure::new(exit::FAILURE, format!("cannot reach the daemon: {e}")))? else {
         return Ok(None);
     };
-    peer.request("initialize", json!({"clientInfo": {"name": "portos-cli", "version": env!("CARGO_PKG_VERSION")}}), Some(Duration::from_secs(10)))
-        .await
-        .map_err(|e| Failure::new(exit::FAILURE, format!("daemon did not answer: {e}")))?;
+    peer.request(
+        "initialize",
+        json!({"clientInfo": {"name": "portos-cli", "version": env!("CARGO_PKG_VERSION")}}),
+        Some(Duration::from_secs(10)),
+    )
+    .await
+    .map_err(|e| Failure::new(exit::FAILURE, format!("daemon did not answer: {e}")))?;
     Ok(Some(peer))
 }
 

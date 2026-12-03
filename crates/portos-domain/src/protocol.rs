@@ -166,10 +166,8 @@ mod tests {
 
     #[test]
     fn initialize_tolerates_unknown_fields() {
-        let r: InitializeResult = serde_json::from_value(
-            json!({"protocolVersion":1,"pluginVersion":"0.1.0","maxConcurrentRequests":8,"future":true}),
-        )
-        .unwrap();
+        let r: InitializeResult =
+            serde_json::from_value(json!({"protocolVersion":1,"pluginVersion":"0.1.0","maxConcurrentRequests":8,"future":true})).unwrap();
         assert_eq!(r.max_concurrent_requests, Some(8));
     }
 }

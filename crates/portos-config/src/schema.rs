@@ -29,10 +29,10 @@ fn check(schema: &Value, value: &Value, path: &str, errors: &mut Vec<String>) {
             return;
         }
     }
-    if let Some(options) = schema.get("enum").and_then(Value::as_array) {
-        if !options.contains(value) {
-            errors.push(format!("{at}: must be one of {}", Value::Array(options.clone())));
-        }
+    if let Some(options) = schema.get("enum").and_then(Value::as_array)
+        && !options.contains(value)
+    {
+        errors.push(format!("{at}: must be one of {}", Value::Array(options.clone())));
     }
     match value {
         Value::Object(obj) => {
@@ -63,28 +63,28 @@ fn check(schema: &Value, value: &Value, path: &str, errors: &mut Vec<String>) {
         }
         Value::Number(n) => {
             let x = n.as_f64().unwrap_or(f64::NAN);
-            if let Some(min) = schema.get("minimum").and_then(Value::as_f64) {
-                if x < min {
-                    errors.push(format!("{at}: must be >= {min}"));
-                }
+            if let Some(min) = schema.get("minimum").and_then(Value::as_f64)
+                && x < min
+            {
+                errors.push(format!("{at}: must be >= {min}"));
             }
-            if let Some(max) = schema.get("maximum").and_then(Value::as_f64) {
-                if x > max {
-                    errors.push(format!("{at}: must be <= {max}"));
-                }
+            if let Some(max) = schema.get("maximum").and_then(Value::as_f64)
+                && x > max
+            {
+                errors.push(format!("{at}: must be <= {max}"));
             }
         }
         Value::String(s) => {
             let len = s.chars().count() as u64;
-            if let Some(min) = schema.get("minLength").and_then(Value::as_u64) {
-                if len < min {
-                    errors.push(format!("{at}: must be at least {min} characters"));
-                }
+            if let Some(min) = schema.get("minLength").and_then(Value::as_u64)
+                && len < min
+            {
+                errors.push(format!("{at}: must be at least {min} characters"));
             }
-            if let Some(max) = schema.get("maxLength").and_then(Value::as_u64) {
-                if len > max {
-                    errors.push(format!("{at}: must be at most {max} characters"));
-                }
+            if let Some(max) = schema.get("maxLength").and_then(Value::as_u64)
+                && len > max
+            {
+                errors.push(format!("{at}: must be at most {max} characters"));
             }
         }
         _ => {}
@@ -137,11 +137,8 @@ mod tests {
                 "lights": {"type": "array", "items": {"type": "object", "required": ["id"]}}
             }
         });
-        assert!(validate_against_schema(&schema, &json!({"bridge_host": "h"})).is_empty());
-        let errs = validate_against_schema(
-            &schema,
-            &json!({"poll_seconds": 0, "mode": "c", "extra": 1, "lights": [{}]}),
-        );
+        assert_eq!(validate_against_schema(&schema, &json!({"bridge_host": "h"})), [] as [std::string::String; 0]);
+        let errs = validate_against_schema(&schema, &json!({"poll_seconds": 0, "mode": "c", "extra": 1, "lights": [{}]}));
         let text = errs.join("\n");
         assert!(text.contains("missing required key \"bridge_host\""), "{text}");
         assert!(text.contains("poll_seconds: must be >= 1"), "{text}");

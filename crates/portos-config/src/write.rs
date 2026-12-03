@@ -4,9 +4,7 @@ use std::path::Path;
 /// Writes a file atomically: temp file in the same directory, fsync, rename.
 /// Readers see either the old or the new content, never a partial file.
 pub fn atomic_write(path: &Path, contents: &[u8]) -> io::Result<()> {
-    let dir = path
-        .parent()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no parent"))?;
+    let dir = path.parent().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no parent"))?;
     std::fs::create_dir_all(dir)?;
     let file_name = path
         .file_name()

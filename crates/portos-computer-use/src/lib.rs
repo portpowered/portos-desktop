@@ -87,8 +87,7 @@ impl Settings {
             allowed_apps: cfg
                 .get("allowed_apps")
                 .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
-                .unwrap_or_default(),
+                .map_or_default(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect()),
             allow_display_capture: cfg.get("allow_display_capture").and_then(Value::as_bool) == Some(true),
             session_ttl: secs("session_ttl_seconds", 300),
             observation_ttl: secs("observation_ttl_seconds", 60),
@@ -189,7 +188,11 @@ impl<B: ComputerBackend> Engine<B> {
         }
         let data = encode::base64(png);
         if data.len() > MAX_INLINE_MEDIA {
-            return Err(fail(error_codes::UNSUPPORTED, "MEDIA_TOO_LARGE", format!("image is {} bytes; the inline limit is {MAX_INLINE_MEDIA}", data.len())));
+            return Err(fail(
+                error_codes::UNSUPPORTED,
+                "MEDIA_TOO_LARGE",
+                format!("image is {} bytes; the inline limit is {MAX_INLINE_MEDIA}", data.len()),
+            ));
         }
         Ok(json!({"mimeType": "image/png", "byteLength": png.len(), "data": data}))
     }
@@ -211,7 +214,11 @@ impl<B: ComputerBackend> Engine<B> {
     /// One `computer-use` message.
     pub async fn computer_use(&self, name: &str, body: &Value) -> Result<Value, RpcError> {
         if !self.backend.capabilities().operations.contains(&name) {
-            return Err(fail(error_codes::UNSUPPORTED, "UNSUPPORTED_OPERATION", format!("computer-use/{name} is not supported by this backend")));
+            return Err(fail(
+                error_codes::UNSUPPORTED,
+                "UNSUPPORTED_OPERATION",
+                format!("computer-use/{name} is not supported by this backend"),
+            ));
         }
         match name {
             "start-session" => self.start_session(body),
@@ -224,8 +231,11 @@ impl<B: ComputerBackend> Engine<B> {
             "list-applications" => {
                 let (_, s) = self.session(body).await?;
                 let apps = self.backend.applications().await.map_err(backend_error)?;
-                let list: Vec<Value> =
-                    apps.into_iter().filter(|a| s.allowed.contains(&a.app_id)).map(|a| json!({"appId": a.app_id, "name": a.name})).collect();
+                let list: Vec<Value> = apps
+                    .into_iter()
+                    .filter(|a| s.allowed.contains(&a.app_id))
+                    .map(|a| json!({"appId": a.app_id, "name": a.name}))
+                    .collect();
                 Ok(json!({"applications": list}))
             }
             "list-windows" => {
@@ -258,9 +268,16 @@ impl<B: ComputerBackend> Engine<B> {
             None => configured.clone(),
         };
         if allowed.is_empty() {
-            return Err(fail(error_codes::DENIED, "CONSENT_REQUIRED", "no applications are allowed; add them to allowed_apps in the instance config"));
+            return Err(fail(
+                error_codes::DENIED,
+                "CONSENT_REQUIRED",
+                "no applications are allowed; add them to allowed_apps in the instance config",
+            ));
         }
-        let ttl = body.get("ttlSeconds").and_then(Value::as_u64).map_or(self.settings.session_ttl, |s| Duration::from_secs(s).min(self.settings.session_ttl));
+        let ttl = body
+            .get("ttlSeconds")
+            .and_then(Value::as_u64)
+            .map_or(self.settings.session_ttl, |s| Duration::from_secs(s).min(self.settings.session_ttl));
         let mut sessions = self.sessions();
         if sessions.len() >= MAX_SESSIONS {
             return Err(fail(error_codes::OVERLOADED, "OVERLOADED", "too many computer-use sessions; end one first"));
@@ -347,7 +364,10 @@ impl<B: ComputerBackend> Engine<B> {
                 Input::TypeText(text.to_owned())
             }
             _ => {
-                let keys: Vec<String> = body.get("keys").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default();
+                let keys: Vec<String> = body
+                    .get("keys")
+                    .and_then(Value::as_array)
+                    .map_or_default(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect());
                 let ok = |k: &String| !k.is_empty() && k.len() <= 24 && k.chars().all(|c| c.is_ascii_alphanumeric() || "+-_".contains(c));
                 if keys.is_empty() || keys.len() > 8 || !keys.iter().all(ok) {
                     return Err(RpcError::invalid_params("keys must be 1-8 key names, e.g. [\"ctrl+a\"] or [\"Backspace\"]"));

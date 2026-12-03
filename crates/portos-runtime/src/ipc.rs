@@ -7,6 +7,8 @@
 //! DACL (owner, SYSTEM and administrators get write access). Peer identity
 //! and role checks land with the installed service (M4).
 
+#[cfg(windows)]
+use std::fmt::Write as _;
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,7 +29,10 @@ pub fn endpoint(home: &Home) -> String {
         let root = home.root().canonicalize().unwrap_or_else(|_| home.root().to_path_buf());
         let key = root.display().to_string().to_lowercase();
         let digest = Sha256::digest(key.as_bytes());
-        let hex: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
+        let hex = digest.iter().take(8).fold(String::new(), |mut s, b| {
+            let _ = write!(s, "{b:02x}");
+            s
+        });
         format!(r"\\.\pipe\portos-{hex}")
     }
     #[cfg(not(windows))]

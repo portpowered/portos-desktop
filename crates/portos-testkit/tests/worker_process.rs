@@ -1,6 +1,8 @@
 //! Process tests (test plan L2): the real plugin host against the real mock
 //! worker, both as a subprocess and in memory.
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -49,21 +51,18 @@ fn start_params(data_dir: &std::path::Path, config: Value) -> InstanceStartParam
 }
 
 fn turn(on: bool, route: &str) -> DispatchParams {
-    let msg: Message = MessageRef::parse(if on { "power/turn-on" } else { "power/turn-off" })
-        .unwrap()
-        .into_message("1.0", json!({}));
-    DispatchParams {
-        instance_id: "lights".into(),
-        local_route_id: route.into(),
-        dispatch_id: "d-1".into(),
-        timeout_ms: 5000,
-        message: msg,
-    }
+    let msg: Message = MessageRef::parse(if on { "power/turn-on" } else { "power/turn-off" }).unwrap().into_message("1.0", json!({}));
+    DispatchParams { instance_id: "lights".into(), local_route_id: route.into(), dispatch_id: "d-1".into(), timeout_ms: 5000, message: msg }
 }
 
-async fn start(spawner: &dyn Spawner, dir: &std::path::Path, config: Value) -> Result<(Worker, Vec<String>, mpsc::Receiver<WorkerEvent>), WorkerError> {
+async fn start(
+    spawner: &dyn Spawner,
+    dir: &std::path::Path,
+    config: Value,
+) -> Result<(Worker, Vec<String>, mpsc::Receiver<WorkerEvent>), WorkerError> {
     let (tx, rx) = mpsc::channel(64);
-    let (w, routes) = Worker::start(spawner, spec(dir.to_path_buf()), "gen-1".into(), start_params(dir, config), tx, Arc::new(NoSecrets)).await?;
+    let (w, routes) =
+        Worker::start(spawner, spec(dir.to_path_buf()), "gen-1".into(), start_params(dir, config), tx, Arc::new(NoSecrets)).await?;
     Ok((w, routes.routes.into_iter().map(|r| r.native_id).collect(), rx))
 }
 

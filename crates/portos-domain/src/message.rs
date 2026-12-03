@@ -46,11 +46,7 @@ impl MessageRef {
         if interface.is_empty() || name.is_empty() {
             return Err(err());
         }
-        let namespace = if interface.contains('/') {
-            interface.to_owned()
-        } else {
-            format!("{CAPABILITY_PREFIX}{interface}")
-        };
+        let namespace = if interface.contains('/') { interface.to_owned() } else { format!("{CAPABILITY_PREFIX}{interface}") };
         Ok(Self { namespace, name: name.to_owned(), version })
     }
 

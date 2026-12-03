@@ -1,5 +1,7 @@
 //! Documented exit codes (docs/guides/cli.md).
 
+use std::fmt::Write as _;
+
 use portos_jsonrpc::RpcError;
 
 pub const FAILURE: u8 = 1;
@@ -61,7 +63,7 @@ impl From<RpcError> for Failure {
             }
             if let Some(issues) = data.get("issues").and_then(|c| c.as_array()) {
                 for i in issues {
-                    message.push_str(&format!("\n  {}: {}", i["file"].as_str().unwrap_or(""), i["message"].as_str().unwrap_or("")));
+                    let _ = write!(message, "\n  {}: {}", i["file"].as_str().unwrap_or(""), i["message"].as_str().unwrap_or(""));
                 }
             }
         }

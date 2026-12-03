@@ -211,8 +211,8 @@ impl Runtime {
             .await
             .iter()
             .map(|(id, r)| {
-                let running = r.worker.is_some()
-                    || matches!(r.status, InstanceStatus::Starting | InstanceStatus::Backoff | InstanceStatus::Ready);
+                let running =
+                    r.worker.is_some() || matches!(r.status, InstanceStatus::Starting | InstanceStatus::Backoff | InstanceStatus::Ready);
                 (id.clone(), ObservedInstance { revision: r.desired.revision.clone(), running })
             })
             .collect()
@@ -224,16 +224,19 @@ impl Runtime {
         {
             let mut records = self.records.write().await;
             let restarts = records.get(&id).map_or(0, |r| r.restarts);
-            records.insert(id.clone(), Record {
-                desired: desired.clone(),
-                status: InstanceStatus::Starting,
-                generation: Some(generation.clone()),
-                worker: None,
-                routes: Vec::new(),
-                last_error: None,
-                restarts,
-                started_at: None,
-            });
+            records.insert(
+                id.clone(),
+                Record {
+                    desired: desired.clone(),
+                    status: InstanceStatus::Starting,
+                    generation: Some(generation.clone()),
+                    worker: None,
+                    routes: Vec::new(),
+                    last_error: None,
+                    restarts,
+                    started_at: None,
+                },
+            );
         }
         let manifest = &desired.plugin.manifest;
         let data_dir = self.home.instance_data_dir(&id);
@@ -264,15 +267,9 @@ impl Runtime {
             data_directory: data_dir.display().to_string(),
             config: desired.config.clone(),
         };
-        let started = Worker::start(
-            self.deps.spawner.as_ref(),
-            spec,
-            generation.clone(),
-            start,
-            self.events_tx.clone(),
-            self.deps.secrets.clone(),
-        )
-        .await;
+        let started =
+            Worker::start(self.deps.spawner.as_ref(), spec, generation.clone(), start, self.events_tx.clone(), self.deps.secrets.clone())
+                .await;
         let mut records = self.records.write().await;
         let Some(record) = records.get_mut(&id).filter(|r| r.generation.as_deref() == Some(generation.as_str())) else {
             // Superseded while starting (stopped or replaced): discard.
@@ -410,9 +407,7 @@ impl Runtime {
 
     async fn worker_for(&self, route: &Route) -> Result<(Arc<Worker>, bool, bool), RpcError> {
         let records = self.records.read().await;
-        let r = records
-            .get(&route.instance_id)
-            .ok_or_else(|| RpcError::new(error_codes::NOT_FOUND, "instance not running"))?;
+        let r = records.get(&route.instance_id).ok_or_else(|| RpcError::new(error_codes::NOT_FOUND, "instance not running"))?;
         let worker = r
             .worker
             .clone()
@@ -511,19 +506,16 @@ impl Runtime {
         match event {
             WorkerEvent::AttributesChanged { instance_id, generation_id, change } => {
                 let mut records = self.records.write().await;
-                if let Some(r) = records.get_mut(&instance_id).filter(|r| r.generation.as_deref() == Some(&generation_id)) {
-                    if let Some(route) = r.routes.iter_mut().find(|rt| rt.native_id == change.native_id) {
-                        route.attributes.extend(change.attributes);
-                    }
+                if let Some(r) = records.get_mut(&instance_id).filter(|r| r.generation.as_deref() == Some(&generation_id))
+                    && let Some(route) = r.routes.iter_mut().find(|rt| rt.native_id == change.native_id)
+                {
+                    route.attributes.extend(change.attributes);
                 }
             }
             WorkerEvent::RoutesChanged { instance_id, generation_id, .. } => {
                 let worker = {
                     let records = self.records.read().await;
-                    records
-                        .get(&instance_id)
-                        .filter(|r| r.generation.as_deref() == Some(&generation_id))
-                        .and_then(|r| r.worker.clone())
+                    records.get(&instance_id).filter(|r| r.generation.as_deref() == Some(&generation_id)).and_then(|r| r.worker.clone())
                 };
                 if let Some(worker) = worker {
                     match worker.enumerate_routes().await {
@@ -595,7 +587,13 @@ impl Runtime {
     }
 }
 
-fn info(inst: &DesiredInstance, status: InstanceStatus, generation_id: Option<String>, routes: usize, last_error: Option<String>) -> InstanceInfo {
+fn info(
+    inst: &DesiredInstance,
+    status: InstanceStatus,
+    generation_id: Option<String>,
+    routes: usize,
+    last_error: Option<String>,
+) -> InstanceInfo {
     InstanceInfo {
         id: inst.id().to_owned(),
         plugin: inst.spec.instance.plugin.clone(),
@@ -628,13 +626,11 @@ fn valid_routes(instance: &str, routes: Vec<WorkerRoute>) -> Vec<WorkerRoute> {
 
 fn installation_id(home: &Home) -> std::io::Result<String> {
     let path = home.installation_file();
-    if let Ok(text) = std::fs::read_to_string(&path) {
-        if let Some(id) = serde_json::from_str::<Value>(&text)
-            .ok()
-            .and_then(|v| v.get("installationId").and_then(Value::as_str).map(str::to_owned))
-        {
-            return Ok(id);
-        }
+    if let Ok(text) = std::fs::read_to_string(&path)
+        && let Some(id) =
+            serde_json::from_str::<Value>(&text).ok().and_then(|v| v.get("installationId").and_then(Value::as_str).map(str::to_owned))
+    {
+        return Ok(id);
     }
     let id = uuid::Uuid::new_v4().to_string();
     portos_config::atomic_write(&path, json!({ "installationId": id }).to_string().as_bytes())?;

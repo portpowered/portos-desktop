@@ -130,9 +130,10 @@ impl QueryParams {
             let q = q.to_lowercase();
             [&r.display_name, &r.local_route_id, &r.instance_id].iter().any(|s| s.to_lowercase().contains(&q))
         });
-        let iface_ok = self.interface.as_ref().is_none_or(|i| {
-            r.interfaces.iter().any(|x| x.name == *i || x.name.rsplit('/').next() == Some(i.as_str()))
-        });
+        let iface_ok = self
+            .interface
+            .as_ref()
+            .is_none_or(|i| r.interfaces.iter().any(|x| x.name == *i || x.name.rsplit('/').next() == Some(i.as_str())));
         text_ok && iface_ok
     }
 }

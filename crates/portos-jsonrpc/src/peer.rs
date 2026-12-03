@@ -12,9 +12,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::frame::{FrameError, read_frame};
-use crate::message::{
-    Id, Incoming, RpcError, encode_notification, encode_request, encode_response, error_codes,
-};
+use crate::message::{Id, Incoming, RpcError, encode_notification, encode_request, encode_response, error_codes};
 
 pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
 
@@ -50,12 +48,7 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Self {
-        Self {
-            max_frame_bytes: 1024 * 1024,
-            max_incoming_inflight: 32,
-            max_outgoing_inflight: 32,
-            outbound_queue: 256,
-        }
+        Self { max_frame_bytes: 1024 * 1024, max_incoming_inflight: 32, max_outgoing_inflight: 32, outbound_queue: 256 }
     }
 }
 
@@ -93,10 +86,9 @@ impl CallError {
     #[must_use]
     pub fn into_outcome_error(self) -> RpcError {
         match self {
-            CallError::Closed | CallError::Timeout => RpcError::new(
-                error_codes::OUTCOME_UNKNOWN,
-                format!("{self}; the command may or may not have taken effect"),
-            ),
+            CallError::Closed | CallError::Timeout => {
+                RpcError::new(error_codes::OUTCOME_UNKNOWN, format!("{self}; the command may or may not have taken effect"))
+            }
             other => other.into_rpc_error(),
         }
     }
@@ -127,13 +119,7 @@ impl Peer {
     /// Starts reader and writer tasks over the given streams.
     ///
     /// `prefix` scopes the IDs this side generates (`host`, `worker`, `client`).
-    pub fn spawn<R, W>(
-        reader: R,
-        writer: W,
-        prefix: impl Into<String>,
-        handler: Arc<dyn Handler>,
-        limits: Limits,
-    ) -> Peer
+    pub fn spawn<R, W>(reader: R, writer: W, prefix: impl Into<String>, handler: Arc<dyn Handler>, limits: Limits) -> Peer
     where
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
@@ -159,12 +145,7 @@ impl Peer {
     }
 
     /// Sends a request and waits for its terminal response.
-    pub async fn request(
-        &self,
-        method: &str,
-        params: Value,
-        timeout: Option<Duration>,
-    ) -> Result<Value, CallError> {
+    pub async fn request(&self, method: &str, params: Value, timeout: Option<Duration>) -> Result<Value, CallError> {
         if self.is_closed() {
             return Err(CallError::Closed);
         }
@@ -203,11 +184,7 @@ impl Peer {
         if self.is_closed() {
             return Err(CallError::Closed);
         }
-        self.inner
-            .out_tx
-            .send(encode_notification(method, &params))
-            .await
-            .map_err(|_| CallError::Closed)
+        self.inner.out_tx.send(encode_notification(method, &params)).await.map_err(|_| CallError::Closed)
     }
 
     #[must_use]
@@ -323,11 +300,10 @@ async fn dispatch_frame(peer: &Peer, handler: &Arc<dyn Handler>, slots: &Arc<Sem
     match Incoming::parse(frame) {
         Incoming::Response { id, result } => {
             let tx = peer.lock_pending().remove(&id.key());
-            match tx {
-                Some(tx) => {
-                    let _ = tx.send(result);
-                }
-                None => tracing::debug!(id = %id.key(), "dropping late or unknown response"),
+            if let Some(tx) = tx {
+                let _ = tx.send(result);
+            } else {
+                tracing::debug!(id = %id.key(), "dropping late or unknown response");
             }
         }
         Incoming::Request { id, method, params } => {

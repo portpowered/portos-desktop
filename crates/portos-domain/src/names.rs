@@ -13,18 +13,9 @@ pub struct NameError {
 pub fn validate_name(what: &'static str, value: &str) -> Result<(), NameError> {
     let ok = !value.is_empty()
         && value.len() <= 63
-        && value
-            .bytes()
-            .next()
-            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_');
-    if ok {
-        Ok(())
-    } else {
-        Err(NameError { what, value: value.to_owned() })
-    }
+        && value.bytes().next().is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && value.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_');
+    if ok { Ok(()) } else { Err(NameError { what, value: value.to_owned() }) }
 }
 
 /// Stable local route identity: `local:<installation>:<instance>:<native>`.

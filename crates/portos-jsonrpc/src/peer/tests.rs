@@ -59,10 +59,8 @@ async fn round_trip_and_typed_error() {
 #[tokio::test]
 async fn reverse_request_does_not_deadlock() {
     let (host, _worker) = pair(Limits::default());
-    let v = tokio::time::timeout(Duration::from_secs(5), host.request("ask-secret", Value::Null, None))
-        .await
-        .expect("no deadlock")
-        .unwrap();
+    let v =
+        tokio::time::timeout(Duration::from_secs(5), host.request("ask-secret", Value::Null, None)).await.expect("no deadlock").unwrap();
     assert_eq!(v, json!({"gotSecret": "s3cret"}));
 }
 
@@ -74,7 +72,7 @@ async fn responses_correlate_out_of_order() {
     let fast_first = tokio::select! {
         biased;
         r = fast => r.unwrap(),
-        _ = tokio::time::sleep(Duration::from_millis(150)) => panic!("fast request blocked by slow one"),
+        () = tokio::time::sleep(Duration::from_millis(150)) => panic!("fast request blocked by slow one"),
     };
     assert_eq!(fast_first["n"], 2);
     assert_eq!(slow.await.unwrap()["n"], 1);
@@ -98,9 +96,7 @@ async fn remote_close_fails_pending_calls() {
 #[tokio::test]
 async fn timeout_is_reported_and_cleared() {
     let (host, _worker) = pair(Limits::default());
-    let r = host
-        .request("echo", json!({"sleepMs": 500}), Some(Duration::from_millis(20)))
-        .await;
+    let r = host.request("echo", json!({"sleepMs": 500}), Some(Duration::from_millis(20))).await;
     assert_eq!(r, Err(CallError::Timeout));
     assert_eq!(r.unwrap_err().into_outcome_error().kind(), Some("OUTCOME_UNKNOWN"));
     assert!(host.lock_pending().is_empty());

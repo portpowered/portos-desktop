@@ -114,11 +114,24 @@ fn type_name(code: ErrorCode) -> Option<&'static str> {
 /// A classified incoming frame.
 #[derive(Debug)]
 pub enum Incoming {
-    Request { id: Id, method: String, params: Value },
-    Notification { method: String, params: Value },
-    Response { id: Id, result: Result<Value, RpcError> },
+    Request {
+        id: Id,
+        method: String,
+        params: Value,
+    },
+    Notification {
+        method: String,
+        params: Value,
+    },
+    Response {
+        id: Id,
+        result: Result<Value, RpcError>,
+    },
     /// Malformed frame; reply with this error to `id` (`null` when unknown).
-    Invalid { id: Option<Id>, error: RpcError },
+    Invalid {
+        id: Option<Id>,
+        error: RpcError,
+    },
 }
 
 impl Incoming {
@@ -127,10 +140,7 @@ impl Incoming {
         let value: Value = match serde_json::from_str(frame) {
             Ok(v) => v,
             Err(e) => {
-                return Incoming::Invalid {
-                    id: None,
-                    error: RpcError::new(error_codes::PARSE_ERROR, format!("parse error: {e}")),
-                };
+                return Incoming::Invalid { id: None, error: RpcError::new(error_codes::PARSE_ERROR, format!("parse error: {e}")) };
             }
         };
         let Value::Object(obj) = value else {
@@ -139,35 +149,23 @@ impl Incoming {
             } else {
                 "a JSON-RPC message must be an object"
             };
-            return Incoming::Invalid {
-                id: None,
-                error: RpcError::new(error_codes::INVALID_REQUEST, message),
-            };
+            return Incoming::Invalid { id: None, error: RpcError::new(error_codes::INVALID_REQUEST, message) };
         };
         let id = match obj.get("id") {
             None | Some(Value::Null) => None,
             Some(raw) => match serde_json::from_value::<Id>(raw.clone()) {
                 Ok(id) => Some(id),
                 Err(_) => {
-                    return Incoming::Invalid {
-                        id: None,
-                        error: RpcError::new(error_codes::INVALID_REQUEST, "invalid id"),
-                    };
+                    return Incoming::Invalid { id: None, error: RpcError::new(error_codes::INVALID_REQUEST, "invalid id") };
                 }
             },
         };
         if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
-            return Incoming::Invalid {
-                id,
-                error: RpcError::new(error_codes::INVALID_REQUEST, "jsonrpc must be \"2.0\""),
-            };
+            return Incoming::Invalid { id, error: RpcError::new(error_codes::INVALID_REQUEST, "jsonrpc must be \"2.0\"") };
         }
         if let Some(method) = obj.get("method") {
             let Some(method) = method.as_str() else {
-                return Incoming::Invalid {
-                    id,
-                    error: RpcError::new(error_codes::INVALID_REQUEST, "method must be a string"),
-                };
+                return Incoming::Invalid { id, error: RpcError::new(error_codes::INVALID_REQUEST, "method must be a string") };
             };
             let params = obj.get("params").cloned().unwrap_or(Value::Null);
             return match id {
@@ -176,26 +174,17 @@ impl Incoming {
             };
         }
         let Some(id) = id else {
-            return Incoming::Invalid {
-                id: None,
-                error: RpcError::new(error_codes::INVALID_REQUEST, "response without id"),
-            };
+            return Incoming::Invalid { id: None, error: RpcError::new(error_codes::INVALID_REQUEST, "response without id") };
         };
         if let Some(err) = obj.get("error") {
             return match serde_json::from_value::<RpcError>(err.clone()) {
                 Ok(e) => Incoming::Response { id, result: Err(e) },
-                Err(_) => Incoming::Invalid {
-                    id: None,
-                    error: RpcError::new(error_codes::INVALID_REQUEST, "malformed error object"),
-                },
+                Err(_) => Incoming::Invalid { id: None, error: RpcError::new(error_codes::INVALID_REQUEST, "malformed error object") },
             };
         }
         match obj.get("result") {
             Some(result) => Incoming::Response { id, result: Ok(result.clone()) },
-            None => Incoming::Invalid {
-                id: None,
-                error: RpcError::new(error_codes::INVALID_REQUEST, "response needs result or error"),
-            },
+            None => Incoming::Invalid { id: None, error: RpcError::new(error_codes::INVALID_REQUEST, "response needs result or error") },
         }
     }
 }
@@ -221,18 +210,9 @@ mod tests {
 
     #[test]
     fn classifies_messages() {
-        assert!(matches!(
-            Incoming::parse(r#"{"jsonrpc":"2.0","id":"host:1","method":"x","params":{}}"#),
-            Incoming::Request { .. }
-        ));
-        assert!(matches!(
-            Incoming::parse(r#"{"jsonrpc":"2.0","method":"x"}"#),
-            Incoming::Notification { .. }
-        ));
-        assert!(matches!(
-            Incoming::parse(r#"{"jsonrpc":"2.0","id":3,"result":null}"#),
-            Incoming::Response { result: Ok(Value::Null), .. }
-        ));
+        assert!(matches!(Incoming::parse(r#"{"jsonrpc":"2.0","id":"host:1","method":"x","params":{}}"#), Incoming::Request { .. }));
+        assert!(matches!(Incoming::parse(r#"{"jsonrpc":"2.0","method":"x"}"#), Incoming::Notification { .. }));
+        assert!(matches!(Incoming::parse(r#"{"jsonrpc":"2.0","id":3,"result":null}"#), Incoming::Response { result: Ok(Value::Null), .. }));
         assert!(matches!(
             Incoming::parse(r#"{"jsonrpc":"2.0","id":"a","error":{"code":-32001,"message":"m"}}"#),
             Incoming::Response { result: Err(_), .. }
@@ -246,9 +226,7 @@ mod tests {
         assert!(error.message.contains("batch"));
         let Incoming::Invalid { error, .. } = Incoming::parse("{nope") else { panic!() };
         assert_eq!(error.code, error_codes::PARSE_ERROR);
-        let Incoming::Invalid { id, .. } = Incoming::parse(r#"{"id":"x","method":"m"}"#) else {
-            panic!()
-        };
+        let Incoming::Invalid { id, .. } = Incoming::parse(r#"{"id":"x","method":"m"}"#) else { panic!() };
         assert_eq!(id, Some(Id::Str("x".into())));
     }
 

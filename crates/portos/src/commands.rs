@@ -105,11 +105,8 @@ async fn one_shot(
 /// A temporary runtime starts only the instance a target names, when it
 /// names one (`instance/native-id` or a local route ID); otherwise all.
 fn need_for(home: &Home, target: &str) -> Need {
-    let named = if let Some(rest) = target.strip_prefix("local:") {
-        rest.split(':').nth(1)
-    } else {
-        target.split_once('/').map(|(i, _)| i)
-    };
+    let named =
+        if let Some(rest) = target.strip_prefix("local:") { rest.split(':').nth(1) } else { target.split_once('/').map(|(i, _)| i) };
     match (named, load_snapshot(home)) {
         (Some(i), Ok(d)) if d.instances.contains_key(i) => Need::Instances(BTreeSet::from([i.to_owned()])),
         _ => Need::All,

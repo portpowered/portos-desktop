@@ -70,10 +70,6 @@ pub struct RuntimeDeps {
 impl RuntimeDeps {
     #[must_use]
     pub fn production(home: &Home) -> Self {
-        Self {
-            spawner: Arc::new(ProcessSpawner),
-            secrets: Arc::new(FileSecrets::new(home)),
-            ids: Arc::new(UuidIds),
-        }
+        Self { spawner: Arc::new(ProcessSpawner), secrets: Arc::new(FileSecrets::new(home)), ids: Arc::new(UuidIds) }
     }
 }

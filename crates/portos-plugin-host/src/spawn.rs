@@ -23,6 +23,7 @@ pub struct WorkerSpec {
 }
 
 /// The running process behind a worker.
+#[allow(clippy::large_enum_variant)] // one per worker
 pub enum WorkerProcess {
     Child(Child),
     /// An in-process worker (tests). Closing the peer ends it.
@@ -97,8 +98,19 @@ pub trait Spawner: Send + Sync + 'static {
 pub struct ProcessSpawner;
 
 const ENV_ALLOW: &[&str] = &[
-    "PATH", "SYSTEMROOT", "SystemRoot", "WINDIR", "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE",
-    "LANG", "LC_ALL", "RUST_LOG", "RUST_BACKTRACE",
+    "PATH",
+    "SYSTEMROOT",
+    "SystemRoot",
+    "WINDIR",
+    "TEMP",
+    "TMP",
+    "TMPDIR",
+    "HOME",
+    "USERPROFILE",
+    "LANG",
+    "LC_ALL",
+    "RUST_LOG",
+    "RUST_BACKTRACE",
 ];
 
 impl Spawner for ProcessSpawner {

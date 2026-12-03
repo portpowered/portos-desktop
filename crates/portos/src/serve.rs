@@ -16,7 +16,9 @@ use crate::exit::{self, Failure};
 fn own(home: &Home) -> Result<(HomeLock, Arc<Runtime>), Failure> {
     home.init()?;
     let lock = HomeLock::try_acquire(home).map_err(|e| match e {
-        LockError::Busy(h) => Failure::new(exit::HOME_BUSY, format!("a Port OS runtime is already running for {h}; use `portos status` to reach it")),
+        LockError::Busy(h) => {
+            Failure::new(exit::HOME_BUSY, format!("a Port OS runtime is already running for {h}; use `portos status` to reach it"))
+        }
         e @ LockError::Io { .. } => Failure::new(exit::FAILURE, e.to_string()),
     })?;
     let runtime = Runtime::open(home.clone(), RuntimeDeps::production(home)).map_err(|e| Failure::new(exit::FAILURE, e.to_string()))?;
@@ -87,7 +89,13 @@ pub async fn app_server(home: Home, listen: &str) -> Result<(), Failure> {
     let (lock, runtime) = own(&home)?;
     let stop = CancellationToken::new();
     start(&runtime).await;
-    let peer = Peer::spawn(tokio::io::stdin(), tokio::io::stdout(), "server", Arc::new(LocalApi::new(runtime.clone(), stop.clone())), Limits::default());
+    let peer = Peer::spawn(
+        tokio::io::stdin(),
+        tokio::io::stdout(),
+        "server",
+        Arc::new(LocalApi::new(runtime.clone(), stop.clone())),
+        Limits::default(),
+    );
     tokio::select! {
         () = peer.closed() => {}
         () = stop.cancelled() => {

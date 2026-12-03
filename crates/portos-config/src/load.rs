@@ -7,9 +7,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::home::Home;
-use crate::model::{
-    InstanceFile, MANIFEST_VERSION, PluginManifest, PortosConfig, RuntimeKind, SCHEMA_VERSION,
-};
+use crate::model::{InstanceFile, MANIFEST_VERSION, PluginManifest, PortosConfig, RuntimeKind, SCHEMA_VERSION};
 use crate::schema::validate_against_schema;
 
 /// One validation problem, tied to the file that caused it.
@@ -148,10 +146,7 @@ fn instance_files(dir: &Path, issues: &mut ConfigIssues) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = entries
         .filter_map(Result::ok)
         .map(|e| e.path())
-        .filter(|p| {
-            p.extension().is_some_and(|e| e == "toml")
-                && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))
-        })
+        .filter(|p| p.extension().is_some_and(|e| e == "toml") && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')))
         .collect();
     files.sort();
     files
@@ -199,11 +194,17 @@ fn load_instance(home: &Home, file: &Path, allow_unsigned: bool, issues: &mut Co
         }
     };
     if plugin.manifest.plugin.id != spec.instance.plugin || plugin.manifest.plugin.version != spec.instance.version {
-        issues.push(file, format!(
-            "plugin directory {} holds {}@{}, not {}@{}",
-            plugin_dir.display(), plugin.manifest.plugin.id, plugin.manifest.plugin.version,
-            spec.instance.plugin, spec.instance.version
-        ));
+        issues.push(
+            file,
+            format!(
+                "plugin directory {} holds {}@{}, not {}@{}",
+                plugin_dir.display(),
+                plugin.manifest.plugin.id,
+                plugin.manifest.plugin.version,
+                spec.instance.plugin,
+                spec.instance.version
+            ),
+        );
         return None;
     }
     if !plugin.signed && !allow_unsigned {
@@ -263,7 +264,9 @@ pub fn read_plugin(dir: &Path) -> Result<InstalledPlugin, String> {
     if !(p.minimum..=p.maximum).contains(&portos_domain::protocol::PROTOCOL_VERSION) {
         return Err(format!(
             "plugin protocol {}..={} does not include host protocol {}",
-            p.minimum, p.maximum, portos_domain::protocol::PROTOCOL_VERSION
+            p.minimum,
+            p.maximum,
+            portos_domain::protocol::PROTOCOL_VERSION
         ));
     }
     if p.transport != "stdio-jsonrpc" {
@@ -271,11 +274,7 @@ pub fn read_plugin(dir: &Path) -> Result<InstalledPlugin, String> {
     }
     let executable = match manifest.runtime.kind {
         RuntimeKind::Native => {
-            let rel = manifest
-                .runtime
-                .executable
-                .as_deref()
-                .ok_or("native runtime needs `executable`")?;
+            let rel = manifest.runtime.executable.as_deref().ok_or("native runtime needs `executable`")?;
             let rel = format!("{rel}{}", std::env::consts::EXE_SUFFIX);
             let path = contained_path(dir, &rel)?;
             if !path.is_file() {

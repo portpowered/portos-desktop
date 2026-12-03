@@ -3,7 +3,7 @@
 //!
 //! Needs `cargo build --workspace` first (for `portos-mock-light-worker`).
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::zombie_processes)]
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
@@ -177,7 +177,11 @@ fn config_commands() {
     assert!(stdout(&o).contains("valid (1 instance)"));
     let o = run(h, &["config", "plan"]);
     assert_eq!(stdout(&o).trim(), "start    lights");
-    std::fs::write(th.home.instances_dir().join("bad.toml"), "schema_version = 1\n[instance]\nid = \"bad\"\nplugin = \"nope\"\nversion = \"1\"\n").unwrap();
+    std::fs::write(
+        th.home.instances_dir().join("bad.toml"),
+        "schema_version = 1\n[instance]\nid = \"bad\"\nplugin = \"nope\"\nversion = \"1\"\n",
+    )
+    .unwrap();
     let o = run(h, &["--json", "config", "validate"]);
     assert_eq!(o.status.code(), Some(3));
     let v: Value = serde_json::from_slice(&o.stdout).unwrap();
@@ -244,8 +248,9 @@ fn m01_m04_m06_daemon_serves_one_shots_and_owns_the_home() {
 fn m06_concurrent_daemons_have_one_owner() {
     let th = home_with_lights();
     let h = th.home.root();
-    let mut kids: Vec<Guard> =
-        (0..3).map(|_| Guard(portos(h).arg("daemon").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap())).collect();
+    let mut kids: Vec<Guard> = (0..3)
+        .map(|_| Guard(portos(h).arg("daemon").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap()))
+        .collect();
     std::thread::sleep(Duration::from_secs(3));
     let mut refused = 0;
     let mut running = 0;
@@ -293,7 +298,8 @@ fn mcp_controls_devices_for_an_mcp_client() {
     let th = home_with_lights();
     let h = th.home.root();
     let mut s = Stdio2::spawn(h, &["mcp"]);
-    let init = s.call("initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}));
+    let init =
+        s.call("initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}));
     assert_eq!(init["result"]["serverInfo"]["name"], "portos");
     s.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
     let tools = s.call("tools/list", json!({}));

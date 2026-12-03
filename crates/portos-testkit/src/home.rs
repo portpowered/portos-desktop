@@ -9,9 +9,8 @@ use portos_config::Home;
 #[must_use]
 pub fn workspace_bin(name: &str) -> PathBuf {
     let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
-    let target = std::env::var_os("CARGO_TARGET_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"));
+    let target =
+        std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"), PathBuf::from);
     for profile in ["debug", "release"] {
         let p = target.join(profile).join(&file);
         if p.is_file() {
@@ -37,8 +36,7 @@ impl TestHome {
         let home = Home::new(dir.path().join("home"));
         home.init().unwrap_or_else(|e| fail(&e));
         let text = std::fs::read_to_string(home.config_file()).unwrap_or_else(|e| fail(&e));
-        std::fs::write(home.config_file(), text.replace("allow_unsigned = false", "allow_unsigned = true"))
-            .unwrap_or_else(|e| fail(&e));
+        std::fs::write(home.config_file(), text.replace("allow_unsigned = false", "allow_unsigned = true")).unwrap_or_else(|e| fail(&e));
         Self { dir, home }
     }
 
@@ -48,6 +46,7 @@ impl TestHome {
     }
 
     /// Installs the mock light plugin from the given worker executable.
+    #[allow(clippy::must_use_candidate)] // builder-style; the return is optional
     pub fn install_mock_light(&self, worker: &Path) -> &Self {
         let pdir = self.home.plugin_dir("mock-light", "0.1.0");
         std::fs::create_dir_all(pdir.join("bin")).unwrap_or_else(|e| fail(&e));
@@ -59,10 +58,9 @@ impl TestHome {
     }
 
     /// Writes `instances.d/<id>.toml` for the mock light plugin.
+    #[allow(clippy::must_use_candidate)]
     pub fn add_mock_instance(&self, id: &str, extra_toml: &str) -> &Self {
-        let body = format!(
-            "schema_version = 1\n[instance]\nid = \"{id}\"\nplugin = \"mock-light\"\nversion = \"0.1.0\"\n{extra_toml}"
-        );
+        let body = format!("schema_version = 1\n[instance]\nid = \"{id}\"\nplugin = \"mock-light\"\nversion = \"0.1.0\"\n{extra_toml}");
         std::fs::write(self.home.instances_dir().join(format!("{id}.toml")), body).unwrap_or_else(|e| fail(&e));
         self
     }

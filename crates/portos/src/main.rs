@@ -22,7 +22,7 @@ use crate::exit::Failure;
 #[derive(Parser)]
 #[command(name = "portos", version, about = "Port OS: control local devices and services, alone or linked to Port OS Cloud.")]
 pub struct Cli {
-    /// Installation home (default: $PORTOS_HOME, then the per-user data directory).
+    /// Installation home (default: $`PORTOS_HOME`, then the per-user data directory).
     #[arg(long, global = true, value_name = "DIR")]
     pub home: Option<PathBuf>,
     /// Fail instead of starting a temporary runtime when no daemon is running.

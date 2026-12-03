@@ -17,7 +17,8 @@ fn s(v: &Value) -> &str {
 
 fn table(rows: &[Vec<String>]) -> String {
     let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
-    let widths: Vec<usize> = (0..cols).map(|c| rows.iter().filter_map(|r| r.get(c)).map(|x| x.chars().count()).max().unwrap_or(0)).collect();
+    let widths: Vec<usize> =
+        (0..cols).map(|c| rows.iter().filter_map(|r| r.get(c)).map(|x| x.chars().count()).max().unwrap_or(0)).collect();
     let mut out = String::new();
     for r in rows {
         let mut line = String::new();
@@ -35,6 +36,7 @@ fn table(rows: &[Vec<String>]) -> String {
 }
 
 impl Out {
+    #[allow(clippy::unused_self)]
     fn print_json(self, v: &Value) {
         println!("{}", serde_json::to_string_pretty(v).unwrap_or_default());
     }
@@ -111,8 +113,7 @@ impl Out {
         for r in &list {
             let ifaces: Vec<String> = r["interfaces"]
                 .as_array()
-                .map(|a| a.iter().map(|i| s(&i["name"]).rsplit('/').next().unwrap_or("").to_owned()).collect())
-                .unwrap_or_default();
+                .map_or_default(|a| a.iter().map(|i| s(&i["name"]).rsplit('/').next().unwrap_or("").to_owned()).collect());
             rows.push(vec![
                 s(&r["displayName"]).into(),
                 format!("{}/{}", s(&r["instanceId"]), s(&r["nativeId"])),

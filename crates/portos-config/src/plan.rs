@@ -32,10 +32,9 @@ impl Action {
     #[must_use]
     pub fn instance(&self) -> &str {
         match self {
-            Action::Start { instance }
-            | Action::Replace { instance }
-            | Action::Stop { instance, .. }
-            | Action::Keep { instance } => instance,
+            Action::Start { instance } | Action::Replace { instance } | Action::Stop { instance, .. } | Action::Keep { instance } => {
+                instance
+            }
         }
     }
 
@@ -64,11 +63,7 @@ impl Plan {
 /// `only`, when given, limits starts to those instances (used by one-shot
 /// ephemeral runs); stops for removed instances are still planned.
 #[must_use]
-pub fn plan(
-    desired: &DesiredState,
-    observed: &BTreeMap<String, ObservedInstance>,
-    only: Option<&BTreeSet<String>>,
-) -> Plan {
+pub fn plan(desired: &DesiredState, observed: &BTreeMap<String, ObservedInstance>, only: Option<&BTreeSet<String>>) -> Plan {
     let mut stops = Vec::new();
     let mut others = Vec::new();
     for (id, obs) in observed {

@@ -69,10 +69,7 @@ mod tests {
     async fn rejects_oversized_frame() {
         let data = vec![b'a'; 100];
         let mut r = BufReader::with_capacity(8, data.as_slice());
-        assert!(matches!(
-            read_frame(&mut r, 50).await,
-            Err(FrameError::TooLarge { limit: 50 })
-        ));
+        assert!(matches!(read_frame(&mut r, 50).await, Err(FrameError::TooLarge { limit: 50 })));
     }
 
     #[tokio::test]
