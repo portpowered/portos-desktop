@@ -26,6 +26,7 @@ Commands:
   doctor      Check this installation for problems (offline; never prints secrets)
   secrets     Store credentials that plugins request, such as a Hue application key
   cloud       Port OS Cloud connection
+  service     Run the daemon as a per-user service (systemd on Linux, launchd on macOS)
   help        Print this message or the help of the given subcommand(s)
 
 Options:
@@ -529,6 +530,55 @@ Arguments:
   <INSTANCE>  The instance ID, as in `portos instances list`
 
 Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos service`
+
+```text
+Run the daemon as a per-user service (systemd on Linux, launchd on macOS)
+
+Usage: portos service [OPTIONS] <COMMAND>
+
+Commands:
+  install    Register and start `portos daemon` for this home as a per-user service
+  uninstall  Stop the per-user service and remove its definition. The home is kept
+  help       Print this message or the help of the given subcommand(s)
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos service install`
+
+```text
+Register and start `portos daemon` for this home as a per-user service
+
+Usage: portos service install [OPTIONS]
+
+Options:
+      --dry-run       Print the service definition and commands without changing anything
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos service uninstall`
+
+```text
+Stop the per-user service and remove its definition. The home is kept
+
+Usage: portos service uninstall [OPTIONS]
+
+Options:
+      --dry-run       Print what would be removed without changing anything
       --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
       --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
       --json          Print machine-readable JSON

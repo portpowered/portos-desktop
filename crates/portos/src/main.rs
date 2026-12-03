@@ -11,6 +11,7 @@ mod commands;
 mod exit;
 mod output;
 mod serve;
+mod service;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -78,6 +79,25 @@ pub enum Command {
     /// Port OS Cloud connection.
     #[command(subcommand)]
     Cloud(CloudCmd),
+    /// Run the daemon as a per-user service (systemd on Linux, launchd on macOS).
+    #[command(subcommand)]
+    Service(ServiceCmd),
+}
+
+#[derive(Subcommand)]
+pub enum ServiceCmd {
+    /// Register and start `portos daemon` for this home as a per-user service.
+    Install {
+        /// Print the service definition and commands without changing anything.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Stop the per-user service and remove its definition. The home is kept.
+    Uninstall {
+        /// Print what would be removed without changing anything.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Subcommand)]

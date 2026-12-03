@@ -706,3 +706,36 @@ fn i07_without_a_network_local_control_works_and_the_cloud_degrades() {
     assert_eq!(v, json!({"linked": false, "wasLinked": true, "revokedAtServer": false}));
     assert!(!grant.exists());
 }
+
+/// M10 (archive part): `portos service install|uninstall` registers this
+/// binary for this home as a per-user service. `--dry-run` shows the
+/// definition and commands and changes nothing; Windows is left to the
+/// installer.
+#[test]
+fn m10_service_install_shows_the_definition_without_changing_anything() {
+    let th = TestHome::new();
+    let h = th.home.root();
+    let user = tempfile::tempdir().unwrap();
+    let service = |args: &[&str]| portos(h).args(args).env("HOME", user.path()).env_remove("XDG_CONFIG_HOME").output().unwrap();
+
+    if cfg!(windows) {
+        let o = service(&["service", "install", "--dry-run"]);
+        assert_eq!(o.status.code(), Some(1));
+        assert!(stderr(&o).contains("installer"), "{}", stderr(&o));
+        return;
+    }
+    let o = service(&["--json", "service", "install", "--dry-run"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    let contents = v["contents"].as_str().unwrap();
+    assert!(contents.contains(PORTOS) && contents.contains(h.to_str().unwrap()) && contents.contains("daemon"), "{contents}");
+    assert!(v["definition"].as_str().unwrap().starts_with(user.path().to_str().unwrap()));
+    assert_ne!(v["commands"].as_array().unwrap().len(), 0);
+    assert_eq!(std::fs::read_dir(user.path()).unwrap().count(), 0, "a dry run writes nothing");
+
+    let o = service(&["--json", "service", "uninstall", "--dry-run"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(serde_json::from_slice::<Value>(&o.stdout).unwrap()["installed"], false);
+    let o = service(&["service", "uninstall"]);
+    assert!(o.status.success() && stdout(&o).contains("No Port OS service is installed"), "{}", stderr(&o));
+}

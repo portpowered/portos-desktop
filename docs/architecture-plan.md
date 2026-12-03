@@ -577,7 +577,7 @@ args = ["mcp"]
 
 - **Every distribution includes the same `portos` binary.** The desktop installers (MSI/PKG) put it on `PATH`. Standalone signed archives (`.zip` for Windows, `.tar.gz` for macOS and Linux) contain only the CLI and the bundled native plugins, run with no installer and no admin rights, and use the per-user home.
 - **Package managers come after archives.** Package-manager channels (winget, Homebrew, signed APT) are added per target once that target's install tests pass.
-- **`portos service install|uninstall`** registers the archive binary as a system or user service, for customers who start with the CLI and later want it to start at boot. It uses the same service definitions as the installers (§11).
+- **`portos service install|uninstall`** registers the archive binary as a system or user service, for customers who start with the CLI and later want it to start at boot. It uses the same service definitions as the installers (§11). **Implemented (development):** the per-user mode, a systemd user unit on Linux and a launchd LaunchAgent on macOS that run `portos daemon --home <home>`, with `--dry-run`; the system service and Windows (SCM, which needs the `windows-service` dependency) arrive with the installers (M4).
 
 ## 12. Security, operations and telemetry
 

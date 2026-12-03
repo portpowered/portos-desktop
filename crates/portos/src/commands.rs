@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::client::{Client, Need};
 use crate::exit::{self, Failure};
 use crate::output::Out;
-use crate::{Cli, CloudCmd, Command, ConfigCmd, DevicesCmd, InstancesCmd, PluginCmd, SecretsCmd, serve};
+use crate::{Cli, CloudCmd, Command, ConfigCmd, DevicesCmd, InstancesCmd, PluginCmd, SecretsCmd, ServiceCmd, serve, service};
 
 pub async fn run(cli: Cli) -> Result<(), Failure> {
     let home = Home::resolve(cli.home.clone());
@@ -88,6 +88,8 @@ pub async fn run(cli: Cli) -> Result<(), Failure> {
         Command::Cloud(CloudCmd::Status) => one_shot(&home, ne, Need::Nothing, "cloud/status", Value::Null, |v, _| out.value(v)).await,
         Command::Cloud(CloudCmd::Link { no_browser }) => link(&home, out, no_browser).await,
         Command::Cloud(CloudCmd::Unlink) => one_shot(&home, ne, Need::Nothing, "cloud/unlink", Value::Null, |v, _| out.value(v)).await,
+        Command::Service(ServiceCmd::Install { dry_run }) => service_install(&home, out, dry_run).await,
+        Command::Service(ServiceCmd::Uninstall { dry_run }) => service_uninstall(&home, out, dry_run),
         Command::Cloud(CloudCmd::Publish { instance }) => publication(&home, ne, &out, &instance, true).await,
         Command::Cloud(CloudCmd::Unpublish { instance }) => publication(&home, ne, &out, &instance, false).await,
     }
@@ -112,6 +114,109 @@ async fn one_shot(
 async fn publication(home: &Home, ne: bool, out: &Out, instance: &str, publish: bool) -> Result<(), Failure> {
     let params = json!({"instance": instance, "publish": publish});
     one_shot(home, ne, Need::Nothing, "cloud/publication/update", params, |v, _| out.value(v)).await
+}
+
+fn service_definition(home: &Home) -> Result<service::Definition, Failure> {
+    let unsupported = |e: String| Failure::new(exit::FAILURE, e);
+    let exe = std::env::current_exe().map_err(|e| unsupported(format!("cannot find the portos executable: {e}")))?;
+    let root = std::path::absolute(home.root()).map_err(|e| unsupported(format!("{}: {e}", home.root().display())))?;
+    // Windows is refused by `definition` before any user directory matters.
+    let dirs = if cfg!(windows) {
+        service::UserDirs { home: std::path::PathBuf::new(), config_home: None, uid: None }
+    } else {
+        service::UserDirs::current().map_err(unsupported)?
+    };
+    service::definition(std::env::consts::OS, &exe, &root, &dirs).map_err(unsupported)
+}
+
+fn commands_json(commands: &[Vec<String>]) -> Value {
+    json!(commands.iter().map(|c| c.join(" ")).collect::<Vec<_>>())
+}
+
+async fn service_install(home: &Home, out: Out, dry_run: bool) -> Result<(), Failure> {
+    let d = service_definition(home)?;
+    let report = json!({"definition": d.path.display().to_string(), "commands": commands_json(&d.load), "dryRun": dry_run});
+    if dry_run {
+        if out.json {
+            let mut report = report;
+            report["contents"] = json!(d.contents);
+            out.value(&report);
+        } else {
+            println!(
+                "Would write {}:
+
+{}",
+                d.path.display(),
+                d.contents
+            );
+            for c in &d.load {
+                println!("Would run: {}", c.join(" "));
+            }
+        }
+        return Ok(());
+    }
+    // The service would fail to start while another daemon owns the home.
+    if let Ok(Some(peer)) = ipc::connect(home).await {
+        peer.close().await;
+        return Err(Failure::new(
+            exit::HOME_BUSY,
+            "a daemon is already running for this home; stop it with `portos stop`, then install the service",
+        ));
+    }
+    if let Some(dir) = d.path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(&d.path, &d.contents)?;
+    for c in &d.load {
+        service::run(c).map_err(|e| {
+            Failure::new(
+                exit::FAILURE,
+                format!(
+                    "{e}
+The definition is in {}; remove it with `portos service uninstall`.",
+                    d.path.display()
+                ),
+            )
+        })?;
+    }
+    if out.json {
+        out.value(&report);
+    } else {
+        println!("Installed and started the Port OS service ({}).", d.path.display());
+        if let Some(note) = d.note {
+            println!("{note}");
+        }
+    }
+    Ok(())
+}
+
+fn service_uninstall(home: &Home, out: Out, dry_run: bool) -> Result<(), Failure> {
+    let d = service_definition(home)?;
+    let installed = d.path.exists();
+    let report = json!({"definition": d.path.display().to_string(), "installed": installed, "commands": commands_json(&d.unload), "dryRun": dry_run});
+    if !dry_run && installed {
+        // Unloading a service that is not loaded fails; removing the file is
+        // what matters, so a failure is only reported.
+        for c in &d.unload {
+            if let Err(e) = service::run(c) {
+                tracing::warn!("{e}");
+            }
+        }
+        std::fs::remove_file(&d.path)?;
+    }
+    if out.json {
+        out.value(&report);
+    } else if !installed {
+        println!("No Port OS service is installed ({} does not exist).", d.path.display());
+    } else if dry_run {
+        for c in &d.unload {
+            println!("Would run: {}", c.join(" "));
+        }
+        println!("Would remove {}", d.path.display());
+    } else {
+        println!("Removed the Port OS service. The home and its data are kept.");
+    }
+    Ok(())
 }
 
 /// The device-code link runs here, in the terminal the user is at: the
