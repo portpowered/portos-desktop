@@ -168,6 +168,28 @@ fn one_shot_errors_have_documented_exit_codes() {
     assert_eq!(v["route"]["instanceId"], "more");
 }
 
+/// F29: a corrupt installation identity stops commands with exit 1 and
+/// `portos doctor` names it; the file is never replaced by a new identity.
+#[test]
+fn f29_a_corrupt_identity_is_reported_and_kept() {
+    let th = home_with_lights();
+    let h = th.home.root();
+    assert!(run(h, &["devices", "list"]).status.success());
+    let o = run(h, &["doctor"]);
+    assert!(o.status.success());
+    assert!(stdout(&o).contains("installation identity present"), "{}", stdout(&o));
+
+    let file = th.home.installation_file();
+    std::fs::write(&file, "{\"installationId\": ").unwrap();
+    let o = run(h, &["devices", "list"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stderr(&o).contains("is corrupt"), "{}", stderr(&o));
+    let o = run(h, &["doctor"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stdout(&o).contains("is corrupt"), "{}", stdout(&o));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\"installationId\": ");
+}
+
 #[test]
 fn config_commands() {
     let th = home_with_lights();

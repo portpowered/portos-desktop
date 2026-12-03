@@ -212,7 +212,7 @@ fn doctor_finds_a_missing_secret_without_printing_secrets() {
     assert_eq!(v["ok"], true);
     let statuses: Vec<(&str, &str)> =
         v["checks"].as_array().unwrap().iter().map(|c| (c["check"].as_str().unwrap(), c["status"].as_str().unwrap())).collect();
-    assert_eq!(statuses, [("config", "ok"), ("secrets", "ok"), ("daemon", "ok")]);
+    assert_eq!(statuses, [("config", "ok"), ("secrets", "ok"), ("identity", "ok"), ("daemon", "ok")]);
 
     // Invalid configuration is reported per file.
     std::fs::write(th.home.instances_dir().join("hue.toml"), "schema_version = 1\n[instance]\nid = \"hue\"\n").unwrap();

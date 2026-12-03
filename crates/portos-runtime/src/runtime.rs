@@ -629,14 +629,38 @@ fn valid_routes(instance: &str, routes: Vec<WorkerRoute>) -> Vec<WorkerRoute> {
         .collect()
 }
 
-fn installation_id(home: &Home) -> std::io::Result<String> {
+/// Reads the installation ID without creating it: `None` when the home has
+/// none yet. A corrupt file is an error (test plan F29), never replaced:
+/// a new identity would silently change every route ID and, once linked,
+/// the cloud identity.
+pub fn read_installation_id(home: &Home) -> std::io::Result<Option<String>> {
     let path = home.installation_file();
-    if let Ok(text) = std::fs::read_to_string(&path)
-        && let Some(id) =
-            serde_json::from_str::<Value>(&text).ok().and_then(|v| v.get("installationId").and_then(Value::as_str).map(str::to_owned))
-    {
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(std::io::Error::new(e.kind(), format!("cannot read {}: {e}", path.display()))),
+    };
+    serde_json::from_str::<Value>(&text)
+        .ok()
+        .and_then(|v| v.get("installationId").and_then(Value::as_str).map(str::to_owned))
+        .filter(|id| !id.trim().is_empty())
+        .map(Some)
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "the installation identity in {} is corrupt; restore it from a backup, or delete it to create a new identity (every route ID changes)",
+                    path.display()
+                ),
+            )
+        })
+}
+
+fn installation_id(home: &Home) -> std::io::Result<String> {
+    if let Some(id) = read_installation_id(home)? {
         return Ok(id);
     }
+    let path = home.installation_file();
     let id = uuid::Uuid::new_v4().to_string();
     portos_config::atomic_write(&path, json!({ "installationId": id }).to_string().as_bytes())?;
     Ok(id)

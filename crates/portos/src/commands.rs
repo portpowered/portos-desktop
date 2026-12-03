@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use portos_config::{Home, SignatureStatus, Trust, load_snapshot, plan, read_plugin, signing};
-use portos_runtime::{FileSecrets, ipc};
+use portos_runtime::{FileSecrets, ipc, read_installation_id};
 use serde_json::{Value, json};
 
 use crate::client::{Client, Need};
@@ -245,6 +245,11 @@ async fn doctor(home: &Home, out: Out) -> Result<(), Failure> {
                 add("config", "fail", format!("{}: {}", i.file.display(), i.message));
             }
         }
+    }
+    match read_installation_id(home) {
+        Ok(Some(_)) => add("identity", "ok", "installation identity present".to_owned()),
+        Ok(None) => add("identity", "ok", "no installation identity yet; the first run creates it".to_owned()),
+        Err(e) => add("identity", "fail", e.to_string()),
     }
     for p in list_plugins(home).iter().filter(|p| p.get("error").is_some()) {
         add("plugins", "warn", format!("{} {}: {}", s(&p["id"]), s(&p["version"]), s(&p["error"])));

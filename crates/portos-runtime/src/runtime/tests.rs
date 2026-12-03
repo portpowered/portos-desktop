@@ -215,6 +215,26 @@ async fn installation_id_is_stable() {
     assert_eq!(a, b);
 }
 
+/// F29: a corrupt identity file is an explicit error and is left alone, not
+/// replaced by a new identity.
+#[tokio::test]
+async fn f29_a_corrupt_installation_id_is_an_error_not_a_new_identity() {
+    let th = TestHome::new();
+    let deps = || RuntimeDeps {
+        spawner: Arc::new(InMemorySpawner::default()),
+        secrets: Arc::new(FileSecrets::new(&th.home)),
+        ids: Arc::new(UuidIds),
+    };
+    drop(Runtime::open(th.home.clone(), deps()).unwrap());
+    let file = th.home.installation_file();
+    for corrupt in ["{\"installationId\": ", "{}", "{\"installationId\": \"\"}"] {
+        std::fs::write(&file, corrupt).unwrap();
+        let Err(err) = Runtime::open(th.home.clone(), deps()) else { panic!("{corrupt:?} was accepted") };
+        assert!(err.to_string().contains("is corrupt"), "{err}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), corrupt);
+    }
+}
+
 #[tokio::test]
 async fn local_api_methods() {
     let e = env();

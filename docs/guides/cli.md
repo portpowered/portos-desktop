@@ -28,11 +28,13 @@ Everything `portos` knows lives in one home directory:
 | `config/policies.d/` | Reserved for access policies |
 | `plugins/<id>/<version>/` | Installed plugin releases |
 | `instances/<id>/data/` | Each instance's private data |
-| `private/`, `state/` | Installation identity and runtime state (including the lock file) |
+| `private/`, `state/` | Installation identity (`state/installation.json`) and runtime state (including the lock file) |
 
 The home is chosen in this order: `--home <DIR>`, then the `PORTOS_HOME` environment variable, then the per-user default (`%LOCALAPPDATA%\PortOS` on Windows, `~/Library/Application Support/PortOS` on macOS, `~/.local/share/portos` on Linux).
 
 Only one runtime can own a home at a time. A second daemon for the same home exits with code 5.
+
+The installation identity is part of every route ID. If `state/installation.json` is damaged, every command exits with code 1 and `portos doctor` reports it; Port OS never replaces it on its own. Restore the file from a backup, or delete it to create a new identity, which changes every route ID.
 
 ## Quickstart: from nothing to a controllable device
 
@@ -121,7 +123,7 @@ The full `--help` text of every command is in the [CLI reference](../reference/c
 | `portos plugin install --from <DIR> [--force]` | Installs a release; `--force` replaces the same version. |
 | `portos plugin keygen --out <FILE>` | Creates a signing key and prints its public key. |
 | `portos plugin sign --key <FILE> <DIR>` | Signs a release directory (writes `plugin.sig`). |
-| `portos doctor` | Checks the installation without changing it: configuration (including plugin trust and the Python opt-in), every secret an enabled instance needs, unreadable plugin releases, and whether a daemon runs. Prints `ok`, `warn` or `fail` per check, never secret values; exits 1 if any check fails. |
+| `portos doctor` | Checks the installation without changing it: configuration (including plugin trust and the Python opt-in), the installation identity, every secret an enabled instance needs, unreadable plugin releases, and whether a daemon runs. Prints `ok`, `warn` or `fail` per check, never secret values; exits 1 if any check fails. |
 | `portos secrets set <INSTANCE> <NAME>` | Stores a secret a plugin asks for (e.g. a Hue application key), read from stdin; never printed. The plugin's manifest must list the name in `permissions.secrets`; the instance reads it when it next starts. |
 | `portos cloud status \| link \| unlink` | Port OS Cloud connection (link and unlink arrive in M3). |
 
