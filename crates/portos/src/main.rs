@@ -5,6 +5,7 @@
 //! commands use a running daemon over IPC and otherwise start a temporary
 //! in-process runtime.
 
+mod browser;
 mod client;
 mod commands;
 mod exit;
@@ -173,7 +174,11 @@ pub enum CloudCmd {
     /// Show the Port OS Cloud link state.
     Status,
     /// Link this installation to Port OS Cloud (device-code flow).
-    Link,
+    Link {
+        /// Only print the link address; do not open it in a browser.
+        #[arg(long)]
+        no_browser: bool,
+    },
     /// Unlink from Port OS Cloud.
     Unlink,
     /// Share an instance's devices with Port OS Cloud (`[cloud] publish = true`).

@@ -560,6 +560,7 @@ fn m13_cloud_link_runs_the_device_code_flow() {
     assert_eq!(v["linked"], true);
     assert!(stderr(&o).contains("TEST-CODE") && stderr(&o).contains(&format!("{}/device", service.url())));
     assert!(stderr(&o).contains("[device_client] enabled = true"), "the device client is off in a new home");
+    assert!(!stderr(&o).contains("Opened"), "no browser when stderr is not a terminal");
     for text in [stdout(&o), stderr(&o)] {
         assert!(!text.contains("at-test") && !text.contains("rt-test") && !text.contains("dc-test"));
     }
@@ -568,7 +569,7 @@ fn m13_cloud_link_runs_the_device_code_flow() {
     assert!(th.home.private_dir().join("cloud").join("grant.json").exists());
     assert_eq!(serde_json::from_slice::<Value>(&run(h, &["--json", "cloud", "status"]).stdout).unwrap()["linked"], true);
 
-    let o = run(h, &["cloud", "link"]);
+    let o = run(h, &["cloud", "link", "--no-browser"]);
     assert_eq!(o.status.code(), Some(7), "already linked: {}", stderr(&o));
     assert!(stderr(&o).contains("cloud unlink"));
     assert_eq!(service.requests().len(), 2, "a second link makes no request");

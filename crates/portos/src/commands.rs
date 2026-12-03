@@ -86,7 +86,7 @@ pub async fn run(cli: Cli) -> Result<(), Failure> {
         Command::Doctor => doctor(&home, out).await,
         Command::Secrets(SecretsCmd::Set { instance, name }) => set_secret(&home, &instance, &name, out),
         Command::Cloud(CloudCmd::Status) => one_shot(&home, ne, Need::Nothing, "cloud/status", Value::Null, |v, _| out.value(v)).await,
-        Command::Cloud(CloudCmd::Link) => link(&home, out).await,
+        Command::Cloud(CloudCmd::Link { no_browser }) => link(&home, out, no_browser).await,
         Command::Cloud(CloudCmd::Unlink) => one_shot(&home, ne, Need::Nothing, "cloud/unlink", Value::Null, |v, _| out.value(v)).await,
         Command::Cloud(CloudCmd::Publish { instance }) => publication(&home, ne, &out, &instance, true).await,
         Command::Cloud(CloudCmd::Unpublish { instance }) => publication(&home, ne, &out, &instance, false).await,
@@ -116,7 +116,7 @@ async fn publication(home: &Home, ne: bool, out: &Out, instance: &str, publish: 
 
 /// The device-code link runs here, in the terminal the user is at: the
 /// code is shown on stderr and the result printed on stdout.
-async fn link(home: &Home, out: Out) -> Result<(), Failure> {
+async fn link(home: &Home, out: Out, no_browser: bool) -> Result<(), Failure> {
     let config = portos_config::load_config(home).map_err(|e| Failure::new(exit::INVALID_CONFIG, format!("portos.toml: {e}")))?;
     let endpoints = portos_cloud::Endpoints::from_config(&config.device_client)?;
     let tokens = portos_cloud::Tokens::open(portos_cloud::HttpsClient::new()?, endpoints, portos_cloud::FileGrantStore::new(home))?;
@@ -133,6 +133,11 @@ async fn link(home: &Home, out: Out) -> Result<(), Failure> {
             eprintln!("To link this computer to Port OS Cloud, open {} and enter the code {}", auth.verification_uri, auth.user_code);
             if let Some(complete) = &auth.verification_uri_complete {
                 eprintln!("(or open {complete})");
+            }
+            // The complete address carries the code, so nothing is typed.
+            let page = auth.verification_uri_complete.as_deref().unwrap_or(&auth.verification_uri);
+            if crate::browser::open(page, crate::browser::Context::current(no_browser)) {
+                eprintln!("Opened the page in your browser.");
             }
             eprintln!("Waiting for approval...");
         })

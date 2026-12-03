@@ -481,6 +481,7 @@ Usage: portos cloud link [OPTIONS]
 
 Options:
       --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-browser    Only print the link address; do not open it in a browser
       --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
       --json          Print machine-readable JSON
   -h, --help          Print help
