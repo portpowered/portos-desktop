@@ -201,6 +201,12 @@ pub struct Runtime {
     /// The instance statuses last sent as `instance` events.
     reported: Mutex<BTreeMap<String, (InstanceStatus, Option<String>)>>,
     shutting_down: AtomicBool,
+    /// A daemon or app-server: set before it listens, so the first client
+    /// already gets one (see [`Runtime::mark_serving`]).
+    serving: AtomicBool,
+    /// A daemon or app-server that is listening but has not finished
+    /// starting its instances ([`Runtime::set_starting`]).
+    starting: AtomicBool,
     /// Running `state/last-known-good/` because the configuration was
     /// invalid at start.
     known_good: AtomicBool,
@@ -254,6 +260,8 @@ impl Runtime {
             commands: std::sync::Mutex::new(VecDeque::new()),
             reported: Mutex::new(BTreeMap::new()),
             shutting_down: AtomicBool::new(false),
+            serving: AtomicBool::new(false),
+            starting: AtomicBool::new(false),
             known_good: AtomicBool::new(false),
             started: Instant::now(),
             linker: crate::cloud::Linker::default(),
@@ -291,14 +299,32 @@ impl Runtime {
     /// Holds the Port OS Cloud connection while linked and enabled. Only
     /// long-running modes call this (architecture plan §11a).
     pub async fn hold_cloud_connection(self: &Arc<Self>) {
+        self.mark_serving();
         self.connection.hold(self).await;
+    }
+
+    /// Marks this runtime as a daemon or app-server. They call it before
+    /// they listen: clients can connect while instances start and before
+    /// the cloud connection is held, and must already get a runtime that
+    /// applies `instances enable|disable` and restarts instances.
+    pub fn mark_serving(&self) {
+        self.serving.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether a daemon or app-server is still starting its instances. They
+    /// set it before they listen and clear it once the first apply (or the
+    /// last known good configuration) has run, so `daemon/status` tells a
+    /// starting runtime from a ready one: before the first apply it has no
+    /// instances, all of them "ready".
+    pub fn set_starting(&self, starting: bool) {
+        self.starting.store(starting, Ordering::SeqCst);
     }
 
     /// Whether this runtime keeps instances running for its clients: a
     /// daemon or app-server, not a one-shot command.
     #[must_use]
     pub fn is_serving(&self) -> bool {
-        self.connection.is_held()
+        self.serving.load(Ordering::SeqCst)
     }
 
     /// Stops an instance's worker, if it runs, and starts a new generation
@@ -1164,6 +1190,7 @@ impl Runtime {
             "home": self.home.root().display().to_string(),
             "name": config.as_ref().map(|c| c.daemon.name.clone()),
             "uptimeSeconds": self.started.elapsed().as_secs(),
+            "starting": self.starting.load(Ordering::SeqCst),
             "instances": {"configured": instances.len(), "ready": ready},
             "lastKnownGood": self.running_last_known_good(),
             "lastApply": self.last_apply(),

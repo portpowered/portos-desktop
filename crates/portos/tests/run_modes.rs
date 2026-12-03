@@ -89,7 +89,7 @@ fn start_daemon_logging(home: &Path, level: &str) -> Guard {
         let o = portos(home).args(["--no-ephemeral", "--json", "status"]).output().unwrap();
         if o.status.success() {
             let v: Value = serde_json::from_slice(&o.stdout).unwrap();
-            if v["instances"]["ready"] == v["instances"]["configured"] {
+            if v["starting"] == false && v["instances"]["ready"] == v["instances"]["configured"] {
                 return Guard(child);
             }
         }

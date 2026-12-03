@@ -44,6 +44,16 @@ mod tests {
         let first = HomeLock::try_acquire(&home).unwrap();
         assert!(matches!(HomeLock::try_acquire(&home), Err(LockError::Busy(_))));
         drop(first);
-        assert!(HomeLock::try_acquire(&home).is_ok());
+        // On Unix the lock belongs to the open file description, and a child
+        // that another test forks at that moment shares it until it execs
+        // (the descriptor is close-on-exec), so the release can lag briefly.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            match HomeLock::try_acquire(&home) {
+                Ok(_) => break,
+                Err(LockError::Busy(_)) if std::time::Instant::now() < deadline => std::thread::yield_now(),
+                Err(e) => panic!("the lock was not released: {e}"),
+            }
+        }
     }
 }

@@ -1393,7 +1393,10 @@ async fn instances_are_disabled_enabled_and_restarted() {
 
     // A one-shot runtime runs nothing for long, so it restarts nothing.
     assert_eq!(call("instances/restart", "lights").await.unwrap_err().kind(), Some("UNAVAILABLE"));
-    e.rt.hold_cloud_connection().await;
+    // A daemon marks itself serving before it listens, before the cloud
+    // connection is held: a client that connects in between is served.
+    e.rt.mark_serving();
+    assert!(!e.rt.connection().is_held());
 
     let before = info("lights").await.unwrap().generation_id;
     assert_eq!(call("instances/restart", "lights").await.unwrap(), json!({"instance": "lights"}));

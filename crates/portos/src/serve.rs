@@ -28,6 +28,11 @@ fn own(home: &Home) -> Result<(HomeLock, Arc<Runtime>), Failure> {
 /// Starts configured instances. Invalid configuration is logged, not fatal:
 /// the runtime keeps serving and applies the next valid change.
 async fn start(runtime: &Runtime) {
+    apply_at_start(runtime).await;
+    runtime.set_starting(false);
+}
+
+async fn apply_at_start(runtime: &Runtime) {
     match runtime.reconcile(None).await {
         Ok(report) => {
             for step in report.results.iter().filter(|s| !s.ok) {
@@ -70,6 +75,8 @@ pub async fn daemon(home: Home, service: bool) -> Result<(), Failure> {
         ));
     }
     let (lock, runtime) = own(&home)?;
+    runtime.mark_serving();
+    runtime.set_starting(true);
     let stop = CancellationToken::new();
     // Listen first, so clients can connect while instances start.
     let server = ipc::serve(&home, LocalApi::new(runtime.clone(), stop.clone()), stop.clone())
@@ -140,6 +147,8 @@ async fn stdin_closed() {
 pub async fn app_server(home: Home, listen: &str) -> Result<(), Failure> {
     let endpoint = listen_endpoint(listen)?;
     let (lock, runtime) = own(&home)?;
+    runtime.mark_serving();
+    runtime.set_starting(true);
     let stop = CancellationToken::new();
     if let Some(name) = endpoint {
         // Listen first, so clients can connect while instances start.

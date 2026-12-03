@@ -69,7 +69,9 @@ impl Out {
         println!("Port OS {}", s(&v["version"]));
         println!("home:          {}", s(&v["home"]));
         println!("installation:  {}", s(&v["installationId"]));
-        if daemon {
+        if daemon && v["starting"] == true {
+            println!("daemon:        starting instances (up {}s)", v["uptimeSeconds"]);
+        } else if daemon {
             println!("daemon:        running (up {}s)", v["uptimeSeconds"]);
         } else {
             println!("daemon:        not running");

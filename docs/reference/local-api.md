@@ -18,7 +18,7 @@ This page is written by hand. A drift test (`crates/portos/tests/docs.rs`) fails
 |---|---|---|
 | `initialize` | `{clientInfo}` | `{protocolVersion, serverInfo, installationId}` |
 | `initialized` | — | `null` (optional acknowledgement) |
-| `daemon/status`, `daemon/health` | — | status object, `{status: "ok"}`. In the status, `lastKnownGood` is `true` while a runtime that started with an invalid configuration runs the last one it accepted ([configuration](../how-it-works/configuration.md#when-a-bad-edit-lands)). `lastApply` is `null` or `{finishedAt, lastKnownGood, changes, failed}` for the last full apply on the home, `failed` being its failed steps as `{action, instance, ok, error}` |
+| `daemon/status`, `daemon/health` | — | status object, `{status: "ok"}`. In the status, `starting` is `true` while a daemon or app-server that is already listening has not finished starting its instances (until then its instance counts are not final), and `lastKnownGood` is `true` while a runtime that started with an invalid configuration runs the last one it accepted ([configuration](../how-it-works/configuration.md#when-a-bad-edit-lands)). `lastApply` is `null` or `{finishedAt, lastKnownGood, changes, failed}` for the last full apply on the home, `failed` being its failed steps as `{action, instance, ok, error}` |
 | `config/validate`, `config/plan` | — | validation, plan |
 | `config/apply` (alias `config/reload`) | — | reconcile report |
 | `instances/list` | — | `{instances}`, each `{id, plugin, version, status, generationId?, routes, lastError?, revision, pluginDescription?}`; `pluginDescription` is what the running worker said about itself (`plugin/describe` in the [plugin protocol](plugin-protocol.md#plugindescribe)) |
