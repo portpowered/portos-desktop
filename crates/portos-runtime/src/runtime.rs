@@ -121,7 +121,7 @@ pub struct CommandStatus {
 /// Commands `messages/status` remembers, newest first.
 pub const RECENT_COMMANDS: usize = 256;
 
-fn now_rfc3339() -> String {
+pub(crate) fn now_rfc3339() -> String {
     portos_computer_use::encode::rfc3339(SystemTime::now())
 }
 
@@ -193,6 +193,8 @@ pub struct Runtime {
     lanes: std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>,
     events_tx: mpsc::Sender<WorkerEvent>,
     shared_tx: broadcast::Sender<SharedAttributes>,
+    /// Bumped when any instance's routes or sharing change.
+    routes_rev: tokio::sync::watch::Sender<u64>,
     /// Local events (`events/subscribe`), each with the next `seq`.
     local_events: std::sync::Mutex<u64>,
     local_tx: broadcast::Sender<Value>,
@@ -255,6 +257,7 @@ impl Runtime {
             lanes: std::sync::Mutex::new(HashMap::new()),
             events_tx,
             shared_tx: broadcast::channel(256).0,
+            routes_rev: tokio::sync::watch::channel(0).0,
             local_events: std::sync::Mutex::new(0),
             local_tx: broadcast::channel(LOCAL_EVENT_BUFFER).0,
             commands: std::sync::Mutex::new(VecDeque::new()),
@@ -401,6 +404,16 @@ impl Runtime {
 
     pub fn subscribe_shared(&self) -> broadcast::Receiver<SharedAttributes> {
         self.shared_tx.subscribe()
+    }
+
+    /// Changes whenever routes or their sharing may have changed: a worker
+    /// started or re-enumerated, or an instance's `[cloud] publish` changed.
+    pub fn subscribe_routes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.routes_rev.subscribe()
+    }
+
+    fn routes_changed(&self) {
+        self.routes_rev.send_modify(|r| *r += 1);
     }
 
     /// The last known attributes of every available route of every shared
@@ -649,6 +662,9 @@ impl Runtime {
         let mut records = self.records.write().await;
         let Some(r) = records.get_mut(id) else { return };
         let newly_shared = desired.spec.cloud.publish && !r.desired.spec.cloud.publish;
+        if desired.spec.cloud.publish != r.desired.spec.cloud.publish {
+            self.routes_changed();
+        }
         r.desired = desired.clone();
         if newly_shared && r.worker.as_ref().is_some_and(|w| w.is_alive()) {
             for wr in r.routes.iter().filter(|wr| !wr.attributes.is_empty()) {
@@ -740,6 +756,7 @@ impl Runtime {
         match started {
             Ok((worker, inventory)) => {
                 record.routes = valid_routes(&id, inventory.routes);
+                self.routes_changed();
                 record.worker = Some(Arc::new(worker));
                 record.status = InstanceStatus::Ready;
                 record.started_at = Some(Instant::now());
@@ -845,10 +862,25 @@ impl Runtime {
                     interfaces: wr.interfaces.clone(),
                     availability: if alive || r.status == InstanceStatus::Idle { wr.availability } else { Availability::Unavailable },
                     attributes: wr.attributes.clone(),
+                    ontological_types: wr.ontological_types.clone(),
                 });
             }
         }
         out
+    }
+
+    /// The routes of shared instances (`[cloud] publish`) whose worker
+    /// runs: what Port OS Cloud is told this computer has.
+    pub async fn shared_routes(&self) -> Vec<Route> {
+        let shared: std::collections::HashSet<String> = {
+            let records = self.records.read().await;
+            records
+                .iter()
+                .filter(|(_, r)| r.desired.spec.cloud.publish && r.worker.as_ref().is_some_and(|w| w.is_alive()))
+                .map(|(id, _)| id.clone())
+                .collect()
+        };
+        self.routes().await.into_iter().filter(|r| shared.contains(&r.instance_id)).collect()
     }
 
     /// Resolves a target by local route ID, `instance/native` ID, native ID
@@ -1247,6 +1279,7 @@ impl Runtime {
                             let mut records = self.records.write().await;
                             if let Some(r) = records.get_mut(&instance_id).filter(|r| r.generation.as_deref() == Some(&generation_id)) {
                                 r.routes = valid_routes(&instance_id, inv.routes);
+                                self.routes_changed();
                                 if on_demand(&r.desired) {
                                     self.save_routes(&instance_id, &r.desired.revision, &r.routes);
                                 }

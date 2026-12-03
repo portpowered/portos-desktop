@@ -77,21 +77,44 @@ A command keeps running if the connection drops meanwhile. Its result is recorde
 
 ## Replies and events
 
-Replies do not go up the socket, because the gateway accepts only `ping` from a device today. Each reply is posted to `{api_url}/messages` with the access token and an `Idempotency-Key` made from the command ID, so a repeated post is applied once. A post is tried up to three times when there is no answer or a server error; a 4xx answer is final. A message over 8 MiB is dropped. A reply to a command from an earlier connection is not sent. The reply format is provisional: Port OS Cloud does not yet have the path that accepts replies for this app's routes.
+Replies do not go up the socket, because the gateway accepts only `ping` from a device today. Everything the computer tells Port OS Cloud is posted to `{api_url}/messages` with the access token and an `Idempotency-Key`, so a repeated post is applied once. A post is tried up to three times when there is no answer or a server error; a 4xx answer is final. A message over 8 MiB is dropped.
+
+Each message is a Port OS message for a route, `{header: {namespace, name, version: "1.0"}, target: {type: "ROUTE", value}, context?: {correlationToken}, payload}`. This is the contract of Port OS Cloud's Port OS Device plugin, which takes devices that declare their own routes:
+
+| What | Message | `target.value` |
+|---|---|---|
+| A command's reply, when the plugin answered with a message (such as `snapshot/get-snapshot-response`) | That message | The route |
+| A command's reply, when the plugin answered with none | `control-routes-provider/attribute-report` of the command's interface: its state, read from the plugin after the command | The route |
+| A command's failure | `control-routes-provider/error-dispatch`, `{error: {type, family, code, message}}` | The route |
+| State | `control-routes-provider/attribute-report`, one attribute per message | The route |
+| The shared routes | `route-discovery/route-discovery-report`, `{routes: [...]}` | The installation ID |
+
+A reply carries `context.correlationToken`, the command's ID, and its `Idempotency-Key` is made from it. A reply to a command from an earlier connection is not sent. Port OS Cloud takes only a response the command declares, so there is no plain acknowledgement: a successful `speaker/set-volume`, for example, is answered with the route's `volume` and `muted`, and `media-player/pause` with its `playback-state` and `now-playing`. Only the attributes of the command's own interface are in it. When the plugin cannot be asked after the command, the last values it reported are sent. In a failure, `type` and `family` are Port OS Cloud's dispatch error kinds, such as `ENDPOINT_UNREACHABLE` and `ENDPOINT_UNAVAILABLE` for `UNAVAILABLE`, and `code` is the local error's reason, or its type when it has none, such as `DEVICE_UNREACHABLE`.
 
 Events wait in the outbox, `private/cloud/outbox.json`:
 
 - **Bounded.** At most 1024 events and 1 MiB. Each event expires after 24 hours.
 - **Persisted.** The file is written before an event is accepted, so waiting events survive a restart.
-- **Coalescing.** A new value of an attribute replaces the value still waiting for that route and attribute. When the outbox is full, the oldest attribute values are dropped first. Important events are never dropped to make room: queuing one into a full outbox fails with [`OUTBOX_FULL`](../reference/errors.md#outbox_full).
+- **Coalescing.** A new value of an attribute replaces the value still waiting for that route and attribute, and a new declaration of the routes the one still waiting. When the outbox is full, the oldest attribute values are dropped first. Important events and declarations are never dropped to make room: queuing one into a full outbox fails with [`OUTBOX_FULL`](../reference/errors.md#outbox_full).
 - **Sent in order.** Waiting events are sent oldest first as soon as the connection opens, then as they arrive. An event leaves the outbox once the API has answered. If the API does not answer, the event stays, and the client reconnects after a wait and tries again.
 
-What goes into the outbox is the state of shared devices. Only routes of instances published with `[cloud] publish` are sent, and only their attributes named for one of the route's capability interfaces, such as `power`, or written as `interface/attribute`. Other attributes are the plugin's own and stay on the computer.
+What goes into the outbox is what this computer shares. Only routes of instances published with `[cloud] publish` whose worker runs are sent.
 
-- **On connect**, the last known values of every available shared route, so Port OS Cloud starts from the current state.
-- **On change**, each value a plugin reports with `attributes/changed`.
+**The routes are declared** each time the connection comes online and whenever they change, as one route-discovery report for this computer, its installation ID. A route left out of a later declaration is not removed from Port OS Cloud. Each route is declared in a profile of the Port OS Device plugin, which says what kinds of devices and which capability interfaces Port OS Cloud takes:
 
-Each value is a `report-state` message for the route and interface. Like the reply format, it is provisional.
+| Profile | Kinds (`ontologicalTypes`) | Interfaces |
+|---|---|---|
+| `computer` | `COMPUTER`, `LAPTOP` | `snapshot`, `connectivity` |
+| `media` | `SPEAKER`, `TELEVISION`, `STREAMING_DEVICE`, `MUSIC_SYSTEM`, `SCREEN` | `speaker`, `media-player`, `connectivity` |
+
+The route's own kinds pick the profile, or else its interfaces. A route that fits no profile, such as a light, is not declared. Only the profile's interfaces are declared, with no list of messages or attributes, so Port OS Cloud takes everything the profile has for them. The route's name is its display name. A declaration carries at most 32 routes, the most Port OS Cloud takes; any more shared routes are left out, with a warning in the log.
+
+Port OS Cloud takes route IDs of letters, digits, `.`, `_`, `:` and `-`, at most 128 characters. A route is known there by its local route ID when that fits, and otherwise, as for a Cast device (`cast/...`), by `h:` and 40 hex digits of the local route ID's SHA-256 digest. Either stays the same as long as the local route ID does. Commands from Port OS Cloud name the route by this ID, and its replies and state go to it.
+
+**Their state** is sent for the declared interfaces only. An attribute goes up when it is one of the interface's attributes in the Port OS catalog: `volume` or `speaker/volume` of `speaker`, for example. A value that is not an object is sent as `{"value": value}`. Other attributes are the plugin's own and stay on the computer.
+
+- **On connect**, and when the declaration changes, the last known values of every declared route, so Port OS Cloud starts from the current state. These carry no `sampledAt`.
+- **On change**, each value a plugin reports with `attributes/changed`, with the time it arrived as `sampledAt`.
 
 ## Reconnecting and close codes
 
@@ -124,7 +147,8 @@ If the computer is removed from your account on the Port OS website instead, thi
 ## Not there yet
 
 - Port OS Cloud accepting this app's links at the gateway. Until then the connection is `refused`.
-- Declaring routes to Port OS Cloud. Publishing is only a local rule.
+- Pairing this computer with Port OS Cloud's Port OS Device plugin (`POST /plugin-auth-code-exchanges` after linking), and so the routes and state above reaching a real account.
+- Profiles for other kinds of devices, such as lights.
 - Messages from the device over the socket. Replies use `POST /messages` only.
 - Images for Port OS Cloud by URL. The media relay is not built; a remote caller must ask for inline (`BASE64`) images. See [computer use](computer-use.md#snapshots-and-media).
 - Keeping the link in the operating system's key store.

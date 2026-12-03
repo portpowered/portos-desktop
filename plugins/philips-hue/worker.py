@@ -219,6 +219,7 @@ class Hue(Instance):
                 interfaces(light),
                 attributes=attributes(light),
                 availability="ready" if (light.get("state") or {}).get("reachable", True) else "unavailable",
+                ontological_types=["LIGHT"],
             )
             for n, (_, light) in self.lights.items()
         ]

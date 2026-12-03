@@ -164,6 +164,7 @@ pub const MOCK_SCHEMA: &str = r#"{
     "fail_start": {"type": "boolean"},
     "exit_on_dispatch": {"type": "boolean"},
     "dispatch_delay_ms": {"type": "integer", "minimum": 0},
-    "event_on_dispatch": {"type": "string"}
+    "event_on_dispatch": {"type": "string"},
+    "speaker": {"type": "boolean"}
   }
 }"#;

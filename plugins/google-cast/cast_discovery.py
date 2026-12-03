@@ -114,8 +114,8 @@ def parse_response(packet: bytes) -> Tuple[int, List[Record]]:
 
 def devices_from(records: List[Record]) -> List[Dict[str, object]]:
     """Cast devices named by PTR records for the Cast service: their IPv4
-    address and port (from SRV and A records), and their ID, friendly name
-    and model (from TXT ``id``, ``fn`` and ``md``)."""
+    address and port (from SRV and A records), and their ID, friendly name,
+    model and capability bits (from TXT ``id``, ``fn``, ``md`` and ``ca``)."""
     instances = [str(data) for name, rtype, data in records if rtype == TYPE_PTR and name == SERVICE]
     by_name: Dict[Tuple[str, int], List[object]] = {}
     for name, rtype, data in records:
@@ -142,6 +142,7 @@ def devices_from(records: List[Record]) -> List[Dict[str, object]]:
                 "id": txt.get("id", ""),
                 "name": txt.get("fn") or instance.split(".")[0],
                 "model": txt.get("md", ""),
+                "capabilities": int(txt["ca"]) if txt.get("ca", "").isdigit() else 0,
             }
         )
     return found
@@ -176,7 +177,7 @@ def discover(timeout: float = 3.0, address: Tuple[str, int] = MDNS_ADDRESS) -> L
     """Asks for Cast devices and collects answers until ``timeout`` passes.
 
     Returns one entry per device, ``{"address", "port", "id", "name",
-    "model"}``, sorted by name. ``address`` is overridable for tests.
+    "model", "capabilities"}``, sorted by name. ``address`` is overridable for tests.
     """
     query_id = random.randint(1, 0xFFFF)
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)

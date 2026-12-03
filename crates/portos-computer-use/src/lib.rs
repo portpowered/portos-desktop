@@ -711,6 +711,7 @@ impl<B: ComputerBackend + Clone> Plugin for ComputerUsePlugin<B> {
                 ],
                 availability: Availability::Ready,
                 attributes: engine.attributes(),
+                ontological_types: vec!["COMPUTER".into()],
             }],
         })
     }

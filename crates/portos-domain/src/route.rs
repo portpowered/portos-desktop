@@ -28,6 +28,11 @@ pub struct WorkerRoute {
     pub availability: Availability,
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub attributes: Map<String, Value>,
+    /// What kind of device it is, from the Port OS catalog's ontological
+    /// types (`TELEVISION`, `SPEAKER`, `COMPUTER`), most specific first.
+    /// Optional; Port OS Cloud uses it when the route is shared.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ontological_types: Vec<String>,
 }
 
 /// A route as the local registry exposes it (local API, MCP, CLI).
@@ -44,6 +49,11 @@ pub struct Route {
     pub availability: Availability,
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub attributes: Map<String, Value>,
+    /// What kind of device it is, from the Port OS catalog's ontological
+    /// types (`TELEVISION`, `SPEAKER`, `COMPUTER`), most specific first.
+    /// Optional; Port OS Cloud uses it when the route is shared.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ontological_types: Vec<String>,
 }
 
 impl Route {

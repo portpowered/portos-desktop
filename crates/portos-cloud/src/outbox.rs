@@ -1,9 +1,10 @@
 //! Events waiting for the gateway (architecture plan §8): persisted,
 //! bounded by count and bytes, and coalescing. A newer value of an
-//! attribute replaces the pending one. When the outbox is full, the oldest
-//! attribute values go first, because the gateway gets every route's
-//! current state again on connect; important events are never dropped to
-//! make room, so pushing one into a full outbox is an error.
+//! attribute replaces the pending one, and a newer route declaration the
+//! pending declaration. When the outbox is full, the oldest attribute
+//! values go first, because the gateway gets every route's current state
+//! again on connect; important events and declarations are never dropped
+//! to make room, so pushing one into a full outbox is an error.
 
 use std::path::PathBuf;
 
@@ -18,11 +19,23 @@ use crate::{fail, files};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Event {
-    /// The latest value of one attribute of one route.
-    Attribute { route: String, name: String, value: Value },
+    /// The latest value of one attribute of one route. `name` is
+    /// `interface/attribute` (`speaker/volume`); `sampled_at` is when the
+    /// value was read (RFC 3339), when known.
+    Attribute {
+        route: String,
+        name: String,
+        value: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sampled_at: Option<String>,
+    },
     /// An event that is delivered or reported as undeliverable, never
     /// coalesced.
     Important { route: String, name: String, body: Value },
+    /// The routes this computer declares to Port OS Cloud, for `device`
+    /// (the paired device ID): the `routes` of a route-discovery report.
+    /// A newer declaration replaces a pending one.
+    Routes { device: String, routes: Vec<Value> },
 }
 
 /// How much the outbox holds, and for how long.
@@ -80,8 +93,12 @@ impl Outbox {
         if bytes > self.limits.max_bytes {
             return Err(full("the event is larger than the outbox"));
         }
-        if let Event::Attribute { route, name, .. } = &event {
-            self.stored.entries.retain(|e| !matches!(&e.event, Event::Attribute { route: r, name: n, .. } if r == route && n == name));
+        match &event {
+            Event::Attribute { route, name, .. } => {
+                self.stored.entries.retain(|e| !matches!(&e.event, Event::Attribute { route: r, name: n, .. } if r == route && n == name));
+            }
+            Event::Routes { .. } => self.stored.entries.retain(|e| !matches!(e.event, Event::Routes { .. })),
+            Event::Important { .. } => {}
         }
         while self.stored.entries.len() + 1 > self.limits.max_events || self.bytes() + bytes > self.limits.max_bytes {
             let Some(oldest) = self.stored.entries.iter().position(|e| matches!(e.event, Event::Attribute { .. })) else {

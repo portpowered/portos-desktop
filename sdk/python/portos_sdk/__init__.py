@@ -124,11 +124,14 @@ def route(
     interfaces: Dict[str, str],
     attributes: Optional[Dict[str, Any]] = None,
     availability: str = "ready",
+    ontological_types: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """Builds a route for :meth:`Instance.enumerate_routes`.
 
     ``interfaces`` maps a capability interface (``"power"`` or a full
-    namespace) to its version (``"1.0"``).
+    namespace) to its version (``"1.0"``). ``ontological_types`` says what
+    kind of device it is, from the Port OS catalog (``["TELEVISION"]``),
+    most specific first.
     """
     result: Dict[str, Any] = {
         "nativeId": native_id,
@@ -138,6 +141,8 @@ def route(
     }
     if attributes:
         result["attributes"] = attributes
+    if ontological_types:
+        result["ontologicalTypes"] = list(ontological_types)
     return result
 
 

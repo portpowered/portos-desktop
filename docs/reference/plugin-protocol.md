@@ -112,6 +112,7 @@ Each route:
 | `interfaces` | list | The capability interfaces it supports, each `{name, version}`, such as `{"name": "port1/systems/zero/capability-interfaces/power", "version": "1.0"}`. |
 | `availability` | string, optional | `ready` (the default), `degraded` or `unavailable`. |
 | `attributes` | object, optional | Current values, such as `{"power": "on"}`. |
+| `ontologicalTypes` | list of strings, optional | What kind of device it is, from the Port OS catalog's types, most specific first, such as `["TELEVISION"]`. Port OS Cloud uses it when the route is shared. |
 
 ### `routes/changed`
 

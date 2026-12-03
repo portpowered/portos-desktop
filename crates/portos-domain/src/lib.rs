@@ -4,6 +4,7 @@
 //! These are local shapes. Cloud wire types come from the shared
 //! `portos-types` crate once the device client lands (M3).
 
+pub mod catalog;
 pub mod message;
 pub mod names;
 pub mod protocol;

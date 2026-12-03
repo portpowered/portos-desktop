@@ -43,13 +43,18 @@ VERSION = "0.1.0"
 PLAYBACK = {"PLAYING": "PLAYING", "PAUSED": "PAUSED", "BUFFERING": "LOADING", "LOADING": "LOADING", "IDLE": "STOPPED"}
 
 
+# Cast capability bits (the mDNS ``ca`` field): the device has video out.
+VIDEO_OUT = 0x1
+
+
 class Device:
-    def __init__(self, native: str, host: str, port: int, name: str, model: str = "") -> None:
+    def __init__(self, native: str, host: str, port: int, name: str, model: str = "", capabilities: int = 0) -> None:
         self.native = native
         self.host = host
         self.port = port
         self.name = name
         self.model = model
+        self.capabilities = capabilities
         self.status: Optional[Dict[str, Any]] = None  # last read; None while unreachable
 
     def same(self, other: "Device") -> bool:
@@ -80,6 +85,19 @@ def identify(host: str, port: int, timeout: float) -> Device:
     except (OSError, ValueError):
         pass
     return Device(route_safe(f"host-{host}-{port}"), host, port, host)
+
+
+def ontological_types(device: Device) -> List[str]:
+    """What kind of device it is, from its model and capabilities: a
+    Chromecast or Google TV Streamer plugged into a screen, a TV with
+    Chromecast built in (video out), or else a speaker. A device given by
+    address (``hosts``) reports neither, so it is a speaker."""
+    model = device.model.lower()
+    if "audio" not in model and ("chromecast" in model or "streamer" in model):
+        return ["STREAMING_DEVICE"]
+    if device.capabilities & VIDEO_OUT:
+        return ["TELEVISION"]
+    return ["SPEAKER"]
 
 
 def has_volume(device: Device) -> bool:
@@ -212,7 +230,7 @@ class Cast(Instance):
         else:
             answers = await self.call(cast_discovery.discover, self.discovery_timeout)
             found = [
-                Device(route_safe(str(a["id"])) or route_safe(f"host-{a['address']}-{a['port']}"), str(a["address"]), int(a["port"]), str(a["name"]), str(a["model"]))  # type: ignore[arg-type]
+                Device(route_safe(str(a["id"])) or route_safe(f"host-{a['address']}-{a['port']}"), str(a["address"]), int(a["port"]), str(a["name"]), str(a["model"]), int(a.get("capabilities") or 0))  # type: ignore[arg-type]
                 for a in answers
             ]
         devices: Dict[str, Device] = {}
@@ -272,7 +290,14 @@ class Cast(Instance):
 
     async def enumerate_routes(self):
         return [
-            route(n, d.name, interfaces(d), attributes=attributes(d), availability="ready" if d.status is not None else "unavailable")
+            route(
+                n,
+                d.name,
+                interfaces(d),
+                attributes=attributes(d),
+                availability="ready" if d.status is not None else "unavailable",
+                ontological_types=ontological_types(d),
+            )
             for n, d in self.devices.items()
         ]
 

@@ -74,7 +74,7 @@ fn command_frames_become_remote_commands_and_others_are_dropped() {
             expires_at: None,
         }
     );
-    assert_eq!((pending.route.as_str(), pending.name.as_str()), ("local:route-1", "turn-off"));
+    assert_eq!(pending.route, "local:route-1");
     for bad in [
         frame("cmd-1", "local:route-1", &power(), "2.0"),
         frame(" ", "local:route-1", &power(), VERSION),
@@ -89,32 +89,108 @@ fn command_frames_become_remote_commands_and_others_are_dropped() {
 }
 
 #[test]
-fn replies_and_events_use_the_uplink_envelope() {
-    let pending = Pending { route: "local:route-1".into(), namespace: power(), name: "turn-off".into() };
-    let ok = reply_body(&pending, "cmd-1", &Ok(json!({"done": true})));
+fn replies_follow_the_device_declared_routes_contract() {
+    let pending = Pending { route: "local:route-1".into() };
+    let provider = format!("{CAPABILITY_PREFIX}control-routes-provider");
+    // A command that completed without a response message is answered with
+    // the resulting state of its interface.
+    let state = json!([{"name": "speaker/volume", "value": {"value": 20}}, {"name": "speaker/muted", "value": false}, {"name": "bad"}]);
+    let ok = reply_body(&pending, "cmd-1", &Ok(json!({"dispatchId": "d1", "outcome": "completed", "state": state})));
+    let speaker = format!("{CAPABILITY_PREFIX}speaker");
     assert_eq!(
         ok,
         json!({
-            "header": {"namespace": power(), "name": "turn-off", "version": "1.0"},
+            "header": {"namespace": provider, "name": "attribute-report", "version": "1.0"},
             "target": {"type": "ROUTE", "value": "local:route-1"},
-            "payload": {"requestId": "cmd-1", "result": {"done": true}},
+            "context": {"correlationToken": "cmd-1"},
+            "payload": {"items": [{"associatedPluginRouteId": "local:route-1", "attributes": [
+                {"namespace": speaker, "name": "volume", "version": "1.0", "value": {"value": 20}},
+                {"namespace": speaker, "name": "muted", "version": "1.0", "value": {"value": false}},
+            ]}]},
         })
     );
-    let err = reply_body(&pending, "cmd-1", &Err(RpcError::new(error_codes::DENIED, "not published")));
-    assert_eq!(err["payload"]["error"]["message"], "not published");
+    // Without state, the report is empty rather than a plain acknowledgement.
+    let bare = reply_body(&pending, "cmd-1", &Ok(json!({"outcome": "completed"})));
+    assert_eq!(bare["header"]["name"], "attribute-report");
+    assert_eq!(bare["payload"]["items"][0]["attributes"], json!([]));
+    // The plugin's response message is the reply.
+    let snapshot = format!("{CAPABILITY_PREFIX}snapshot");
+    let report = json!({"outcome": "completed", "response": {"header": {"namespace": snapshot, "name": "get-snapshot-response", "version": "1.0"}, "body": {"image": "x"}}});
+    let response = reply_body(&pending, "cmd-2", &Ok(report));
+    assert_eq!(response["header"], json!({"namespace": snapshot, "name": "get-snapshot-response", "version": "1.0"}));
+    assert_eq!(response["payload"], json!({"image": "x"}));
+    assert_eq!(response["context"], json!({"correlationToken": "cmd-2"}));
 
-    let attr = Event::Attribute { route: "local:route-1".into(), name: "power/state".into(), value: json!("off") };
-    let body = event_body(&attr).unwrap();
-    assert_eq!(body["header"], json!({"namespace": power(), "name": "report-state", "version": "1.0"}));
-    assert_eq!(body["payload"], json!({"state": "off"}));
-    // A bare interface name reports the interface's value.
-    let bare = |value| event_body(&Event::Attribute { route: "r".into(), name: "power".into(), value }).unwrap();
-    assert_eq!(bare(json!("off"))["payload"], json!({"value": "off"}));
-    assert_eq!(bare(json!({"value": "OFF"}))["payload"], json!({"value": "OFF"}));
-    assert_eq!(bare(json!(1))["header"]["namespace"], power());
-    assert!(event_body(&Event::Attribute { route: "r".into(), name: "/x".into(), value: json!(1) }).is_none());
+    // A failure is an error-dispatch with the catalog's type and family.
+    let err = |e: RpcError| reply_body(&pending, "cmd-3", &Err(e));
+    let denied = err(RpcError::new(error_codes::DENIED, "not published"));
+    assert_eq!(denied["header"]["name"], "error-dispatch");
+    assert_eq!(
+        denied["payload"],
+        json!({"error": {"type": "INSUFFICIENT_PERMISSIONS", "family": "PERMISSION", "code": "DENIED", "message": "not published"}})
+    );
+    let with_reason = |code, reason: &str| RpcError::new(code, "x").with_data("reason", json!(reason));
+    for (e, kind, family, code) in [
+        (with_reason(error_codes::UNAVAILABLE, "DEVICE_UNREACHABLE"), "ENDPOINT_UNREACHABLE", "ENDPOINT_UNAVAILABLE", "DEVICE_UNREACHABLE"),
+        (with_reason(error_codes::UNAVAILABLE, "BRIDGE_UNREACHABLE"), "BRIDGE_UNREACHABLE", "ENDPOINT_UNAVAILABLE", "BRIDGE_UNREACHABLE"),
+        (with_reason(error_codes::DENIED, "UNAUTHORIZED"), "AUTHORIZATION_CREDENTIAL_INVALID", "AUTHENTICATION", "UNAUTHORIZED"),
+        (RpcError::new(error_codes::OUTCOME_UNKNOWN, "x"), "PROVIDER_TIMEOUT", "PROVIDER_TIMEOUT", "OUTCOME_UNKNOWN"),
+        (RpcError::new(error_codes::NOT_FOUND, "x"), "ENDPOINT_UNREACHABLE", "ENDPOINT_NOT_FOUND", "NOT_FOUND"),
+        (
+            with_reason(error_codes::CONFLICT, "NO_MEDIA_SESSION"),
+            "NOT_SUPPORTED_IN_CURRENT_MODE",
+            "ENDPOINT_STATE_CONFLICT",
+            "NO_MEDIA_SESSION",
+        ),
+        (RpcError::invalid_params("volume"), "INVALID_VALUE", "REQUEST_INVALID", "INVALID_VALUE"),
+        (RpcError::internal("x"), "PROVIDER_INTERNAL_ERROR", "PROVIDER_BAD_RESPONSE", "PROVIDER_INTERNAL_ERROR"),
+    ] {
+        let error = &err(e)["payload"]["error"];
+        assert_eq!((error["type"].as_str(), error["family"].as_str(), error["code"].as_str()), (Some(kind), Some(family), Some(code)));
+    }
+}
+
+#[test]
+fn events_are_attribute_reports_and_route_declarations() {
+    let speaker = format!("{CAPABILITY_PREFIX}speaker");
+    let attr = |name: &str, value, sampled_at: Option<&str>| {
+        event_body(&Event::Attribute { route: "local:route-1".into(), name: name.into(), value, sampled_at: sampled_at.map(Into::into) })
+    };
+    let body = attr("speaker/volume", json!(20), Some("2026-12-03T10:00:00.000Z")).unwrap();
+    assert_eq!(
+        body,
+        json!({
+            "header": {"namespace": format!("{CAPABILITY_PREFIX}control-routes-provider"), "name": "attribute-report", "version": "1.0"},
+            "target": {"type": "ROUTE", "value": "local:route-1"},
+            "payload": {"items": [{
+                "associatedPluginRouteId": "local:route-1",
+                "attributes": [{"namespace": speaker, "name": "volume", "version": "1.0", "value": {"value": 20}, "sampledAt": "2026-12-03T10:00:00.000Z"}],
+            }]},
+        })
+    );
+    // An object value is sent as it is, and the time only when known.
+    let playing = attr("media-player/now-playing", json!({"active": false}), None).unwrap();
+    let item = &playing["payload"]["items"][0]["attributes"][0];
+    assert_eq!(item["value"], json!({"active": false}));
+    assert!(item.get("sampledAt").is_none());
+    for bad in ["volume", "/volume", "speaker/"] {
+        assert!(attr(bad, json!(1), None).is_none(), "{bad}");
+    }
+
+    let routes = vec![json!({"associatedPluginRouteId": "local:route-1"})];
+    let declared = event_body(&Event::Routes { device: "device-1".into(), routes: routes.clone() }).unwrap();
+    assert_eq!(declared["header"]["namespace"], format!("{CAPABILITY_PREFIX}route-discovery"));
+    assert_eq!(declared["header"]["name"], "route-discovery-report");
+    assert_eq!(declared["target"], json!({"type": "ROUTE", "value": "device-1"}));
+    assert_eq!(declared["payload"], json!({ "routes": routes }));
+
+    let alarm = event_body(&Event::Important { route: "r".into(), name: "alarm/triggered".into(), body: json!({"a": 1}) }).unwrap();
+    assert_eq!((alarm["header"]["name"].as_str(), &alarm["payload"]), (Some("triggered"), &json!({"a": 1})));
     assert!(event_body(&Event::Important { route: "r".into(), name: "flat".into(), body: json!({}) }).is_none());
+}
 
+#[test]
+fn idempotency_keys_are_stable() {
     let key = idempotency_key("reply", "cmd-1");
     assert_eq!(key.len(), 32);
     assert_eq!(key, idempotency_key("reply", "cmd-1"), "a retry has the same key");
@@ -275,15 +351,16 @@ async fn a_session_takes_commands_keeps_alive_posts_replies_and_reports_the_clos
     assert!(headers[0].starts_with("POST /messages "), "{headers:?}");
     assert_eq!(header(&headers, "authorization"), Some(format!("Bearer {token}").as_str()));
     assert_eq!(header(&headers, "idempotency-key"), Some(idempotency_key("reply", "cmd-1").as_str()));
-    assert_eq!(body["payload"], json!({"requestId": "cmd-1", "result": {"done": true}}));
+    assert_eq!(body["header"]["name"], "attribute-report");
+    assert_eq!(body["context"], json!({"correlationToken": "cmd-1"}));
 
     // A reply for a command this socket did not deliver goes nowhere.
     session.send(Outbound::Reply { correlation: "cmd-old".into(), result: Ok(json!(1)) }).await.unwrap();
 
-    let attr = Event::Attribute { route: "local:route-1".into(), name: "power/state".into(), value: json!("off") };
+    let attr = Event::Attribute { route: "local:route-1".into(), name: "power/power".into(), value: json!("OFF"), sampled_at: None };
     session.send(Outbound::Event { seq: 7, event: attr }).await.unwrap();
     let (_, body) = posted.recv().await.unwrap();
-    assert_eq!(body["header"]["name"], "report-state", "the stale reply was not posted; the event was");
+    assert_eq!(body["header"]["name"], "attribute-report", "the stale reply was not posted; the event was");
 
     gateway.close(CLOSE_REPLACED);
     assert!(session.next().await.is_none());

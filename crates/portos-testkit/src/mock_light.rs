@@ -20,6 +20,9 @@ use serde_json::{Map, Value, json};
 /// light publishes with `message/publish` after each command; a refusal
 /// fails the command). While a file `unhealthy` exists in the data
 /// directory, `instance/health` reports `degraded` with its text.
+/// `speaker = true` makes each light a speaker too, for Port OS Cloud's
+/// media profile: the `speaker` interface (no messages) and a `muted`
+/// attribute that is true while the light is off.
 /// `config/validate` refuses two lights with one ID; a delayed command
 /// reports `request/progress` before it waits.
 #[derive(Default)]
@@ -39,6 +42,7 @@ struct Started {
     delay: Duration,
     revision: u64,
     event: Option<String>,
+    speaker: bool,
 }
 
 fn power_ns() -> String {
@@ -93,6 +97,7 @@ impl Plugin for MockLight {
             delay: Duration::from_millis(cfg.get("dispatch_delay_ms").and_then(Value::as_u64).unwrap_or(0)),
             revision: 1,
             event: cfg.get("event_on_dispatch").and_then(Value::as_str).map(str::to_owned),
+            speaker: cfg.get("speaker").and_then(Value::as_bool) == Some(true),
         };
         *self.state.lock().map_err(|_| RpcError::internal("state poisoned"))? = Some(started);
         Ok(())
@@ -103,12 +108,19 @@ impl Plugin for MockLight {
             let routes = s
                 .lights
                 .iter()
-                .map(|(id, name)| WorkerRoute {
-                    native_id: id.clone(),
-                    display_name: name.clone(),
-                    interfaces: vec![InterfaceRef { name: power_ns(), version: "1.0".into() }],
-                    availability: Availability::Ready,
-                    attributes: attrs(s.power.get(id).copied().unwrap_or(false)),
+                .map(|(id, name)| {
+                    let mut interfaces = vec![InterfaceRef { name: power_ns(), version: "1.0".into() }];
+                    if s.speaker {
+                        interfaces.push(InterfaceRef { name: format!("{CAPABILITY_PREFIX}speaker"), version: "1.0".into() });
+                    }
+                    WorkerRoute {
+                        native_id: id.clone(),
+                        display_name: name.clone(),
+                        interfaces,
+                        availability: Availability::Ready,
+                        attributes: attrs(s.power.get(id).copied().unwrap_or(false), s.speaker),
+                        ontological_types: vec![if s.speaker { "SPEAKER" } else { "LIGHT" }.into()],
+                    }
                 })
                 .collect();
             Ok(RoutesEnumerateResult { revision: s.revision, routes })
@@ -139,7 +151,7 @@ impl Plugin for MockLight {
             "turn-off" => false,
             other => return Err(RpcError::new(error_codes::UNSUPPORTED, format!("unsupported message power/{other}"))),
         };
-        let (ctx, revision, event) = self.with(|s| {
+        let (ctx, revision, event, speaker) = self.with(|s| {
             if !s.power.contains_key(&params.local_route_id) {
                 return Err(RpcError::new(error_codes::NOT_FOUND, format!("no light {:?}", params.local_route_id)));
             }
@@ -147,9 +159,9 @@ impl Plugin for MockLight {
             s.revision += 1;
             let text = serde_json::to_string(&s.power).map_err(|e| RpcError::internal(e.to_string()))?;
             std::fs::write(&s.state_file, text).map_err(|e| RpcError::internal(e.to_string()))?;
-            Ok((s.ctx.clone(), s.revision, s.event.clone()))
+            Ok((s.ctx.clone(), s.revision, s.event.clone(), s.speaker))
         })?;
-        ctx.publish_attributes(&params.local_route_id, revision, attrs(on)).await;
+        ctx.publish_attributes(&params.local_route_id, revision, attrs(on, speaker)).await;
         if let Some(name) = event {
             ctx.publish_event(&params.local_route_id, &name, json!({ "on": on })).await?;
         }
@@ -168,14 +180,17 @@ impl Plugin for MockLight {
         self.with(|s| {
             s.power
                 .get(&params.native_id)
-                .map(|on| attrs(*on))
+                .map(|on| attrs(*on, s.speaker))
                 .ok_or_else(|| RpcError::new(error_codes::NOT_FOUND, format!("no light {:?}", params.native_id)))
         })
     }
 }
 
-fn attrs(on: bool) -> Map<String, Value> {
+fn attrs(on: bool, speaker: bool) -> Map<String, Value> {
     let mut m = Map::new();
     m.insert("power".into(), json!(if on { "on" } else { "off" }));
+    if speaker {
+        m.insert("muted".into(), json!(!on));
+    }
     m
 }

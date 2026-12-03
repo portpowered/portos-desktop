@@ -10,19 +10,30 @@
 //!   token as a Bearer token.
 //! - Commands arrive as text frames
 //!   `{header: {namespace, name, version: "1.0", id}, body, context: {deviceId}}`;
-//!   `context.deviceId` is the local route ID and `header.id` the command ID.
+//!   `context.deviceId` is the ID the route was declared with and
+//!   `header.id` the command ID.
 //! - The device sends the text `ping` every 45 seconds; the gateway answers
 //!   `pong`. Nothing else goes up the socket yet (plan-validation §4a).
-//! - Replies and reports go to `POST {api_url}/messages` with an
-//!   `Idempotency-Key`, outside the socket.
+//! - Everything the device says goes to `POST {api_url}/messages` with an
+//!   `Idempotency-Key`, outside the socket, in the envelope
+//!   `{header: {namespace, name, version}, target: {type: "ROUTE", value}, context?: {correlationToken}, payload}`.
+//!   This is the backend's device-declared routes contract (phase 1),
+//!   served by its Port OS Device plugin:
+//!   - A reply is a response message of the command, with
+//!     `context.correlationToken` set to the command ID: the plugin's own
+//!     response (`snapshot/get-snapshot-response`); without one, a
+//!     `control-routes-provider/attribute-report` of the resulting state of
+//!     the command's interface (the dispatcher's `state`); or
+//!     `control-routes-provider/error-dispatch` with a catalog
+//!     `DispatchError`. Port OS Cloud refuses anything else, and there is
+//!     no plain acknowledgement.
+//!   - State is `control-routes-provider/attribute-report` for the route.
+//!   - The routes are declared with `route-discovery/route-discovery-report`
+//!     for the paired device ID.
 //! - Close codes: 4000 cycle, 4401 unauthorized, 4403 forbidden, 4409
 //!   replaced, 4503 retry later.
 //!
-//! The reply and report bodies follow the existing uplink envelope
-//! (`header`, `target: {type: "ROUTE"}`, `payload` with `requestId`), but
-//! the backend's device-declared routes path that will accept them for
-//! Desktop does not exist yet (plan-validation §4). They are built only in
-//! [`reply_body`] and [`event_body`], so pinning them is a change here.
+//! The bodies are built only in [`reply_body`] and [`event_body`].
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -254,8 +265,6 @@ pub struct WsSession {
 
 struct Pending {
     route: String,
-    namespace: String,
-    name: String,
 }
 
 /// One gateway command frame.
@@ -301,49 +310,134 @@ fn parse_command(text: &str) -> Result<(RemoteCommand, Pending), &'static str> {
         body: frame.body,
         expires_at: None,
     };
-    let pending = Pending { route: frame.context.device_id, namespace: frame.header.namespace, name: frame.header.name };
+    let pending = Pending { route: frame.context.device_id };
     Ok((command, pending))
 }
 
-/// The `POST /messages` body for a command's reply (provisional; see the
-/// module docs).
-fn reply_body(pending: &Pending, request_id: &str, result: &Result<Value, RpcError>) -> Value {
-    let payload = match result {
-        Ok(value) => json!({"requestId": request_id, "result": value}),
-        Err(e) => json!({"requestId": request_id, "error": e}),
-    };
-    json!({
-        "header": {"namespace": pending.namespace, "name": pending.name, "version": VERSION},
-        "target": {"type": "ROUTE", "value": pending.route},
-        "payload": payload,
-    })
+/// A capability interface's full namespace.
+fn namespace(interface: &str) -> String {
+    format!("{CAPABILITY_PREFIX}{interface}")
 }
 
-/// The `POST /messages` body for an event (provisional; see the module
-/// docs). An attribute is a `report-state` of the route: `interface/name`
-/// reports `{name: value}`, and a bare interface name reports the value
-/// itself when it is an object, or `{"value": value}`. An important event
-/// is named `interface/message`.
-fn event_body(event: &Event) -> Option<Value> {
-    let (route, interface, message, payload) = match event {
-        Event::Attribute { route, name, value } => match name.split_once('/') {
-            Some((interface, item)) => (route, interface, "report-state", json!({ item: value })),
-            None if value.is_object() => (route, name.as_str(), "report-state", value.clone()),
-            None => (route, name.as_str(), "report-state", json!({ "value": value })),
-        },
-        Event::Important { route, name, body } => {
-            let (interface, item) = name.split_once('/')?;
-            (route, interface, item, body.clone())
-        }
-    };
-    if interface.is_empty() {
-        return None;
-    }
-    Some(json!({
-        "header": {"namespace": format!("{CAPABILITY_PREFIX}{interface}"), "name": message, "version": VERSION},
-        "target": {"type": "ROUTE", "value": route},
+/// One `POST /messages` envelope.
+fn envelope(namespace: &str, name: &str, version: &str, target: &str, correlation: Option<&str>, payload: Value) -> Value {
+    let mut body = json!({
+        "header": {"namespace": namespace, "name": name, "version": version},
+        "target": {"type": "ROUTE", "value": target},
         "payload": payload,
-    }))
+    });
+    if let Some(token) = correlation {
+        body["context"] = json!({ "correlationToken": token });
+    }
+    body
+}
+
+/// A response message in a dispatch report (`result.response`).
+#[derive(Deserialize)]
+struct Response {
+    header: ResponseHeader,
+    #[serde(default)]
+    body: Value,
+}
+
+#[derive(Deserialize)]
+struct ResponseHeader {
+    namespace: String,
+    name: String,
+    #[serde(default)]
+    version: Option<String>,
+}
+
+/// The `POST /messages` body for a command's reply: the plugin's response
+/// message when it gave one, an `attribute-report` of the `state` the
+/// dispatcher read after the command when it did not, and `error-dispatch`
+/// when the command failed.
+fn reply_body(pending: &Pending, correlation: &str, result: &Result<Value, RpcError>) -> Value {
+    let provider = namespace("control-routes-provider");
+    let (route, token) = (pending.route.as_str(), Some(correlation));
+    let report = match result {
+        Ok(report) => report,
+        Err(e) => return envelope(&provider, "error-dispatch", VERSION, route, token, json!({ "error": dispatch_error(e) })),
+    };
+    if let Some(Ok(r)) = report.get("response").cloned().map(serde_json::from_value::<Response>) {
+        let body = if r.body.is_null() { json!({}) } else { r.body };
+        let version = r.header.version.as_deref().unwrap_or(VERSION);
+        return envelope(&r.header.namespace, &r.header.name, version, route, token, body);
+    }
+    // No response of its own: the resulting state of the command's
+    // interface, which the dispatcher put in `state`.
+    let attributes =
+        report["state"].as_array().into_iter().flatten().filter_map(|a| attribute_item(a["name"].as_str()?, &a["value"], None)).collect();
+    envelope(&provider, "attribute-report", VERSION, route, token, attribute_report(route, attributes))
+}
+
+/// A local error as the catalog's `DispatchError`: the `type` and
+/// `family` of the backend's plugin dispatch errors, with the error's
+/// reason (or its local type) as `code`.
+fn dispatch_error(e: &RpcError) -> Value {
+    use error_codes as c;
+    let reason = e.data.as_ref().and_then(|d| d.get("reason")).and_then(Value::as_str);
+    let (kind, family) = match e.code {
+        c::UNAVAILABLE if reason == Some("BRIDGE_UNREACHABLE") => ("BRIDGE_UNREACHABLE", "ENDPOINT_UNAVAILABLE"),
+        c::UNAVAILABLE => ("ENDPOINT_UNREACHABLE", "ENDPOINT_UNAVAILABLE"),
+        c::OVERLOADED => ("ENDPOINT_BUSY", "ENDPOINT_UNAVAILABLE"),
+        c::DENIED if reason == Some("UNAUTHORIZED") => ("AUTHORIZATION_CREDENTIAL_INVALID", "AUTHENTICATION"),
+        c::DENIED => ("INSUFFICIENT_PERMISSIONS", "PERMISSION"),
+        c::TIMEOUT | c::OUTCOME_UNKNOWN => ("PROVIDER_TIMEOUT", "PROVIDER_TIMEOUT"),
+        c::NOT_FOUND => ("ENDPOINT_UNREACHABLE", "ENDPOINT_NOT_FOUND"),
+        c::UNSUPPORTED | c::METHOD_NOT_FOUND => ("INVALID_DIRECTIVE", "REQUEST_INVALID"),
+        c::CONFLICT => ("NOT_SUPPORTED_IN_CURRENT_MODE", "ENDPOINT_STATE_CONFLICT"),
+        c::INVALID_PARAMS => ("INVALID_VALUE", "REQUEST_INVALID"),
+        _ => ("PROVIDER_INTERNAL_ERROR", "PROVIDER_BAD_RESPONSE"),
+    };
+    let code = reason.or_else(|| e.kind()).unwrap_or(kind);
+    json!({"type": kind, "family": family, "code": code, "message": e.message})
+}
+
+/// The `POST /messages` body for an event, `None` for one that cannot be
+/// sent. An attribute (`interface/attribute`) is an `attribute-report` of
+/// its route; a value that is not an object is sent as `{"value": value}`.
+/// A route declaration is a `route-discovery-report` of the paired device.
+/// An important event (`interface/message`) is that message of the route.
+fn event_body(event: &Event) -> Option<Value> {
+    match event {
+        Event::Attribute { route, name, value, sampled_at } => {
+            let item = attribute_item(name, value, sampled_at.as_deref())?;
+            Some(envelope(
+                &namespace("control-routes-provider"),
+                "attribute-report",
+                VERSION,
+                route,
+                None,
+                attribute_report(route, vec![item]),
+            ))
+        }
+        Event::Routes { device, routes } => {
+            let payload = json!({ "routes": routes });
+            Some(envelope(&namespace("route-discovery"), "route-discovery-report", VERSION, device, None, payload))
+        }
+        Event::Important { route, name, body } => {
+            let (interface, message) = name.split_once('/').filter(|(i, m)| !i.is_empty() && !m.is_empty())?;
+            Some(envelope(&namespace(interface), message, VERSION, route, None, body.clone()))
+        }
+    }
+}
+
+/// One attribute (`interface/attribute`) as an `attribute-report` item; a
+/// value that is not an object is sent as `{"value": value}`.
+fn attribute_item(name: &str, value: &Value, sampled_at: Option<&str>) -> Option<Value> {
+    let (interface, attribute) = name.split_once('/').filter(|(i, a)| !i.is_empty() && !a.is_empty())?;
+    let value = if value.is_object() { value.clone() } else { json!({ "value": value }) };
+    let mut item = json!({"namespace": namespace(interface), "name": attribute, "version": VERSION, "value": value});
+    if let Some(at) = sampled_at {
+        item["sampledAt"] = json!(at);
+    }
+    Some(item)
+}
+
+/// An `attribute-report` payload for one route.
+fn attribute_report(route: &str, attributes: Vec<Value>) -> Value {
+    json!({"items": [{"associatedPluginRouteId": route, "attributes": attributes}]})
 }
 
 /// A stable `Idempotency-Key` for one message, so a retry is applied once.

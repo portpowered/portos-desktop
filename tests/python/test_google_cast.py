@@ -154,6 +154,7 @@ class CastTests(unittest.TestCase):
         route = w.routes()[native]
         self.assertEqual([i["name"][len(PREFIX) :] for i in route["interfaces"]], ["media-player", "speaker"])
         self.assertEqual(route["availability"], "ready")
+        self.assertEqual(route["ontologicalTypes"], ["SPEAKER"], "a device given by address reports no model")
         self.assertEqual(
             route["attributes"],
             {"volume": {"value": 25}, "muted": {"value": False}, "playback-state": {"value": "STOPPED"}, "now-playing": {"active": False}},
@@ -279,8 +280,8 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(
             found,
             [
-                {"address": "192.168.1.71", "port": 8009, "id": "5fbcb5064e9bb44467f9b9657e048126", "name": "Living Room TV", "model": "Smart TV"},
-                {"address": "192.168.1.75", "port": 32123, "id": "2d87", "name": "Office group", "model": "Google Cast Group"},
+                {"address": "192.168.1.71", "port": 8009, "id": "5fbcb5064e9bb44467f9b9657e048126", "name": "Living Room TV", "model": "Smart TV", "capabilities": 201221},
+                {"address": "192.168.1.75", "port": 32123, "id": "2d87", "name": "Office group", "model": "Google Cast Group", "capabilities": 201221},
             ],
         )
 
@@ -290,6 +291,23 @@ class DiscoveryTests(unittest.TestCase):
         found = cast_discovery.discover(timeout=1.8, address=responder.address)
         self.assertEqual([d["name"] for d in found], ["Living Room TV"])
         self.assertGreaterEqual(responder.queries, 2)
+
+    def test_the_kind_of_device_comes_from_its_model_and_capabilities(self):
+        import importlib.util
+
+        sys.path.insert(0, str(SDK.parent))
+        # Loaded by path: another plugin's tests may have imported a `worker` already.
+        spec = importlib.util.spec_from_file_location("google_cast_worker", PLUGIN / "worker.py")
+        worker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(worker)
+
+        kind = lambda model, ca=0: worker.ontological_types(worker.Device("n", "h", 8009, "x", model, ca))  # noqa: E731
+        self.assertEqual(kind("Chromecast", 201221), ["STREAMING_DEVICE"])
+        self.assertEqual(kind("Google TV Streamer", 201221), ["STREAMING_DEVICE"])
+        self.assertEqual(kind("BRAVIA 4K VH2", 201221), ["TELEVISION"])
+        self.assertEqual(kind("Chromecast Audio", 2052), ["SPEAKER"])
+        self.assertEqual(kind("Nest Audio", 198660), ["SPEAKER"])
+        self.assertEqual(kind(""), ["SPEAKER"])
 
     def test_nothing_answering_is_an_empty_list(self):
         responder = FakeResponder([]).start()

@@ -726,7 +726,7 @@ async fn f16_a_command_interrupted_by_a_crash_is_outcome_unknown() {
 
 #[tokio::test(start_paused = true)]
 async fn f17_events_wait_while_offline_and_go_out_on_connect() {
-    let attribute = |v: &str| Event::Attribute { route: "r".into(), name: "power".into(), value: json!(v) };
+    let attribute = |v: &str| Event::Attribute { route: "r".into(), name: "power/power".into(), value: json!(v), sampled_at: None };
     let mut cloud = Cloud::start(vec![ConnectError::Unavailable("down".into())], |c| {
         c.publish(attribute("on")).unwrap();
         c.publish(attribute("off")).unwrap();
@@ -746,7 +746,7 @@ fn f17_the_outbox_is_bounded_coalesces_and_survives_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let home = portos_config::Home::new(dir.path());
     let limits = OutboxLimits { max_events: 3, max_bytes: 4096, ttl_secs: 100 };
-    let attr = |route: &str, v: i64| Event::Attribute { route: route.into(), name: "level".into(), value: json!(v) };
+    let attr = |route: &str, v: i64| Event::Attribute { route: route.into(), name: "level".into(), value: json!(v), sampled_at: None };
     let important = |n: i64| Event::Important { route: "r".into(), name: "alarm".into(), body: json!(n) };
 
     let mut outbox = Outbox::open(&home, limits).unwrap();
@@ -765,6 +765,14 @@ fn f17_the_outbox_is_bounded_coalesces_and_survives_a_restart() {
     assert_eq!(reason(&e), ("OVERLOADED", "OUTBOX_FULL"));
     let e = outbox.push(Event::Important { route: "r".into(), name: "big".into(), body: json!("x".repeat(5000)) }, 0).unwrap_err();
     assert_eq!(reason(&e), ("OVERLOADED", "OUTBOX_FULL"));
+
+    // A newer route declaration replaces the pending one.
+    let routes = |n: &str| Event::Routes { device: "d".into(), routes: vec![json!({"associatedPluginRouteId": n})] };
+    let mut declared = Outbox::in_memory(limits);
+    declared.push(routes("old"), 0).unwrap();
+    declared.push(attr("a", 1), 0).unwrap();
+    declared.push(routes("new"), 0).unwrap();
+    assert_eq!(declared.pending(0).into_iter().map(|(_, e)| e).collect::<Vec<_>>(), [attr("a", 1), routes("new")]);
 
     // A restart keeps what was not sent; an ack removes one; expiry is explicit.
     let mut reopened = Outbox::open(&home, limits).unwrap();

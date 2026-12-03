@@ -72,6 +72,8 @@ Without a daemon, each command starts the plugin, finds the devices, runs and st
 - `play-uri` starts Google's Default Media Receiver on the device and plays the URL in it. The URL must be `https://` and must not carry a user name or password. The device fetches it itself, so it must be reachable from the device.
 - A device with a fixed volume, such as one connected to an amplifier over optical, has no `speaker` interface.
 
+Each device says what kind of device it is: a Chromecast or Google TV Streamer is a `STREAMING_DEVICE`, a device with video out (a TV with Chromecast built in) a `TELEVISION`, and anything else a `SPEAKER`. Port OS Cloud uses it when you share the instance. A device given in `hosts` is always a `SPEAKER`, because only mDNS says what it is.
+
 A device's ID comes from its Cast ID, for example `cast/5fbcb5064e9bb44467f9b9657e048126`. It stays the same when the device gets a new IP address. A device that stops answering is listed as `unavailable`; a device that answered once stays listed until the daemon restarts, because mDNS answers are easily lost on Wi-Fi.
 
 From an AI coding tool, add `portos mcp` as described in the [CLI guide](cli.md#use-from-an-ai-coding-tool-portos-mcp); the devices appear to it as devices.

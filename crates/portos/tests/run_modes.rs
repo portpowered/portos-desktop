@@ -1105,10 +1105,24 @@ fn wait_for<T>(within: Duration, what: &str, mut check: impl FnMut() -> Option<T
     }
 }
 
+/// The declaration of `route` in the route-discovery report posted to
+/// `/messages`, which must be for this home's installation.
+fn declared_route(service: &FakeTokenService, home: &Path, route: &str) -> Value {
+    let installation: Value =
+        serde_json::from_str(&std::fs::read_to_string(home.join("state").join("installation.json")).unwrap()).unwrap();
+    let declaration = wait_for(Duration::from_secs(20), "the route declaration", || {
+        service.messages().into_iter().find(|m| m["header"]["name"] == "route-discovery-report")
+    });
+    assert_eq!(declaration["target"], json!({"type": "ROUTE", "value": installation["installationId"]}), "{declaration}");
+    let declared = declaration["payload"]["routes"].as_array().unwrap().iter().find(|r| r["associatedPluginRouteId"] == route).cloned();
+    declared.unwrap_or_else(|| panic!("{route} is not declared: {declaration}"))
+}
+
 /// M3 end to end: the daemon holds the gateway connection for a linked
-/// home, runs a command the gateway sends to a published route through the
-/// local policy, posts the reply to `/messages`, and drops the connection
-/// on `cloud unlink`. One-shot commands never connect.
+/// home, declares the published routes and reports their state, runs a
+/// command the gateway sends to a published route through the local
+/// policy, posts the reply to `/messages`, and drops the connection on
+/// `cloud unlink`. One-shot commands never connect.
 #[test]
 fn m03_the_daemon_holds_the_gateway_connection_and_answers_commands() {
     let th = home_with_lights();
@@ -1122,6 +1136,7 @@ fn m03_the_daemon_holds_the_gateway_connection_and_answers_commands() {
         "lights",
         "[config]
 event_on_dispatch = \"power/changed\"
+speaker = true
 ",
     );
     assert!(run(h, &["cloud", "publish", "lights"]).status.success());
@@ -1149,21 +1164,47 @@ event_on_dispatch = \"power/changed\"
     let routes: Value = serde_json::from_slice(&run(h, &["--no-ephemeral", "--json", "devices", "list"]).stdout).unwrap();
     let kitchen = routes["routes"].as_array().unwrap().iter().find(|r| r["displayName"] == "Kitchen").expect("the Kitchen route");
     let id = kitchen["localRouteId"].as_str().unwrap().to_owned();
-    // Shared routes' state goes up as report-state events: every route's
-    // last known values on connect, then each change.
-    let report = |value: &str| {
+    // The shared routes are declared for the paired device (this
+    // installation), in the profile that fits them.
+    let declared = declared_route(&service, h, &id);
+    assert_eq!(declared["pluginProfileId"], "media");
+    assert_eq!(declared["ontologicalTypes"], json!(["SPEAKER"]));
+    assert_eq!(declared["name"], json!({"type": "PLAIN", "value": "Kitchen"}));
+    assert_eq!(
+        declared["interfaces"],
+        json!([{"name": "port1/systems/zero/capability-interfaces/speaker", "version": "1.0"}]),
+        "no messages or attributes: the profile's full support"
+    );
+
+    // Their state goes up as attribute reports of the declared interfaces:
+    // every route's last known values on connect, then each change.
+    let report = |muted: bool| {
         service.messages().into_iter().find(|m| {
-            m["header"]["name"] == "report-state" && m["target"]["value"] == id.as_str() && m["payload"] == json!({"value": value})
+            let attribute = &m["payload"]["items"][0]["attributes"][0];
+            m["header"]["name"] == "attribute-report"
+                && m["target"]["value"] == id.as_str()
+                && attribute["name"] == "muted"
+                && attribute["value"] == json!({ "value": muted })
         })
     };
-    let snapshot = wait_for(Duration::from_secs(20), "the snapshot", || report("on"));
-    assert_eq!(snapshot["header"]["namespace"], "port1/systems/zero/capability-interfaces/power", "{snapshot}");
+    let snapshot = wait_for(Duration::from_secs(20), "the snapshot", || report(false));
+    let item = &snapshot["payload"]["items"][0];
+    assert_eq!(item["associatedPluginRouteId"], id.as_str(), "{snapshot}");
+    assert_eq!(item["attributes"][0]["namespace"], "port1/systems/zero/capability-interfaces/speaker", "{snapshot}");
+    assert!(
+        !service.messages().iter().any(|m| m["payload"]["items"][0]["attributes"][0]["name"] == "power"),
+        "power is not a declared interface"
+    );
     gateway.send_command("cmd-1", &id, "power/turn-off", &json!({}));
-    let reply =
-        wait_for(Duration::from_secs(20), "the reply", || service.messages().into_iter().find(|m| m["payload"]["requestId"] == "cmd-1"));
+    let replied = |command: &str| service.messages().into_iter().find(|m| m["context"]["correlationToken"] == command);
+    let reply = wait_for(Duration::from_secs(20), "the reply", || replied("cmd-1"));
     assert_eq!(reply["target"], json!({"type": "ROUTE", "value": id}), "{reply}");
-    assert_eq!(reply["payload"]["result"]["outcome"], "completed", "{reply}");
-    wait_for(Duration::from_secs(20), "the change event", || report("off"));
+    // No response message of its own: the reply is the power interface's state after the command.
+    assert_eq!(reply["header"]["name"], "attribute-report", "{reply}");
+    let item = &reply["payload"]["items"][0];
+    assert_eq!((&item["associatedPluginRouteId"], &item["attributes"][0]["value"]), (&json!(id), &json!({"value": "off"})), "{reply}");
+    let change = wait_for(Duration::from_secs(20), "the change event", || report(true));
+    assert!(change["payload"]["items"][0]["attributes"][0]["sampledAt"].is_string(), "{change}");
     // An event the plugin publishes goes up the same way, under its name.
     let event = wait_for(Duration::from_secs(20), "the published event", || {
         service.messages().into_iter().find(|m| m["header"]["name"] == "changed" && m["target"]["value"] == id.as_str())
@@ -1175,10 +1216,9 @@ event_on_dispatch = \"power/changed\"
 
     // A route the cloud does not know by its local ID is an error reply.
     gateway.send_command("cmd-2", "Kitchen", "power/turn-off", &json!({}));
-    let reply = wait_for(Duration::from_secs(20), "the error reply", || {
-        service.messages().into_iter().find(|m| m["payload"]["requestId"] == "cmd-2")
-    });
-    assert!(reply["payload"]["error"].is_object(), "{reply}");
+    let reply = wait_for(Duration::from_secs(20), "the error reply", || replied("cmd-2"));
+    assert_eq!(reply["header"]["name"], "error-dispatch", "{reply}");
+    assert_eq!(reply["payload"]["error"]["family"], "ENDPOINT_NOT_FOUND", "{reply}");
 
     // Turning the device client off drops the connection; on again reconnects.
     let connection = || -> Option<Value> {

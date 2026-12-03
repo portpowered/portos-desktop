@@ -6,9 +6,9 @@
 
 use std::sync::Arc;
 
-use portos_domain::MessageRef;
+use portos_domain::{CAPABILITY_PREFIX, MessageRef, Route, catalog};
 use portos_jsonrpc::{RpcError, error_codes};
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 
 use crate::{Origin, Runtime};
 
@@ -36,17 +36,75 @@ impl portos_plugin_host::EventPublisher for RuntimeEvents {
 pub struct CloudDispatch(pub Arc<Runtime>);
 
 impl portos_cloud::LocalDispatch for CloudDispatch {
+    /// Dispatches a command from Port OS Cloud. A command the route answers
+    /// with no response message of its own gets the resulting state of the
+    /// command's interface in a `state` list (`interface/attribute` names
+    /// and values), read from the worker after the command, which Port OS
+    /// Cloud takes as the reply.
     async fn dispatch(&self, route: &str, message: &str, body: Value) -> Result<Value, RpcError> {
-        // The cloud addresses routes by local route ID only: a display name
-        // or native ID could match a different route after a local edit.
-        let resolved = self.0.resolve(route).await?;
-        if resolved.local_route_id != route {
-            return Err(RpcError::new(error_codes::NOT_FOUND, format!("no route with the ID {route:?}")));
-        }
+        // The cloud addresses routes by the ID they were declared with only:
+        // a display name or native ID could match a different route after a
+        // local edit.
+        let local = self
+            .0
+            .routes()
+            .await
+            .into_iter()
+            .map(|r| r.local_route_id)
+            .find(|id| cloud_route_id(id) == route)
+            .ok_or_else(|| RpcError::new(error_codes::NOT_FOUND, format!("no route with the ID {route:?}")))?;
         let message = MessageRef::parse(message).map_err(|e| RpcError::invalid_params(e.to_string()))?;
-        let report = self.0.dispatch(route, message, body, Origin::Cloud, None).await?;
-        serde_json::to_value(report).map_err(|e| RpcError::internal(e.to_string()))
+        let interface = message.namespace.clone();
+        let report = self.0.dispatch(&local, message, body, Origin::Cloud, None).await?;
+        let mut value = serde_json::to_value(&report).map_err(|e| RpcError::internal(e.to_string()))?;
+        if report.response.is_none() {
+            // The command was applied; a failed read only makes the state
+            // older, so the last known values stand in for it.
+            let attributes = match self.0.query_attributes(&local).await {
+                Ok((_, attributes)) => attributes,
+                Err(e) => {
+                    tracing::debug!(error = %e.message, "cannot read the state after a cloud command; sending the last known state");
+                    report.route.attributes.clone()
+                }
+            };
+            value["state"] = Value::Array(interface_state(&report.route, &interface, &attributes));
+        }
+        Ok(value)
     }
+}
+
+/// The catalog attributes of one of `route`'s interfaces among
+/// `attributes`, as `{name: "interface/attribute", value}`.
+fn interface_state(route: &Route, interface: &str, attributes: &Map<String, Value>) -> Vec<Value> {
+    let interfaces: Vec<&str> = route.interfaces.iter().map(|i| i.name.as_str()).collect();
+    let wanted = interface.strip_prefix(CAPABILITY_PREFIX).unwrap_or(interface);
+    attributes
+        .iter()
+        .filter(|(name, _)| catalog::interface_of(interfaces.iter().copied(), name) == Some(wanted))
+        .map(
+            |(name, value)| json!({"name": format!("{wanted}/{}", name.split_once('/').map_or(name.as_str(), |(_, a)| a)), "value": value}),
+        )
+        .collect()
+}
+
+/// The ID Port OS Cloud knows a route by. It admits route IDs of
+/// `[A-Za-z0-9][A-Za-z0-9._:-]{0,127}`: a local route ID that fits is used
+/// as it is, and any other (one whose native ID has a `/`, or is too long)
+/// becomes `h:` and part of its SHA-256 digest, as stable as the local ID.
+pub(crate) fn cloud_route_id(local: &str) -> String {
+    use sha2::Digest;
+    use std::fmt::Write;
+    let fits = local.len() <= 128
+        && local.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && local.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '-'));
+    if fits {
+        return local.to_owned();
+    }
+    let digest = sha2::Sha256::digest(local.as_bytes());
+    digest[..20].iter().fold(String::from("h:"), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    })
 }
 
 /// A device-code link run by a long-lived runtime (daemon or embedded
@@ -325,7 +383,8 @@ fn start(rt: &Arc<Runtime>, config: portos_config::model::DeviceClientSection) -
         let (client, stop) = (client.clone(), stop.clone());
         // Subscribed before the client runs, so no change is missed between
         // the first snapshot and the first event.
-        let forward = forward_events(Arc::downgrade(rt), rt.subscribe_shared(), client.state(), client.clone(), stop.clone());
+        let forward =
+            forward_events(Arc::downgrade(rt), rt.subscribe_shared(), rt.subscribe_routes(), client.state(), client.clone(), stop.clone());
         tokio::spawn(async move {
             tokio::join!(client.run(stop), forward);
         })
@@ -334,21 +393,27 @@ fn start(rt: &Arc<Runtime>, config: portos_config::model::DeviceClientSection) -
     Ok(Running { client, stop, task, config })
 }
 
-/// Sends the attributes of shared routes to Port OS Cloud (architecture
-/// plan §8): every change as it happens, and every shared route's last
-/// known values each time the connection comes online, so the cloud starts
-/// from current state rather than from whatever happened while offline.
-/// The outbox coalesces, so a value is sent once even if both carry it.
+/// Tells Port OS Cloud what this computer shares (architecture plan §8):
+/// the shared routes, declared each time the connection comes online and
+/// whenever they change; and their attributes, every change as it happens
+/// and every declared route's last known values each time the connection
+/// comes online or the declaration changes, so the cloud starts from
+/// current state rather than from whatever happened while offline. Only
+/// the attributes of declared interfaces are sent. The outbox coalesces,
+/// so a value is sent once even if both carry it.
 async fn forward_events(
     rt: std::sync::Weak<Runtime>,
     mut changes: tokio::sync::broadcast::Receiver<crate::SharedAttributes>,
+    mut routes: tokio::sync::watch::Receiver<u64>,
     mut state: tokio::sync::watch::Receiver<portos_cloud::State>,
     client: Arc<DeviceClient>,
     stop: tokio_util::sync::CancellationToken,
 ) {
     use tokio::sync::broadcast::error::RecvError;
+    let mut declared: Option<Declared> = None;
     loop {
-        let batch = tokio::select! {
+        // A snapshot's values were read at some earlier time; a change's now.
+        let (batch, sampled_at) = tokio::select! {
             () = stop.cancelled() => return,
             changed = state.changed() => {
                 if changed.is_err() {
@@ -358,37 +423,167 @@ async fn forward_events(
                     continue;
                 }
                 let Some(rt) = rt.upgrade() else { return };
-                rt.shared_snapshot().await
+                // Declared on every connect, before the state of the routes.
+                declared = None;
+                declare(&rt, &client, &mut declared).await;
+                (rt.shared_snapshot().await, None)
+            }
+            changed = routes.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+                routes.borrow_and_update();
+                let Some(rt) = rt.upgrade() else { return };
+                if !declare(&rt, &client, &mut declared).await {
+                    continue;
+                }
+                (rt.shared_snapshot().await, None)
             }
             change = changes.recv() => match change {
-                Ok(change) => vec![change],
+                Ok(change) => (vec![change], Some(crate::runtime::now_rfc3339())),
                 // Changes were dropped: the current values replace them.
                 Err(RecvError::Lagged(_)) => {
                     let Some(rt) = rt.upgrade() else { return };
-                    rt.shared_snapshot().await
+                    (rt.shared_snapshot().await, None)
                 }
                 Err(RecvError::Closed) => return,
             },
         };
-        for event in batch.iter().flat_map(events) {
-            if let Err(e) = client.publish(event) {
-                tracing::warn!(error = %e.message, "cannot queue an event for Port OS Cloud");
+        let Some(declared) = &declared else { continue };
+        for shared in &batch {
+            let Some(interfaces) = declared.interfaces.get(&shared.route) else { continue };
+            for event in events(shared, &cloud_route_id(&shared.route), interfaces, sampled_at.as_deref()) {
+                if let Err(e) = client.publish(event) {
+                    tracing::warn!(error = %e.message, "cannot queue an event for Port OS Cloud");
+                }
             }
         }
     }
 }
 
+/// What Port OS Cloud was last told about the shared routes.
+struct Declared {
+    routes: Vec<Value>,
+    /// The declared interfaces of each declared route (by local route ID),
+    /// as full namespaces.
+    interfaces: std::collections::HashMap<String, Vec<String>>,
+}
+
+/// The most routes one declaration may carry; Port OS Cloud refuses a
+/// larger one whole.
+const MAX_DECLARED_ROUTES: usize = 32;
+
+/// Queues the declaration of the shared routes when it differs from the
+/// last one queued (`None`: none since the connection came online), and
+/// says whether it did. A route left out of a declaration is not removed
+/// from Port OS Cloud, so an empty one is not sent. Past
+/// [`MAX_DECLARED_ROUTES`], the rest are left out with a warning.
+async fn declare(rt: &Runtime, client: &DeviceClient, last: &mut Option<Declared>) -> bool {
+    let mut declared: Vec<(String, Value)> =
+        rt.shared_routes().await.iter().filter_map(|r| Some((r.local_route_id.clone(), declaration(r)?))).collect();
+    if declared.len() > MAX_DECLARED_ROUTES {
+        tracing::warn!(
+            shared = declared.len(),
+            declared = MAX_DECLARED_ROUTES,
+            "more devices are shared than Port OS Cloud takes from one computer; the rest are not declared"
+        );
+        declared.truncate(MAX_DECLARED_ROUTES);
+    }
+    let routes: Vec<Value> = declared.iter().map(|(_, r)| r.clone()).collect();
+    if routes.is_empty() || last.as_ref().is_some_and(|d| d.routes == routes) {
+        return false;
+    }
+    let interfaces = declared
+        .into_iter()
+        .map(|(id, r)| {
+            let names = r["interfaces"].as_array().into_iter().flatten().filter_map(|i| i["name"].as_str().map(str::to_owned)).collect();
+            (id, names)
+        })
+        .collect();
+    let event = portos_cloud::Event::Routes { device: rt.installation_id().to_owned(), routes: routes.clone() };
+    match client.publish(event) {
+        Ok(()) => {
+            *last = Some(Declared { routes, interfaces });
+            true
+        }
+        Err(e) => {
+            tracing::warn!(error = %e.message, "cannot queue the route declaration for Port OS Cloud");
+            false
+        }
+    }
+}
+
+/// A profile of the backend's Port OS Device plugin: the ontological types
+/// and capability interfaces Port OS Cloud admits for it. The first type
+/// is the one a route without a fitting type gets.
+struct Profile {
+    id: &'static str,
+    types: &'static [&'static str],
+    interfaces: &'static [&'static str],
+}
+
+const PROFILES: [Profile; 2] = [
+    Profile { id: "computer", types: &["COMPUTER", "LAPTOP"], interfaces: &["snapshot", "connectivity"] },
+    Profile {
+        id: "media",
+        types: &["SPEAKER", "TELEVISION", "STREAMING_DEVICE", "MUSIC_SYSTEM", "SCREEN"],
+        interfaces: &["speaker", "media-player", "connectivity"],
+    },
+];
+
+/// A shared route as Port OS Cloud's route discovery takes it, or `None`
+/// when no profile fits it. The profile comes from the route's ontological
+/// types, or else from its interfaces; only the profile's interfaces are
+/// declared. They list no messages or attributes: Port OS Cloud then
+/// admits all the profile has for them, where a list would restrict the
+/// route to exactly that list.
+fn declaration(route: &Route) -> Option<Value> {
+    let bare: Vec<&str> = route.interfaces.iter().filter_map(|i| i.name.strip_prefix(CAPABILITY_PREFIX)).collect();
+    let profile = PROFILES
+        .iter()
+        .find(|p| route.ontological_types.iter().any(|t| p.types.contains(&t.as_str())))
+        .or_else(|| PROFILES.iter().find(|p| bare.iter().any(|i| *i != "connectivity" && p.interfaces.contains(i))))?;
+    let interfaces: Vec<Value> = route
+        .interfaces
+        .iter()
+        .filter(|i| i.name.strip_prefix(CAPABILITY_PREFIX).is_some_and(|n| profile.interfaces.contains(&n)))
+        .map(|i| json!({"name": i.name, "version": i.version}))
+        .collect();
+    if interfaces.is_empty() {
+        return None;
+    }
+    let mut types: Vec<&str> = route.ontological_types.iter().map(String::as_str).filter(|t| profile.types.contains(t)).collect();
+    if types.is_empty() {
+        types.push(profile.types[0]);
+    }
+    Some(json!({
+        "associatedPluginRouteId": cloud_route_id(&route.local_route_id),
+        "name": {"type": "PLAIN", "value": route.display_name},
+        "ontologicalTypes": types,
+        "pluginProfileId": profile.id,
+        "interfaces": interfaces,
+    }))
+}
+
 /// The outbox events for one route's attributes. An attribute is sent when
-/// it is named for a capability interface the route has (`power`), or as
-/// `interface/attribute`; anything else is the plugin's own and stays local.
-fn events(shared: &crate::SharedAttributes) -> Vec<portos_cloud::Event> {
+/// it is a catalog attribute of one of `interfaces` (the route's declared
+/// interfaces): `volume` of `speaker`, or written `speaker/volume`. It is
+/// sent as `interface/attribute` of `route` (the route's cloud ID); anything
+/// else stays local.
+fn events(shared: &crate::SharedAttributes, route: &str, interfaces: &[String], sampled_at: Option<&str>) -> Vec<portos_cloud::Event> {
     shared
         .attributes
         .iter()
-        .filter(|(name, _)| {
-            name.contains('/') || shared.interfaces.iter().any(|i| i.strip_prefix(portos_domain::CAPABILITY_PREFIX) == Some(name.as_str()))
+        .filter_map(|(name, value)| {
+            let interface = catalog::interface_of(interfaces.iter().map(String::as_str), name)?;
+            let attribute = name.split_once('/').map_or(name.as_str(), |(_, a)| a);
+            Some(portos_cloud::Event::Attribute {
+                route: route.to_owned(),
+                name: format!("{interface}/{attribute}"),
+                value: value.clone(),
+                sampled_at: sampled_at.map(str::to_owned),
+            })
         })
-        .map(|(name, value)| portos_cloud::Event::Attribute { route: shared.route.clone(), name: name.clone(), value: value.clone() })
         .collect()
 }
 
@@ -399,22 +594,121 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_attributes_of_the_routes_interfaces_are_sent() {
+    fn only_catalog_attributes_of_the_routes_interfaces_are_sent() {
+        let ns = |i: &str| format!("{CAPABILITY_PREFIX}{i}");
         let shared = crate::SharedAttributes {
             route: "r1".into(),
-            interfaces: vec![format!("{}power", portos_domain::CAPABILITY_PREFIX)],
-            attributes: serde_json::from_value(json!({"power": "on", "brightness": 5, "power/state": "on", "vendor": 1})).unwrap(),
+            interfaces: vec![ns("power"), ns("speaker")],
+            attributes: serde_json::from_value(json!({
+                "power": {"value": "ON"}, "volume": 5, "speaker/muted": true,
+                "brightness": 5, "power/state": "on", "speaker/power": 1, "vendor": 1,
+            }))
+            .unwrap(),
         };
-        let names: Vec<String> = events(&shared)
+        let sent: Vec<(String, Option<String>)> = events(&shared, "r1", &shared.interfaces, Some("2026-12-03T00:00:00.000Z"))
             .into_iter()
             .map(|e| match e {
-                portos_cloud::Event::Attribute { route, name, .. } => {
+                portos_cloud::Event::Attribute { route, name, sampled_at, .. } => {
                     assert_eq!(route, "r1");
-                    name
+                    (name, sampled_at)
                 }
-                other @ portos_cloud::Event::Important { .. } => panic!("{other:?}"),
+                other => panic!("{other:?}"),
             })
             .collect();
-        assert_eq!(names, ["power", "power/state"]);
+        let at = Some("2026-12-03T00:00:00.000Z".to_owned());
+        assert_eq!(sent, [("power/power".into(), at.clone()), ("speaker/muted".into(), at.clone()), ("speaker/volume".into(), at)]);
+        // Only the declared interfaces' attributes.
+        let declared = events(&shared, "r1", &[ns("speaker")], None);
+        assert_eq!(declared.len(), 2);
+        assert!(
+            declared
+                .iter()
+                .all(|e| matches!(e, portos_cloud::Event::Attribute { name, sampled_at: None, .. } if name.starts_with("speaker/")))
+        );
+    }
+
+    fn route(types: &[&str], interfaces: &[&str], attributes: Value) -> Route {
+        Route {
+            local_route_id: "local:i:cast:cast/tv".into(),
+            instance_id: "cast".into(),
+            plugin_id: "google-cast".into(),
+            native_id: "cast/tv".into(),
+            display_name: "Living Room TV".into(),
+            interfaces: interfaces
+                .iter()
+                .map(|i| portos_domain::InterfaceRef { name: format!("{CAPABILITY_PREFIX}{i}"), version: "1.0".into() })
+                .collect(),
+            availability: portos_domain::Availability::Ready,
+            attributes: serde_json::from_value(attributes).unwrap(),
+            ontological_types: types.iter().map(|t| (*t).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn shared_routes_are_declared_in_a_profile_of_the_device_plugin() {
+        let tv = route(
+            &["TELEVISION"],
+            &["speaker", "media-player"],
+            json!({"volume": {"value": 20}, "playback-state": {"value": "IDLE"}, "x": 1}),
+        );
+        assert_eq!(
+            declaration(&tv).unwrap(),
+            json!({
+                "associatedPluginRouteId": cloud_route_id("local:i:cast:cast/tv"),
+                "name": {"type": "PLAIN", "value": "Living Room TV"},
+                "ontologicalTypes": ["TELEVISION"],
+                "pluginProfileId": "media",
+                "interfaces": [
+                    {"name": format!("{CAPABILITY_PREFIX}speaker"), "version": "1.0"},
+                    {"name": format!("{CAPABILITY_PREFIX}media-player"), "version": "1.0"},
+                ],
+            })
+        );
+
+        // The computer: only the interfaces its profile admits.
+        let computer = declaration(&route(&["COMPUTER"], &["snapshot", "computer-use"], json!({}))).unwrap();
+        assert_eq!(computer["pluginProfileId"], "computer");
+        assert_eq!(computer["interfaces"], json!([{"name": format!("{CAPABILITY_PREFIX}snapshot"), "version": "1.0"}]));
+
+        // Without a fitting type, the interfaces pick the profile and its first type.
+        let speaker = declaration(&route(&["LIGHT"], &["speaker"], json!({}))).unwrap();
+        assert_eq!((speaker["pluginProfileId"].as_str(), &speaker["ontologicalTypes"]), (Some("media"), &json!(["SPEAKER"])));
+
+        // A light fits no profile yet.
+        assert!(declaration(&route(&["LIGHT"], &["power", "brightness"], json!({}))).is_none());
+        assert!(declaration(&route(&[], &["connectivity"], json!({}))).is_none(), "connectivity alone picks no profile");
+    }
+
+    #[test]
+    fn route_ids_port_os_cloud_refuses_are_replaced_by_a_stable_digest() {
+        let fits = "local:0b7c6e0e-8d3b-4c1e-9a52-3f1d2e4b5a69:hue-home:light.1";
+        assert_eq!(cloud_route_id(fits), fits);
+        let cast = "local:0b7c6e0e-8d3b-4c1e-9a52-3f1d2e4b5a69:cast:cast/5fbcb5064e9bb44467f9b9657e048126";
+        let id = cloud_route_id(cast);
+        assert_eq!(id, cloud_route_id(cast), "stable");
+        assert_ne!(id, cloud_route_id(&cast.replace("5f", "6f")));
+        assert!(id.starts_with("h:") && id.len() == 42, "{id}");
+        for bad in [" x", "x y", "x@y", "-x", &"x".repeat(129)] {
+            assert!(cloud_route_id(bad).starts_with("h:"), "{bad}");
+        }
+        assert_eq!(cloud_route_id(&"x".repeat(128)), "x".repeat(128));
+    }
+
+    #[test]
+    fn the_state_after_a_command_is_its_interfaces_catalog_attributes() {
+        let tv = route(&["TELEVISION"], &["speaker", "media-player"], json!({}));
+        let attributes = serde_json::from_value(json!({
+            "volume": {"value": 20}, "speaker/muted": {"value": false}, "playback-state": {"value": "PLAYING"}, "vendor": 1,
+        }))
+        .unwrap();
+        assert_eq!(
+            interface_state(&tv, &format!("{CAPABILITY_PREFIX}speaker"), &attributes),
+            [json!({"name": "speaker/muted", "value": {"value": false}}), json!({"name": "speaker/volume", "value": {"value": 20}})]
+        );
+        assert_eq!(
+            interface_state(&tv, &format!("{CAPABILITY_PREFIX}media-player"), &attributes),
+            [json!({"name": "media-player/playback-state", "value": {"value": "PLAYING"}})]
+        );
+        assert_eq!(interface_state(&tv, &format!("{CAPABILITY_PREFIX}power"), &attributes), Vec::<Value>::new());
     }
 }
