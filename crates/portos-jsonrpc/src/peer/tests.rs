@@ -144,3 +144,58 @@ async fn raw_protocol_errors_get_replies_and_oversized_frame_closes() {
     cw.write_all(big.as_bytes()).await.unwrap();
     tokio::time::timeout(Duration::from_secs(5), peer.closed()).await.unwrap();
 }
+
+/// F22: a peer that floods requests past capacity gets a prompt OVERLOADED
+/// for each one it cannot run, exactly one reply per request, and cannot
+/// hold up the replies to calls made the other way.
+#[tokio::test]
+async fn a_request_flood_gets_one_reply_each_and_does_not_block_replies() {
+    const FLOOD: u64 = 200;
+    let (client, server) = tokio::io::duplex(64 * 1024);
+    let (sr, sw) = tokio::io::split(server);
+    let limits = Limits { max_incoming_inflight: 2, ..Limits::default() };
+    let host = Peer::spawn(sr, sw, "host", Arc::new(TestHandler), limits);
+    let (cr, mut cw) = tokio::io::split(client);
+
+    let mut flood = String::new();
+    for id in 1..=FLOOD {
+        flood += &json!({"jsonrpc": "2.0", "id": id, "method": "echo", "params": {"sleepMs": 1000}}).to_string();
+        flood.push('\n');
+    }
+    cw.write_all(flood.as_bytes()).await.unwrap();
+
+    // The flooding side reads replies and answers the host's own call.
+    let (call_tx, mut call_rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    let reader = tokio::spawn(async move {
+        let mut lines = BufReader::new(cr).lines();
+        let mut replies: Vec<Value> = Vec::new();
+        while replies.len() < usize::try_from(FLOOD).unwrap() {
+            let line: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+            if line.get("method").is_some() {
+                call_tx.send(line).unwrap();
+            } else {
+                replies.push(line);
+            }
+        }
+        replies
+    });
+    let answer = tokio::spawn(async move {
+        let call = call_rx.recv().await.unwrap();
+        let reply = format!("{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":\"pong\"}}\n", call["id"]);
+        cw.write_all(reply.as_bytes()).await.unwrap();
+        cw
+    });
+
+    // Well inside the 1 s the two admitted requests hold their slots.
+    let pong = tokio::time::timeout(Duration::from_millis(900), host.request("ping", Value::Null, None)).await;
+    assert_eq!(pong.expect("the host's own call was held up by the flood").unwrap(), json!("pong"));
+
+    let replies = tokio::time::timeout(Duration::from_secs(10), reader).await.unwrap().unwrap();
+    let mut ids: Vec<u64> = replies.iter().map(|r| r["id"].as_u64().unwrap()).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, (1..=FLOOD).collect::<Vec<_>>(), "exactly one reply per request");
+    let overloaded = replies.iter().filter(|r| r["error"]["code"] == error_codes::OVERLOADED).count();
+    let done = replies.iter().filter(|r| r["result"]["sleepMs"] == 1000).count();
+    assert_eq!((done, overloaded), (2, 198));
+    drop(answer.await.unwrap());
+}

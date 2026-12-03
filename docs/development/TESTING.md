@@ -60,7 +60,7 @@ Rows of the [test plan](../test-plan.md) that have tests so far. *Partly* means 
 | F19 | `reverse_request_does_not_deadlock` | |
 | F20 | `rejects_oversized_frame`, `rejects_invalid_utf8`, `raw_protocol_errors_get_replies_and_oversized_frame_closes` | |
 | F21 | `crash_is_outcome_unknown_then_restarts_with_backoff`, `state_survives_a_new_generation`, `f21_events_from_an_old_generation_are_ignored` | |
-| F22 | `incoming_capacity_is_bounded`, `f22_a_slow_worker_does_not_block_others` | Partly: a bounded queue and an independent worker stay responsive; no flood test of control frames yet |
+| F22 | `incoming_capacity_is_bounded`, `a_request_flood_gets_one_reply_each_and_does_not_block_replies`, `f22_a_slow_worker_does_not_block_others` | |
 | F23 | `f22_a_slow_worker_does_not_block_others`, `f23_stopping_the_daemon_stops_its_workers`, `f23_killing_the_daemon_outright_still_ends_its_workers`, `f23_one_shot_commands_leave_no_workers` | |
 | F24 | `f24_secret_requests_are_bound_to_the_instance_and_manifest`, `an_unidentified_peer_is_closed_unread`, `identity_comes_from_the_transport` | Partly: secret binding and the broker's peer check; OS user checks with M2 |
 | F26 | `attaching_without_a_helper_is_unavailable`, `a_dead_helper_makes_the_computer_unavailable_and_ends_its_sessions` | Fake backend |
