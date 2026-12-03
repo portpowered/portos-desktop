@@ -13,7 +13,11 @@
 //! scripted token service.
 
 mod dpop;
+mod files;
+mod gateway;
 mod grant;
+mod outbox;
+mod replay;
 
 #[cfg(test)]
 mod tests;
@@ -27,7 +31,10 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
 pub use dpop::{DpopKey, thumbprint_of, unix_now};
+pub use gateway::{Client, ConnectError, Gateway, GatewaySession, LocalDispatch, Outbound, RemoteCommand, State};
 pub use grant::{FileGrantStore, Grant, GrantStore};
+pub use outbox::{Event, Outbox, OutboxLimits};
+pub use replay::{Begin, ReplayGuard};
 
 /// The pre-registered public client for the desktop app
 /// (`port1/systems/zero`). Device-code and refresh grants only, no secret.

@@ -6,10 +6,10 @@ use std::path::PathBuf;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use portos_config::Home;
-use portos_jsonrpc::{RpcError, error_codes};
+use portos_jsonrpc::RpcError;
 use serde::{Deserialize, Serialize};
 
-use crate::{DpopKey, TokenReply};
+use crate::{DpopKey, TokenReply, files};
 
 /// A linked computer's credentials: tokens, their expiry (Unix seconds,
 /// because it must survive a restart) and the DPoP key they are bound to.
@@ -73,51 +73,18 @@ impl FileGrantStore {
     pub fn new(home: &Home) -> Self {
         Self { path: home.private_dir().join("cloud").join("grant.json") }
     }
-
-    fn io(&self, what: &str, e: &std::io::Error) -> RpcError {
-        RpcError::new(error_codes::INTERNAL_ERROR, format!("cannot {what} {}: {e}", self.path.display()))
-    }
 }
 
 impl GrantStore for FileGrantStore {
     fn load(&self) -> Result<Option<Grant>, RpcError> {
-        match std::fs::read(&self.path) {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .map(Some)
-                .map_err(|e| RpcError::internal(format!("{} is not a valid cloud grant: {e}", self.path.display()))),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(self.io("read", &e)),
-        }
+        files::load(&self.path)
     }
 
     fn save(&self, grant: &Grant) -> Result<(), RpcError> {
-        let dir = self.path.parent().unwrap_or(&self.path);
-        std::fs::create_dir_all(dir).map_err(|e| self.io("create the directory for", &e))?;
-        let tmp = self.path.with_extension("json.tmp");
-        let bytes = serde_json::to_vec_pretty(grant).map_err(|e| RpcError::internal(e.to_string()))?;
-        write_private(&tmp, &bytes).map_err(|e| self.io("write", &e))?;
-        std::fs::rename(&tmp, &self.path).map_err(|e| self.io("replace", &e))
+        files::save(&self.path, grant)
     }
 
     fn clear(&self) -> Result<(), RpcError> {
-        match std::fs::remove_file(&self.path) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(self.io("remove", &e)),
-        }
+        files::remove(&self.path)
     }
-}
-
-fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()
 }

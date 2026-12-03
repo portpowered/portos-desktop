@@ -206,10 +206,10 @@ fn every_error_type_and_reason_is_in_the_error_reference() {
     assert!(names.len() >= 10, "could not parse the error types: {names:?}");
     // `fail(error_codes::X, "REASON", ...)` in the computer-use engine and
     // the device client.
-    let engine = ["crates/portos-computer-use/src/lib.rs", "crates/portos-cloud/src/lib.rs"]
-        .iter()
-        .map(|f| std::fs::read_to_string(root.join(f)).unwrap())
-        .collect::<String>();
+    let mut engine = std::fs::read_to_string(root.join("crates/portos-computer-use/src/lib.rs")).unwrap();
+    for entry in std::fs::read_dir(root.join("crates/portos-cloud/src")).unwrap() {
+        engine.push_str(&std::fs::read_to_string(entry.unwrap().path()).unwrap());
+    }
     for call in engine.split("fail(").skip(1) {
         let (before, rest) = call.split_once('"').unwrap_or(("", ""));
         let reason = rest.split('"').next().unwrap_or("");

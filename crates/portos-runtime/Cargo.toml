@@ -13,6 +13,7 @@ portos-jsonrpc.workspace = true
 portos-config.workspace = true
 portos-plugin-host.workspace = true
 portos-computer-use.workspace = true
+portos-cloud.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 serde.workspace = true

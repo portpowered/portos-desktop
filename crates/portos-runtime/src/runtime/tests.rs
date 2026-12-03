@@ -730,3 +730,92 @@ async fn f04_bad_edits_keep_the_last_good_state_and_a_good_one_replaces_once() {
     assert_eq!(e.spawner.spawns(), 2);
     e.rt.shutdown().await;
 }
+
+fn cloud(e: &Env) -> crate::cloud::CloudDispatch {
+    crate::cloud::CloudDispatch(e.rt.clone())
+}
+
+/// F15: a remote command reaches only a published instance, by local route
+/// ID, and remote desktop control needs `[desktop] remote_control`; local
+/// control works whatever the cloud settings are.
+#[tokio::test]
+async fn f15_remote_commands_follow_local_policy() {
+    use portos_cloud::LocalDispatch;
+    let e = env();
+    e.th.add_mock_instance("lights", "");
+    e.rt.reconcile(None).await.unwrap();
+    let route = e.rt.resolve("kitchen").await.unwrap().local_route_id;
+    let err = cloud(&e).dispatch(&route, "power/turn-off", json!({})).await.unwrap_err();
+    assert_eq!(err.kind(), Some("DENIED"));
+    assert!(err.message.contains("not shared"), "{}", err.message);
+    assert_eq!(power(&e.rt, "kitchen").await, "on", "a denied command does nothing");
+    e.rt.dispatch(&route, off(), json!({}), Origin::Local, None).await.unwrap();
+
+    e.th.add_mock_instance("lights", "[cloud]\npublish = true\n");
+    e.rt.reconcile(None).await.unwrap();
+    let report = cloud(&e).dispatch(&route, "power/turn-on", json!({})).await.unwrap();
+    assert_eq!(report["outcome"], json!(Outcome::Completed));
+    assert_eq!(report["route"]["localRouteId"], json!(route));
+    assert_eq!(power(&e.rt, "kitchen").await, "on");
+    // Only the opaque route ID: a name could point at another route later.
+    for other in ["kitchen", "lights/kitchen", "Kitchen"] {
+        let err = cloud(&e).dispatch(other, "power/turn-off", json!({})).await.unwrap_err();
+        assert_eq!(err.kind(), Some("NOT_FOUND"), "{other}");
+    }
+    let err = cloud(&e).dispatch(&route, "not a message", json!({})).await.unwrap_err();
+    assert_eq!(err.code, portos_jsonrpc::error_codes::INVALID_PARAMS);
+
+    // A desktop plugin also needs remote control turned on.
+    let manifest = e.th.home.plugin_dir("mock-light", "0.1.0").join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap().replace("local_network = false", "local_network = false\ndesktop = true");
+    std::fs::write(&manifest, text).unwrap();
+    e.th.add_mock_instance("lights", "[cloud]\npublish = true\n[config]\ndispatch_delay_ms = 0\n");
+    e.rt.reconcile(None).await.unwrap();
+    let route = e.rt.resolve("kitchen").await.unwrap().local_route_id;
+    let err = cloud(&e).dispatch(&route, "power/turn-off", json!({})).await.unwrap_err();
+    assert!(err.message.contains("remote computer control is turned off"), "{}", err.message);
+    let cfg = e.th.home.config_file();
+    let text = std::fs::read_to_string(&cfg).unwrap().replace("remote_control = false", "remote_control = true");
+    std::fs::write(&cfg, text).unwrap();
+    e.rt.reconcile(None).await.unwrap();
+    cloud(&e).dispatch(&route, "power/turn-off", json!({})).await.unwrap();
+    assert_eq!(power(&e.rt, "kitchen").await, "off");
+    e.rt.shutdown().await;
+}
+
+/// F12: local and remote commands for one route share its lane: one runs,
+/// the other waits its turn, whichever origin it came from.
+#[tokio::test]
+async fn f12_local_and_remote_commands_to_one_route_are_serialized() {
+    use portos_cloud::LocalDispatch;
+    let e = env();
+    e.th.add_mock_instance("lights", "[cloud]\npublish = true\n[config]\ndispatch_delay_ms = 60000\n");
+    e.rt.reconcile(None).await.unwrap();
+    let route = e.rt.resolve("kitchen").await.unwrap().local_route_id;
+    let remote = {
+        let (c, route) = (cloud(&e), route.clone());
+        tokio::spawn(async move { c.dispatch(&route, "power/turn-off", json!({})).await })
+    };
+    let lane = e.rt.lane(&route);
+    let on_lane = |n: usize| {
+        let lane = lane.clone();
+        // The runtime's map, `lane`, this clone, and one per command.
+        move || {
+            let count = Arc::strong_count(&lane);
+            async move { count == 3 + n }
+        }
+    };
+    eventually("the remote command on the lane", on_lane(1)).await;
+    let local = {
+        let (rt, route) = (e.rt.clone(), route.clone());
+        tokio::spawn(async move { rt.dispatch(&route, off(), json!({}), Origin::Local, None).await })
+    };
+    eventually("both commands on the lane", on_lane(2)).await;
+    assert!(!remote.is_finished() && !local.is_finished());
+    drop(lane);
+    tokio::time::timeout(Duration::from_secs(10), e.rt.shutdown()).await.expect("shutdown is bounded");
+    let err = remote.await.unwrap().unwrap_err();
+    assert_eq!(err.kind(), Some("OUTCOME_UNKNOWN"), "the remote command was in the worker: {err}");
+    let err = local.await.unwrap().unwrap_err();
+    assert_ne!(err.kind(), Some("OUTCOME_UNKNOWN"), "the local command never reached the worker: {err}");
+}

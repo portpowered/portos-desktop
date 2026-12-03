@@ -6,6 +6,7 @@
 
 mod api;
 pub mod broker;
+pub mod cloud;
 mod deps;
 pub mod ipc;
 mod lock;

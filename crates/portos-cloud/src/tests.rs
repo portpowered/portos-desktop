@@ -19,7 +19,7 @@ fn endpoints() -> Endpoints {
 
 /// A scripted Port OS token service. It checks every request the way the
 /// real one does and records what it would reject in `violations`.
-struct State {
+struct SvcState {
     requests: Vec<(String, BTreeMap<String, String>)>,
     violations: Vec<String>,
     jtis: HashSet<String>,
@@ -35,11 +35,11 @@ struct State {
     offline: bool,
 }
 
-struct TokenService(StdMutex<State>);
+struct TokenService(StdMutex<SvcState>);
 type Svc = Arc<TokenService>;
 
 fn service(poll_script: &[&'static str]) -> Svc {
-    Arc::new(TokenService(StdMutex::new(State {
+    Arc::new(TokenService(StdMutex::new(SvcState {
         requests: Vec::new(),
         violations: Vec::new(),
         jtis: HashSet::new(),
@@ -56,12 +56,12 @@ fn service(poll_script: &[&'static str]) -> Svc {
 }
 
 impl TokenService {
-    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+    fn state(&self) -> std::sync::MutexGuard<'_, SvcState> {
         self.0.lock().unwrap()
     }
 
     /// Verifies a DPoP proof for `url` and returns its key thumbprint.
-    fn verify(s: &mut State, proof: &str, url: &str) -> Result<String, String> {
+    fn verify(s: &mut SvcState, proof: &str, url: &str) -> Result<String, String> {
         let parts: Vec<&str> = proof.split('.').collect();
         let [h, c, sig] = parts[..] else { return Err("not a compact JWS".into()) };
         let header: Value = serde_json::from_slice(&B64URL.decode(h).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
@@ -150,7 +150,7 @@ impl TokenService {
     }
 }
 
-impl State {
+impl SvcState {
     fn violation(&mut self, v: String) -> HttpReply {
         self.violations.push(v);
         reply(400, &json!({"error": "invalid_request"}))
@@ -368,4 +368,297 @@ fn secrets_stay_out_of_debug_output() {
 #[test]
 fn the_thumbprint_matches_rfc_8037() {
     assert_eq!(thumbprint_of("11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"), "kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k");
+}
+
+// ---- Gateway client (F11–F13, F15–F17) ----
+
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio_util::sync::CancellationToken;
+
+/// One connection, from the test's side.
+struct Conn {
+    token: String,
+    commands: UnboundedSender<RemoteCommand>,
+    out: UnboundedReceiver<Outbound>,
+}
+
+struct FakeSession {
+    commands: UnboundedReceiver<RemoteCommand>,
+    out: UnboundedSender<Outbound>,
+}
+
+impl GatewaySession for FakeSession {
+    fn next(&mut self) -> impl Future<Output = Option<RemoteCommand>> + Send {
+        self.commands.recv()
+    }
+
+    fn send(&mut self, out: Outbound) -> impl Future<Output = Result<(), String>> + Send {
+        let r = self.out.send(out).map_err(|_| "closed".to_owned());
+        async move { r }
+    }
+}
+
+/// Connection attempts follow `script` (then succeed), and each one is
+/// timed; accepted connections go to the test.
+struct FakeGateway {
+    script: StdMutex<VecDeque<ConnectError>>,
+    attempts: StdMutex<Vec<(String, Instant)>>,
+    conns: UnboundedSender<Conn>,
+}
+
+impl Gateway for Arc<FakeGateway> {
+    type Session = FakeSession;
+
+    fn connect(&self, access_token: &str) -> impl Future<Output = Result<FakeSession, ConnectError>> + Send {
+        self.attempts.lock().unwrap().push((access_token.to_owned(), Instant::now()));
+        let scripted = self.script.lock().unwrap().pop_front();
+        let result = if let Some(e) = scripted {
+            Err(e)
+        } else {
+            let (ctx, crx) = unbounded_channel();
+            let (otx, orx) = unbounded_channel();
+            let _ = self.conns.send(Conn { token: access_token.to_owned(), commands: ctx, out: orx });
+            Ok(FakeSession { commands: crx, out: otx })
+        };
+        async move { result }
+    }
+}
+
+#[derive(Default)]
+struct FakeDispatch(StdMutex<Vec<(String, String)>>);
+
+impl LocalDispatch for Arc<FakeDispatch> {
+    fn dispatch(&self, route: &str, message: &str, _body: Value) -> impl Future<Output = Result<Value, RpcError>> + Send {
+        let mut calls = self.0.lock().unwrap();
+        calls.push((route.to_owned(), message.to_owned()));
+        let n = calls.len();
+        async move { Ok(json!({"applied": n})) }
+    }
+}
+
+type TestClient = Client<Arc<FakeGateway>, Svc, FileGrantStore, Arc<FakeDispatch>>;
+
+struct Cloud {
+    f: Fixture,
+    gateway: Arc<FakeGateway>,
+    conns: UnboundedReceiver<Conn>,
+    dispatch: Arc<FakeDispatch>,
+    client: Arc<TestClient>,
+    stop: CancellationToken,
+    run: tokio::task::JoinHandle<()>,
+}
+
+impl Cloud {
+    async fn start(script: Vec<ConnectError>, before_run: impl FnOnce(&TestClient)) -> Self {
+        Self::start_with(script, ReplayGuard::in_memory(), before_run).await
+    }
+
+    async fn start_with(script: Vec<ConnectError>, replay: ReplayGuard, before_run: impl FnOnce(&TestClient)) -> Self {
+        let f = Fixture::new(&[]);
+        let tokens = Arc::new(linked(&f).await);
+        let (conns_tx, conns) = unbounded_channel();
+        let gateway = Arc::new(FakeGateway { script: StdMutex::new(script.into()), attempts: StdMutex::default(), conns: conns_tx });
+        let dispatch = Arc::new(FakeDispatch::default());
+        let outbox = Outbox::in_memory(OutboxLimits::default());
+        let client = Arc::new(Client::new(gateway.clone(), tokens, dispatch.clone(), replay, outbox));
+        before_run(&client);
+        let stop = CancellationToken::new();
+        let (c, s) = (client.clone(), stop.clone());
+        let run = tokio::spawn(async move { c.run(s).await });
+        Self { f, gateway, conns, dispatch, client, stop, run }
+    }
+
+    async fn conn(&mut self) -> Conn {
+        self.conns.recv().await.expect("a connection")
+    }
+
+    fn attempts(&self) -> Vec<(String, Instant)> {
+        self.gateway.attempts.lock().unwrap().clone()
+    }
+
+    fn dispatched(&self) -> usize {
+        self.dispatch.0.lock().unwrap().len()
+    }
+}
+
+fn command(id: Option<&str>, correlation: &str) -> RemoteCommand {
+    RemoteCommand {
+        id: id.map(str::to_owned),
+        correlation: correlation.to_owned(),
+        route: "local:route-1".to_owned(),
+        message: "power/turn-off".to_owned(),
+        body: json!({}),
+        expires_at: None,
+    }
+}
+
+async fn next_reply(conn: &mut Conn) -> (String, Result<Value, RpcError>) {
+    match conn.out.recv().await.expect("a reply") {
+        Outbound::Reply { correlation, result } => (correlation, result),
+        other @ Outbound::Event { .. } => panic!("expected a reply, got {other:?}"),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn f11_a_remote_command_is_dispatched_and_answered_with_its_correlation() {
+    let mut cloud = Cloud::start(vec![], |_| {}).await;
+    let mut conn = cloud.conn().await;
+    assert_eq!(conn.token, "at-1");
+    assert_eq!(*cloud.client.state().borrow(), State::Online);
+    conn.commands.send(command(None, "opaque-7")).unwrap();
+    let (correlation, result) = next_reply(&mut conn).await;
+    assert_eq!(correlation, "opaque-7");
+    assert_eq!(result.unwrap(), json!({"applied": 1}));
+    assert_eq!(cloud.dispatch.0.lock().unwrap()[0], ("local:route-1".to_owned(), "power/turn-off".to_owned()));
+    cloud.stop.cancel();
+    (&mut cloud.run).await.unwrap();
+    assert_eq!(*cloud.client.state().borrow(), State::LinkedOffline);
+}
+
+#[tokio::test(start_paused = true)]
+async fn f13_reconnect_backs_off_with_jitter_and_expired_commands_never_run() {
+    let unavailable = || ConnectError::Unavailable("refused".into());
+    let mut cloud = Cloud::start(vec![unavailable(), unavailable(), unavailable()], |_| {}).await;
+    let conn = cloud.conn().await;
+    let at: Vec<Instant> = cloud.attempts().iter().map(|a| a.1).collect();
+    assert_eq!(at.len(), 4);
+    // Ceilings of 1, 2 and 4 s, each waited for at least half.
+    for (i, ceiling) in [1u64, 2, 4].iter().enumerate() {
+        let gap = at[i + 1] - at[i];
+        assert!(gap >= Duration::from_millis(ceiling * 500) && gap <= Duration::from_secs(*ceiling), "attempt {i}: {gap:?}");
+    }
+
+    // The connection drops: the client reconnects by itself.
+    drop(conn);
+    let mut conn = cloud.conn().await;
+    assert_eq!(cloud.attempts().len(), 5);
+
+    let mut stale = command(Some("cmd-old"), "c-old");
+    stale.expires_at = Some(unix_now() - 1);
+    conn.commands.send(stale).unwrap();
+    let (_, result) = next_reply(&mut conn).await;
+    assert_eq!(reason(&result.unwrap_err()), ("TIMEOUT", "COMMAND_EXPIRED"));
+    assert_eq!(cloud.dispatched(), 0, "an expired command is not applied");
+}
+
+#[tokio::test(start_paused = true)]
+async fn f14_a_401_from_the_gateway_refreshes_once_and_reconnects() {
+    let mut cloud = Cloud::start(vec![ConnectError::Unauthorized], |_| {}).await;
+    let conn = cloud.conn().await;
+    assert_eq!(conn.token, "at-2");
+    let attempts = cloud.attempts();
+    assert_eq!(attempts.iter().map(|a| a.0.as_str()).collect::<Vec<_>>(), ["at-1", "at-2"]);
+    assert_eq!(attempts[1].1, attempts[0].1, "a fresh token is tried at once");
+    assert_eq!(cloud.f.svc.state().refreshes, 1);
+    cloud.f.assert_no_violations();
+}
+
+#[tokio::test(start_paused = true)]
+async fn f14_a_gateway_that_keeps_refusing_tokens_is_backed_off() {
+    let cloud = Cloud::start(vec![ConnectError::Unauthorized, ConnectError::Unauthorized, ConnectError::Unauthorized], |_| {}).await;
+    let mut cloud = cloud;
+    cloud.conn().await;
+    let at: Vec<Instant> = cloud.attempts().iter().map(|a| a.1).collect();
+    assert_eq!(at.len(), 4);
+    assert!(at[2] > at[1] && at[3] > at[2], "no tight refresh loop: {at:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn f15_a_revoked_link_stops_the_client_and_keeps_nothing() {
+    let mut cloud = Cloud::start(vec![ConnectError::Unauthorized], |_| {}).await;
+    cloud.f.svc.state().revoked = true;
+    (&mut cloud.run).await.unwrap();
+    assert_eq!(*cloud.client.state().borrow(), State::Revoked);
+    assert!(cloud.f.stored().is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn f15_unlink_closes_the_connection_and_refuses_remote_commands() {
+    let mut cloud = Cloud::start(vec![], |_| {}).await;
+    let mut conn = cloud.conn().await;
+    assert!(cloud.client.unlink().await.unwrap());
+    (&mut cloud.run).await.unwrap();
+    assert_eq!(*cloud.client.state().borrow(), State::Unlinked);
+    assert!(conn.out.recv().await.is_none(), "the session is closed");
+    assert!(conn.commands.send(command(None, "late")).is_err(), "nothing listens for remote commands");
+    assert_eq!(cloud.dispatched(), 0);
+    assert!(cloud.f.stored().is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn f16_a_duplicate_command_is_applied_once() {
+    let mut cloud = Cloud::start(vec![], |_| {}).await;
+    let mut conn = cloud.conn().await;
+    conn.commands.send(command(Some("cmd-1"), "first")).unwrap();
+    let (_, first) = next_reply(&mut conn).await;
+    conn.commands.send(command(Some("cmd-1"), "again")).unwrap();
+    let (correlation, again) = next_reply(&mut conn).await;
+    assert_eq!(correlation, "again");
+    assert_eq!(again, first, "the duplicate gets the recorded result");
+    assert_eq!(cloud.dispatched(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn f16_a_command_interrupted_by_a_crash_is_outcome_unknown() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = portos_config::Home::new(dir.path());
+    // The daemon recorded the command as started, then died.
+    assert_eq!(ReplayGuard::open(&home).unwrap().begin("cmd-9", unix_now()).unwrap(), Begin::New);
+    let mut cloud = Cloud::start_with(vec![], ReplayGuard::open(&home).unwrap(), |_| {}).await;
+    let mut conn = cloud.conn().await;
+    conn.commands.send(command(Some("cmd-9"), "retry")).unwrap();
+    let (_, result) = next_reply(&mut conn).await;
+    assert_eq!(reason(&result.unwrap_err()), ("OUTCOME_UNKNOWN", "INTERRUPTED"));
+    assert_eq!(cloud.dispatched(), 0, "a command that may have acted is not run again");
+}
+
+#[tokio::test(start_paused = true)]
+async fn f17_events_wait_while_offline_and_go_out_on_connect() {
+    let attribute = |v: &str| Event::Attribute { route: "r".into(), name: "power".into(), value: json!(v) };
+    let mut cloud = Cloud::start(vec![ConnectError::Unavailable("down".into())], |c| {
+        c.publish(attribute("on")).unwrap();
+        c.publish(attribute("off")).unwrap();
+    })
+    .await;
+    let mut conn = cloud.conn().await;
+    match conn.out.recv().await.unwrap() {
+        Outbound::Event { event, .. } => assert_eq!(event, attribute("off"), "coalesced to the latest value"),
+        other @ Outbound::Reply { .. } => panic!("{other:?}"),
+    }
+    cloud.client.publish(attribute("on")).unwrap();
+    assert!(matches!(conn.out.recv().await.unwrap(), Outbound::Event { event, .. } if event == attribute("on")));
+}
+
+#[test]
+fn f17_the_outbox_is_bounded_coalesces_and_survives_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = portos_config::Home::new(dir.path());
+    let limits = OutboxLimits { max_events: 3, max_bytes: 4096, ttl_secs: 100 };
+    let attr = |route: &str, v: i64| Event::Attribute { route: route.into(), name: "level".into(), value: json!(v) };
+    let important = |n: i64| Event::Important { route: "r".into(), name: "alarm".into(), body: json!(n) };
+
+    let mut outbox = Outbox::open(&home, limits).unwrap();
+    for v in 0..10 {
+        outbox.push(attr("a", v), 0).unwrap();
+    }
+    assert_eq!(outbox.pending(0).iter().map(|(_, e)| e.clone()).collect::<Vec<_>>(), [attr("a", 9)]);
+    outbox.push(important(1), 0).unwrap();
+    outbox.push(important(2), 0).unwrap();
+    outbox.push(attr("b", 1), 0).unwrap();
+    // Full: the oldest attribute makes room, important events stay.
+    outbox.push(important(3), 0).unwrap();
+    let kinds: Vec<Event> = outbox.pending(0).into_iter().map(|(_, e)| e).collect();
+    assert_eq!(kinds, [important(1), important(2), important(3)]);
+    let e = outbox.push(important(4), 0).unwrap_err();
+    assert_eq!(reason(&e), ("OVERLOADED", "OUTBOX_FULL"));
+    let e = outbox.push(Event::Important { route: "r".into(), name: "big".into(), body: json!("x".repeat(5000)) }, 0).unwrap_err();
+    assert_eq!(reason(&e), ("OVERLOADED", "OUTBOX_FULL"));
+
+    // A restart keeps what was not sent; an ack removes one; expiry is explicit.
+    let mut reopened = Outbox::open(&home, limits).unwrap();
+    let pending = reopened.pending(0);
+    assert_eq!(pending.len(), 3);
+    reopened.ack(pending[0].0).unwrap();
+    assert_eq!(Outbox::open(&home, limits).unwrap().len(), 2);
+    assert!(reopened.pending(100).is_empty(), "expired after the TTL");
 }

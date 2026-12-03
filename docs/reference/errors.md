@@ -34,6 +34,8 @@ The instance, helper or device that should handle the request is not running or 
 
 Too many requests are waiting on one worker, or too many computer-use sessions are open (four per instance). Nothing was done. Retry after a moment, or end a session you no longer need with `computer-use end-session`.
 
+Reasons: [`OUTBOX_FULL`](#outbox_full).
+
 ### `DENIED`
 
 Policy refused the request before anything was done. The message names the rule. The usual causes are:
@@ -48,7 +50,7 @@ Reasons: [`CONSENT_REQUIRED`](#consent_required), [`TARGET_NOT_ALLOWED`](#target
 
 A request without side effects, such as a read, took too long. Retrying is safe. A command that times out after it was delivered is reported as [`OUTCOME_UNKNOWN`](#outcome_unknown) instead.
 
-Reasons: [`LINK_EXPIRED`](#link_expired).
+Reasons: [`LINK_EXPIRED`](#link_expired), [`COMMAND_EXPIRED`](#command_expired).
 
 ### `INCOMPATIBLE_PROTOCOL`
 
@@ -58,7 +60,7 @@ A plugin worker or the desktop helper speaks a protocol version this `portos` do
 
 The command was delivered, then the worker stopped, the connection dropped or the wait ran out. **The device may have acted.** Read its state (`portos devices show <device>`) before you retry, because retrying blindly could act twice. Port OS never retries these itself.
 
-Reasons: [`PARTIAL`](#partial). Computer use also reports `OUTCOME_UNKNOWN` as the reason when the backend failed partway through an input action.
+Reasons: [`PARTIAL`](#partial), [`INTERRUPTED`](#interrupted). Computer use also reports `OUTCOME_UNKNOWN` as the reason when the backend failed partway through an input action.
 
 ### `NOT_FOUND`
 
@@ -80,7 +82,7 @@ Reasons: [`UNSUPPORTED_OPERATION`](#unsupported_operation), [`MEDIA_TOO_LARGE`](
 
 The request no longer matches the current state. From the CLI, this usually means a device name matched several routes. The message lists the candidates; pass a route ID instead.
 
-Reasons: [`STALE_OBSERVATION`](#stale_observation).
+Reasons: [`STALE_OBSERVATION`](#stale_observation), [`DUPLICATE_COMMAND`](#duplicate_command).
 
 ## Reasons
 
@@ -122,7 +124,7 @@ Type `UNSUPPORTED`. The image is larger than the 512 KiB inline limit. Observe a
 
 ### Port OS Cloud
 
-These come from the built-in device client that links this computer to Port OS Cloud. It is in development: `portos cloud link` reports them once the client ships (M3). Unlinking or a revoked link never stops local devices.
+These come from the built-in device client that links this computer to Port OS Cloud. It is in development: the CLI and the gateway report them once the client ships (M3). Unlinking or a revoked link never stops local devices.
 
 #### `NOT_LINKED`
 
@@ -147,6 +149,22 @@ Type `UNAVAILABLE`. No reply from Port OS Cloud: no network, a proxy or a firewa
 #### `CLOUD_REJECTED`
 
 Type `UNAVAILABLE`. Port OS Cloud refused the request or sent a reply the client cannot read. `data.oauthError` has the server's error code when there is one.
+
+#### `COMMAND_EXPIRED`
+
+Type `TIMEOUT`. A remote command arrived after its deadline, for example while this computer was asleep or offline. Nothing was done. Send it again if it still makes sense.
+
+#### `DUPLICATE_COMMAND`
+
+Type `CONFLICT`. Port OS Cloud sent a command this computer already received. It ran once: either it is still running and its reply follows, or its result was too large to keep. Nothing was done twice.
+
+#### `INTERRUPTED`
+
+Type `OUTCOME_UNKNOWN`. Port OS stopped while it was running this remote command, and the cloud sent it again. **The device may have acted.** Check its state before you send the command again.
+
+#### `OUTBOX_FULL`
+
+Type `OVERLOADED`. Too many events are waiting to be sent to Port OS Cloud while it is unreachable. Newer values replace older ones for the same attribute, and the oldest values are dropped first. Only events that must not be dropped get this error.
 
 ### Philips Hue
 

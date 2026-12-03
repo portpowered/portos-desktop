@@ -18,6 +18,7 @@ portos-runtime = { path = "crates/portos-runtime" }
 portos-local-mcp = { path = "crates/portos-local-mcp" }
 portos-plugin-sdk = { path = "crates/portos-plugin-sdk" }
 portos-computer-use = { path = "crates/portos-computer-use" }
+portos-cloud = { path = "crates/portos-cloud" }
 portos-testkit = { path = "crates/portos-testkit" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "io-std", "process", "sync", "time", "net", "signal", "fs"] }
 tokio-util = "0.7"
