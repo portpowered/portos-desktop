@@ -8,6 +8,7 @@
 mod browser;
 mod client;
 mod commands;
+mod events;
 mod exit;
 mod output;
 mod serve;
@@ -76,6 +77,15 @@ pub enum Command {
     Plugin(PluginCmd),
     /// Check this installation for problems (offline; never prints secrets).
     Doctor,
+    /// Print the daemon's events as they happen: instance status, applies, attribute changes.
+    Events {
+        /// Only these types: `instance`, `apply`, `attributes`, `routes`. Repeatable.
+        #[arg(long = "type", value_name = "TYPE")]
+        types: Vec<String>,
+        /// Stop after this many events.
+        #[arg(long)]
+        count: Option<usize>,
+    },
     /// Store credentials that plugins request, such as a Hue application key.
     #[command(subcommand)]
     Secrets(SecretsCmd),

@@ -23,6 +23,8 @@ This page is written by hand. A drift test (`crates/portos/tests/docs.rs`) fails
 | `config/apply` (alias `config/reload`) | — | reconcile report |
 | `instances/list` | — | `{instances}` |
 | `daemon/diagnostics` | — | `{ok, checks}`: the checks `portos doctor --json` prints, without its daemon check, plus a `runtime` check, a `warn` for each degraded or backing-off instance with its last error, and a `warn` while the last known good configuration runs. `ok` is `false` when any check is `fail`. Never includes a secret value |
+| `events/subscribe` | `{types?}` | `{subscription, seq}`; sends this connection an `events/event` notification `{subscription, event}` for each later local event, until `events/unsubscribe` or the connection closes. `types` limits it to those event types. Events after `seq` follow; one may arrive before this reply. Only over a connection to a daemon or app-server (`UNSUPPORTED` otherwise); at most 32 subscriptions at once (`OVERLOADED`) |
+| `events/unsubscribe` | `{subscription}` | `{subscription}`; no event of it is sent once this returns. `NOT_FOUND` for an unknown or ended subscription |
 | `config/get` | — | `{config, instances, lastKnownGood}`: the configuration the runtime applied last, which may differ from the files until the next apply. `config` is `portos.toml` (`null` before any was applied); each instance is its file as read, with `file` and `revision` |
 | `plugins/versions` | `{plugin}` | `{versions}`: the installed releases of one plugin as `plugins/list` gives them, each with `usedBy`, the instance files that name it (applied or not). `NOT_FOUND` when none is installed |
 | `plugins/remove` | `{plugin, version}` | `{plugin, version, path, removed}`; removes a release, as `portos plugin remove` does. `CONFLICT` with reason [`PLUGIN_IN_USE`](errors.md#plugin_in_use) and `data.instances` while an instance file names it, or while the applied configuration still runs it (apply first); `NOT_FOUND` when it is not installed |
@@ -46,4 +48,18 @@ This page is written by hand. A drift test (`crates/portos/tests/docs.rs`) fails
 
 `origin` may be `"local"` (the default) or `"mcp"`. Use `"mcp"` when you forward requests from an AI assistant, so the MCP policy applies. A client can never claim the cloud origin.
 
-Unknown params fields are errors for `media/get`, `cloud/publication/update` and the `instances/*` (other than `instances/list`), `plugins/versions` and `plugins/remove` methods; other methods ignore them.
+Unknown params fields are errors for `media/get`, `cloud/publication/update` and the `instances/*` (other than `instances/list`), `plugins/versions`, `plugins/remove`, `events/subscribe` and `events/unsubscribe` methods; other methods ignore them.
+
+## Events
+
+`events/subscribe` sends each event as `{subscription, event}`. Every `event` has `type` and, except `gap`, `seq`: a number that rises by one for each event the runtime sends, so a reader can tell order and spot what it did not receive. Sequence numbers start again when the daemon restarts.
+
+| `type` | Fields | When |
+|---|---|---|
+| `instance` | `instance`, `status`, `lastError?` | An instance's status (as `instances/list` reports it) or last error changed; `status` is `removed` once it is no longer configured. Checked after every start, stop and worker event and every 30 seconds |
+| `apply` | `changes`, `failed`, `lastKnownGood` | A full apply finished: how many instances it started, replaced or stopped, and how many of those failed |
+| `attributes` | `instance`, `route`, `attributes` | A device reported changed attributes; `attributes` holds only the changed values |
+| `routes` | `instance` | An instance's device list changed; read it again with `endpoints/list` |
+| `gap` | `missed` | This subscriber fell more than 1024 events behind and missed `missed` of them; read the state again |
+
+Events are for keeping a view current, not a log: nothing is stored, and a subscriber sees only what happens while it is subscribed.

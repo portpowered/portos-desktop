@@ -182,8 +182,14 @@ fn lock(set: &Mutex<JoinSet<()>>) -> std::sync::MutexGuard<'_, JoinSet<()>> {
 
 /// Connects to the daemon for a home. `Ok(None)` means no daemon is running.
 pub async fn connect(home: &Home) -> io::Result<Option<Peer>> {
+    connect_with(home, Arc::new(NoopHandler)).await
+}
+
+/// [`connect`], with `handler` for what the daemon sends unasked, such as
+/// `events/event` notifications.
+pub async fn connect_with(home: &Home, handler: Arc<dyn portos_jsonrpc::Handler>) -> io::Result<Option<Peer>> {
     Ok(dial(&endpoint(home)).await?.map(|stream| {
         let (r, w) = tokio::io::split(stream);
-        Peer::spawn(r, w, "client", Arc::new(NoopHandler), Limits::default())
+        Peer::spawn(r, w, "client", handler, Limits::default())
     }))
 }

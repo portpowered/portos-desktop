@@ -22,12 +22,87 @@ pub struct LocalApi {
     runtime: Arc<Runtime>,
     /// Cancelled by `shutdown` (app-server) or `daemon/stop` (IPC).
     stop: CancellationToken,
+    /// Live `events/subscribe` subscriptions, across all connections.
+    subscriptions: Arc<Subscriptions>,
+}
+
+/// At most this many event subscriptions at once, across all connections.
+pub const MAX_SUBSCRIPTIONS: usize = 32;
+
+#[derive(Default)]
+struct Subscriptions {
+    next: std::sync::atomic::AtomicU64,
+    live: std::sync::Mutex<std::collections::HashMap<String, CancellationToken>>,
+}
+
+impl Subscriptions {
+    fn live(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, CancellationToken>> {
+        match self.live.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        }
+    }
 }
 
 impl LocalApi {
     #[must_use]
     pub fn new(runtime: Arc<Runtime>, stop: CancellationToken) -> Self {
-        Self { runtime, stop }
+        Self { runtime, stop, subscriptions: Arc::default() }
+    }
+
+    /// `events/subscribe`: forwards the runtime's local events to `peer` as
+    /// `events/event` notifications until it unsubscribes or disconnects.
+    /// A subscriber that falls more than
+    /// [`LOCAL_EVENT_BUFFER`](crate::runtime::LOCAL_EVENT_BUFFER) events
+    /// behind gets one `gap` event saying how many it missed.
+    fn subscribe(&self, peer: Peer, params: Value) -> Result<Value, RpcError> {
+        use tokio::sync::broadcast::error::RecvError;
+        let p: SubscribeParams = parse(params)?;
+        let subs = self.subscriptions.clone();
+        let token = self.stop.child_token();
+        let id = {
+            let mut live = subs.live();
+            if live.len() >= MAX_SUBSCRIPTIONS {
+                return Err(RpcError::new(error_codes::OVERLOADED, format!("at most {MAX_SUBSCRIPTIONS} event subscriptions at once")));
+            }
+            let id = format!("sub-{}", subs.next.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1);
+            live.insert(id.clone(), token.clone());
+            id
+        };
+        let (mut rx, seq) = self.runtime.subscribe_events();
+        let wanted = move |event: &Value| p.types.as_ref().is_none_or(|t| t.iter().any(|t| event["type"] == t.as_str()));
+        let task_id = id.clone();
+        tokio::spawn(async move {
+            loop {
+                let event = tokio::select! {
+                    // Ending wins over an event that is also ready.
+                    biased;
+                    () = token.cancelled() => break,
+                    () = peer.closed() => break,
+                    r = rx.recv() => match r {
+                        Ok(event) if wanted(&event) => event,
+                        Ok(_) => continue,
+                        Err(RecvError::Lagged(missed)) => json!({"type": "gap", "missed": missed}),
+                        Err(RecvError::Closed) => break,
+                    },
+                };
+                if peer.notify("events/event", json!({"subscription": task_id, "event": event})).await.is_err() {
+                    break;
+                }
+            }
+            subs.live().remove(&task_id);
+        });
+        Ok(json!({"subscription": id, "seq": seq}))
+    }
+
+    /// `events/unsubscribe`: ends a subscription; no more of its events are
+    /// sent once this returns.
+    fn unsubscribe(&self, params: Value) -> Result<Value, RpcError> {
+        let p: UnsubscribeParams = parse(params)?;
+        let token = self.subscriptions.live().remove(&p.subscription);
+        let token = token.ok_or_else(|| RpcError::new(error_codes::NOT_FOUND, format!("no subscription {:?}", p.subscription)))?;
+        token.cancel();
+        Ok(json!({"subscription": p.subscription}))
     }
 
     /// Calls one method directly (one-shot commands, tests).
@@ -42,6 +117,10 @@ impl LocalApi {
             "initialized" => Ok(Value::Null),
             "daemon/status" => Ok(rt.status().await),
             "daemon/health" => Ok(json!({"status": "ok"})),
+            "events/subscribe" => {
+                Err(RpcError::new(error_codes::UNSUPPORTED, "events/subscribe needs a connection to a daemon or app-server"))
+            }
+            "events/unsubscribe" => self.unsubscribe(params),
             "daemon/diagnostics" => Ok(self.diagnostics().await),
             "daemon/stop" | "shutdown" => {
                 self.stop.cancel();
@@ -312,9 +391,14 @@ impl LocalApi {
 }
 
 impl Handler for LocalApi {
-    fn request(&self, _peer: Peer, method: String, params: Value) -> BoxFuture<Result<Value, RpcError>> {
+    fn request(&self, peer: Peer, method: String, params: Value) -> BoxFuture<Result<Value, RpcError>> {
         let api = self.clone();
-        Box::pin(async move { api.call(&method, params).await })
+        Box::pin(async move {
+            if method == "events/subscribe" {
+                return api.subscribe(peer, params);
+            }
+            api.call(&method, params).await
+        })
     }
 }
 
@@ -353,6 +437,20 @@ fn instance_edit_error(e: portos_config::InstanceEditError) -> RpcError {
         E::Unreadable { .. } => RpcError::new(error_codes::INVALID_CONFIG, e.to_string()),
         E::Io { .. } => RpcError::internal(e.to_string()),
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SubscribeParams {
+    /// Only these event types; all when absent.
+    #[serde(default)]
+    types: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UnsubscribeParams {
+    subscription: String,
 }
 
 #[derive(Deserialize)]

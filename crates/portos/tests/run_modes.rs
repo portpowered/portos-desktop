@@ -543,6 +543,33 @@ fn instances_are_created_updated_and_deleted_from_the_cli() {
     assert_eq!(run(h, &["instances", "delete", "porch"]).status.code(), Some(7));
 }
 
+/// `portos events`: needs a daemon; prints instance changes as JSON lines.
+#[test]
+fn events_are_printed_as_they_happen() {
+    let th = home_with_lights();
+    let h = th.home.root();
+    assert_eq!(run(h, &["events", "--count", "1"]).status.code(), Some(4), "needs a daemon");
+    let _daemon = start_daemon(h);
+    let mut events = Command::new(workspace_bin("portos"))
+        .args(["--home", &h.display().to_string(), "--json", "events", "--type", "instance", "--count", "1"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Subscribed once it says so on stderr.
+    let mut err = BufReader::new(events.stderr.take().unwrap());
+    let mut line = String::new();
+    err.read_line(&mut line).unwrap();
+    assert!(line.contains("Waiting for events"), "{line}");
+    assert!(run(h, &["instances", "disable", "lights"]).status.success());
+    assert_eq!(wait_exit(&mut events, Duration::from_secs(20)), Some(0), "portos events did not stop after one event");
+    let mut out = String::new();
+    std::io::Read::read_to_string(&mut events.stdout.take().unwrap(), &mut out).unwrap();
+    let event: Value = serde_json::from_str(out.trim()).unwrap();
+    assert_eq!((&event["type"], &event["instance"]), (&json!("instance"), &json!("lights")), "{event}");
+    assert!(event["seq"].as_u64().is_some(), "{event}");
+}
+
 /// `portos plugin remove`: refused while an instance file names the
 /// release, then removes it; exit codes follow the failure.
 #[test]

@@ -199,8 +199,6 @@ impl Running {
     }
 }
 
-/// What the connection should run with now: the `[device_client]`
-/// settings when enabled and linked.
 /// The connection's settings when the accepted configuration enables the
 /// device client and the home is linked.
 async fn wanted(rt: &Runtime) -> Option<portos_config::model::DeviceClientSection> {

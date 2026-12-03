@@ -1320,6 +1320,91 @@ async fn diagnostics_report_a_failed_instance() {
     e.rt.shutdown().await;
 }
 
+/// Collects `events/event` notifications.
+struct Collect(tokio::sync::mpsc::UnboundedSender<Value>);
+
+impl portos_jsonrpc::Handler for Collect {
+    fn request(&self, _peer: portos_jsonrpc::Peer, method: String, _params: Value) -> portos_jsonrpc::BoxFuture<Result<Value, RpcError>> {
+        Box::pin(async move { Err(RpcError::method_not_found(&method)) })
+    }
+
+    fn notification(&self, _peer: portos_jsonrpc::Peer, method: String, params: Value) -> portos_jsonrpc::BoxFuture<()> {
+        if method == "events/event" {
+            let _ = self.0.send(params);
+        }
+        Box::pin(async {})
+    }
+}
+
+/// `events/subscribe` over the daemon's IPC: instance status changes, the
+/// end of an apply and attribute changes arrive in order with rising
+/// sequence numbers, filtered by type, until the client unsubscribes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn events_reach_a_subscriber_in_order() {
+    let e = env();
+    let api = LocalApi::new(e.rt.clone(), CancellationToken::new());
+    let err = api.call("events/subscribe", Value::Null).await.unwrap_err();
+    assert_eq!(err.kind(), Some("UNSUPPORTED"), "a one-shot call has no connection to send events on");
+
+    let stop = CancellationToken::new();
+    let server = crate::ipc::serve(&e.th.home, LocalApi::new(e.rt.clone(), stop.clone()), stop.clone()).unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let stream = crate::ipc::dial(&crate::ipc::endpoint(&e.th.home)).await.unwrap().expect("daemon reachable");
+    let (r, w) = tokio::io::split(stream);
+    let client = portos_jsonrpc::Peer::spawn(r, w, "client", Arc::new(Collect(tx)), portos_jsonrpc::Limits::default());
+    let timeout = Some(Duration::from_secs(5));
+    let sub = client.request("events/subscribe", json!({"types": ["instance", "apply", "attributes"]}), timeout).await.unwrap();
+    let (id, base) = (sub["subscription"].as_str().unwrap().to_owned(), sub["seq"].as_u64().unwrap());
+
+    e.th.add_mock_instance("lights", "");
+    assert!(e.rt.reconcile(None).await.unwrap().all_ok());
+    let generation_id = e.rt.instances().await[0].generation_id.clone().unwrap();
+    e.rt.on_event(WorkerEvent::AttributesChanged {
+        instance_id: "lights".into(),
+        generation_id,
+        change: portos_domain::protocol::AttributesChanged {
+            instance_id: "lights".into(),
+            native_id: "kitchen".into(),
+            revision: 100,
+            attributes: serde_json::from_value(json!({"power": "off"})).unwrap(),
+        },
+    })
+    .await;
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        let n = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.expect("an event").expect("open");
+        assert_eq!(n["subscription"], id.as_str(), "{n}");
+        seen.push(n["event"].clone());
+    }
+    assert_eq!((&seen[0]["type"], &seen[0]["instance"], &seen[0]["status"]), (&json!("instance"), &json!("lights"), &json!("ready")));
+    assert_eq!((&seen[1]["type"], &seen[1]["changes"], &seen[1]["failed"]), (&json!("apply"), &json!(1), &json!(0)), "{seen:?}");
+    assert_eq!(seen[2]["type"], "attributes", "{seen:?}");
+    assert!(seen[2]["route"].as_str().unwrap().ends_with(":lights:kitchen"), "{seen:?}");
+    assert_eq!(seen[2]["attributes"], json!({"power": "off"}));
+    let seqs: Vec<u64> = seen.iter().map(|e| e["seq"].as_u64().unwrap()).collect();
+    assert!(seqs[0] > base && seqs.windows(2).all(|w| w[0] < w[1]), "{seqs:?} after {base}");
+
+    client.request("events/unsubscribe", json!({"subscription": id}), timeout).await.unwrap();
+    let err = client.request("events/unsubscribe", json!({"subscription": id}), timeout).await.unwrap_err();
+    assert!(format!("{err:?}").contains("NOT_FOUND"), "{err:?}");
+    e.th.add_mock_instance(
+        "lights",
+        "enabled = false
+",
+    );
+    assert!(e.rt.reconcile(None).await.unwrap().all_ok());
+    // The apply's own event is sent before reconcile returns; a forwarded
+    // one would be queued by now.
+    let after = client.request("daemon/status", Value::Null, timeout).await.unwrap();
+    assert_eq!(after["instances"]["configured"], 1);
+    assert!(rx.try_recv().is_err(), "no events after unsubscribing");
+
+    client.close().await;
+    stop.cancel();
+    server.await.unwrap();
+    e.rt.shutdown().await;
+}
+
 /// Waits until `cloud/status` satisfies `ok`; the token service is polled
 /// once a second, so this allows several polls.
 async fn cloud_status_until(api: &LocalApi, what: &str, ok: impl Fn(&Value) -> bool) -> Value {

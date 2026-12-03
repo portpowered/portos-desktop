@@ -85,6 +85,7 @@ pub async fn run(cli: Cli) -> Result<(), Failure> {
         Command::Plugin(PluginCmd::Keygen { out: file }) => keygen(&file, out),
         Command::Plugin(PluginCmd::Sign { key, dir }) => sign_plugin(&key, &dir, out),
         Command::Doctor => doctor(&home, out).await,
+        Command::Events { types, count } => crate::events::run(&home, types, count, out).await,
         Command::Secrets(SecretsCmd::Set { instance, name }) => set_secret(&home, &instance, &name, out),
         Command::Cloud(CloudCmd::Status) => one_shot(&home, ne, Need::Nothing, "cloud/status", Value::Null, |v, _| out.value(v)).await,
         Command::Cloud(CloudCmd::Link { no_browser }) => link(&home, out, no_browser).await,

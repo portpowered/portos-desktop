@@ -102,6 +102,28 @@ impl Out {
         }
     }
 
+    /// One local event: a JSON line with `--json`, else a short line.
+    pub fn event(self, e: &Value) {
+        if self.json {
+            return println!("{e}");
+        }
+        let line = match e["type"].as_str().unwrap_or_default() {
+            "instance" => {
+                let error = e["lastError"].as_str().map_or_else(String::new, |m| format!(" ({m})"));
+                format!("instance {} {}{error}", s(&e["instance"]), s(&e["status"]))
+            }
+            "apply" => format!("apply: {} change(s), {} failed", e["changes"], e["failed"]),
+            "attributes" => format!("attributes {} {}", s(&e["route"]), e["attributes"]),
+            "routes" => format!("routes of {} changed", s(&e["instance"])),
+            "gap" => format!("gap: {} event(s) missed", e["missed"]),
+            other => format!("{other} {e}"),
+        };
+        match e["seq"].as_u64() {
+            Some(seq) => println!("{seq:>6} {line}"),
+            None => println!("{:>6} {line}", "-"),
+        }
+    }
+
     /// `instances create|update|delete`.
     pub fn instance_edited(self, verb: &str, v: &Value) {
         if self.json {

@@ -137,6 +137,11 @@ pub struct Runtime {
     lanes: std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>,
     events_tx: mpsc::Sender<WorkerEvent>,
     shared_tx: broadcast::Sender<SharedAttributes>,
+    /// Local events (`events/subscribe`), each with the next `seq`.
+    local_events: std::sync::Mutex<u64>,
+    local_tx: broadcast::Sender<Value>,
+    /// The instance statuses last sent as `instance` events.
+    reported: Mutex<BTreeMap<String, (InstanceStatus, Option<String>)>>,
     shutting_down: AtomicBool,
     /// Running `state/last-known-good/` because the configuration was
     /// invalid at start.
@@ -154,6 +159,9 @@ const HEALTHY_RESET: Duration = Duration::from_secs(60);
 /// breaker of architecture plan §6). Applying the configuration again
 /// starts it afresh.
 const MAX_RESTARTS: u32 = 10;
+/// Local events a slow subscriber may fall behind by before it is told it
+/// missed some (a `gap`).
+pub const LOCAL_EVENT_BUFFER: usize = 1024;
 /// How often a running worker is asked for its health.
 const HEALTH_INTERVAL: Duration = Duration::from_secs(30);
 const DEFAULT_DISPATCH_TIMEOUT_MS: u64 = 30_000;
@@ -183,6 +191,9 @@ impl Runtime {
             lanes: std::sync::Mutex::new(HashMap::new()),
             events_tx,
             shared_tx: broadcast::channel(256).0,
+            local_events: std::sync::Mutex::new(0),
+            local_tx: broadcast::channel(LOCAL_EVENT_BUFFER).0,
+            reported: Mutex::new(BTreeMap::new()),
             shutting_down: AtomicBool::new(false),
             known_good: AtomicBool::new(false),
             started: Instant::now(),
@@ -265,6 +276,44 @@ impl Runtime {
     /// Attribute changes of shared routes from now on. A receiver that lags
     /// behind should take a fresh [`shared_snapshot`](Self::shared_snapshot).
     #[must_use]
+    pub fn subscribe_events(&self) -> (broadcast::Receiver<Value>, u64) {
+        let seq = lock_seq(&self.local_events);
+        (self.local_tx.subscribe(), *seq)
+    }
+
+    /// Sends a local event with the next sequence number. No subscriber is
+    /// not an error.
+    fn emit(&self, mut event: Value) {
+        let mut seq = lock_seq(&self.local_events);
+        *seq += 1;
+        event["seq"] = json!(*seq);
+        let _ = self.local_tx.send(event);
+    }
+
+    /// Sends an `instance` event for every instance whose status or last
+    /// error changed since the last call, and `removed` for one that is no
+    /// longer configured. Called after each start and stop, each worker
+    /// event and each health tick, so no change goes unreported for longer
+    /// than one tick.
+    async fn publish_status_changes(&self) {
+        let mut reported = self.reported.lock().await;
+        let now: BTreeMap<String, (InstanceStatus, Option<String>)> =
+            self.records.read().await.iter().map(|(id, r)| (id.clone(), (r.status, r.last_error.clone()))).collect();
+        for (id, (status, error)) in &now {
+            if reported.get(id) != Some(&(*status, error.clone())) {
+                let mut event = json!({"type": "instance", "instance": id, "status": status});
+                if let Some(e) = error {
+                    event["lastError"] = json!(e);
+                }
+                self.emit(event);
+            }
+        }
+        for id in reported.keys().filter(|id| !now.contains_key(*id)) {
+            self.emit(json!({"type": "instance", "instance": id, "status": "removed"}));
+        }
+        *reported = now;
+    }
+
     pub fn subscribe_shared(&self) -> broadcast::Receiver<SharedAttributes> {
         self.shared_tx.subscribe()
     }
@@ -530,6 +579,12 @@ impl Runtime {
     /// Starts a new generation. `fresh` (a start from the configuration,
     /// not a restart after a crash) also resets the restart count.
     async fn start_instance(&self, desired: DesiredInstance, fresh: bool) -> Result<(), String> {
+        let started = self.start_generation(desired, fresh).await;
+        self.publish_status_changes().await;
+        started
+    }
+
+    async fn start_generation(&self, desired: DesiredInstance, fresh: bool) -> Result<(), String> {
         let id = desired.id().to_owned();
         let generation = self.deps.ids.next("gen");
         {
@@ -620,6 +675,11 @@ impl Runtime {
     }
 
     async fn stop_instance(&self, id: &str, remove: bool) {
+        self.stop_generation(id, remove).await;
+        self.publish_status_changes().await;
+    }
+
+    async fn stop_generation(&self, id: &str, remove: bool) {
         let worker = {
             let mut records = self.records.write().await;
             let Some(record) = records.get_mut(id) else { return };
@@ -834,6 +894,12 @@ impl Runtime {
         if let Err(e) = portos_config::atomic_write(&self.last_apply_path(), body.to_string().as_bytes()) {
             tracing::warn!(error = %e, "cannot save the result of the last apply");
         }
+        self.emit(json!({
+            "type": "apply",
+            "changes": report.results.iter().filter(|r| !matches!(r.action, Action::Keep { .. })).count(),
+            "failed": report.results.iter().filter(|r| !r.ok).count(),
+            "lastKnownGood": self.running_last_known_good(),
+        }));
     }
 
     /// The last full apply on this home, from any run of the runtime:
@@ -990,6 +1056,14 @@ impl Runtime {
                 if let Some(r) = records.get_mut(&instance_id).filter(|r| r.generation.as_deref() == Some(&generation_id))
                     && let Some(route) = r.routes.iter_mut().find(|rt| rt.native_id == change.native_id)
                 {
+                    if !change.attributes.is_empty() {
+                        self.emit(json!({
+                            "type": "attributes",
+                            "instance": instance_id,
+                            "route": local_route_id(&self.installation_id, &instance_id, &route.native_id),
+                            "attributes": change.attributes,
+                        }));
+                    }
                     if r.desired.spec.cloud.publish && !change.attributes.is_empty() {
                         // No receiver (no cloud connection) is not an error.
                         let _ = self.shared_tx.send(SharedAttributes {
@@ -1015,6 +1089,7 @@ impl Runtime {
                                 if on_demand(&r.desired) {
                                     self.save_routes(&instance_id, &r.desired.revision, &r.routes);
                                 }
+                                self.emit(json!({"type": "routes", "instance": instance_id}));
                             }
                         }
                         Err(e) => tracing::warn!(instance = %instance_id, error = %e, "re-enumeration failed"),
@@ -1255,10 +1330,18 @@ fn installation_id(home: &Home) -> std::io::Result<String> {
     Ok(id)
 }
 
+fn lock_seq(m: &std::sync::Mutex<u64>) -> std::sync::MutexGuard<'_, u64> {
+    match m.lock() {
+        Ok(g) => g,
+        Err(p) => p.into_inner(),
+    }
+}
+
 async fn event_loop(weak: Weak<Runtime>, mut rx: mpsc::Receiver<WorkerEvent>) {
     while let Some(event) = rx.recv().await {
         let Some(rt) = weak.upgrade() else { break };
         rt.on_event(event).await;
+        rt.publish_status_changes().await;
     }
 }
 
@@ -1273,6 +1356,7 @@ async fn health_loop(weak: Weak<Runtime>) {
         }
         rt.check_health().await;
         rt.stop_idle(None).await;
+        rt.publish_status_changes().await;
     }
 }
 

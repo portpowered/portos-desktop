@@ -791,7 +791,15 @@ fn every_local_api_method_is_in_the_local_api_reference() {
     }
     assert!(methods.contains("message/dispatch") && methods.contains("cloud/link"), "could not parse the methods: {methods:?}");
     let page = std::fs::read_to_string(root.join("docs/reference/local-api.md")).unwrap();
-    let documented = first_cell_names(&page);
+    // Only the method tables; later sections (events) have tables of their own.
+    let section = page
+        .split(
+            "
+## ",
+        )
+        .find(|s| s.starts_with("Methods"))
+        .expect("a Methods section");
+    let documented = first_cell_names(section);
     let missing: Vec<_> = methods.difference(&documented).collect();
     let unknown: Vec<_> = documented.difference(&methods).collect();
     assert!(missing.is_empty(), "docs/reference/local-api.md does not list: {missing:?}");
