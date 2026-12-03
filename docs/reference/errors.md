@@ -34,7 +34,7 @@ The instance, helper or device that should handle the request is not running or 
 
 Too many requests are waiting on one worker, or too many computer-use sessions are open (four per instance). Nothing was done. Retry after a moment, or end a session you no longer need with `computer-use end-session`.
 
-Reasons: [`OUTBOX_FULL`](#outbox_full).
+Reasons: [`OUTBOX_FULL`](#outbox_full), [`MEDIA_QUOTA_EXCEEDED`](#media_quota_exceeded).
 
 ### `DENIED`
 
@@ -76,7 +76,7 @@ Reasons: [`SESSION_EXPIRED`](#session_expired), [`NOT_LINKED`](#not_linked).
 
 The device does not offer that interface or message, or the plugin cannot do it, for example color on a white-only bulb. `portos devices show <device>` lists its interfaces. Nothing was done.
 
-Reasons: [`UNSUPPORTED_OPERATION`](#unsupported_operation), [`MEDIA_TOO_LARGE`](#media_too_large).
+Reasons: [`UNSUPPORTED_OPERATION`](#unsupported_operation), [`MEDIA_TOO_LARGE`](#media_too_large), [`MEDIA_TYPE_NOT_ALLOWED`](#media_type_not_allowed).
 
 ### `CONFLICT`
 
@@ -116,11 +116,27 @@ Type `CONFLICT`. The window or element from your last observation is gone or has
 
 #### `UNSUPPORTED_OPERATION`
 
-Type `UNSUPPORTED`. This backend cannot do the operation, or the request asked for `URL` media, which needs the cloud media transport (M3). Check the `supported-operations` attribute, and request `BASE64` media.
+Type `UNSUPPORTED`. This backend cannot do the operation, or the request asked for `URL` media from a host without a media store. Check the `supported-operations` attribute, or request `BASE64` media.
 
 #### `MEDIA_TOO_LARGE`
 
-Type `UNSUPPORTED`. The image is larger than the 512 KiB inline limit. Observe a smaller window.
+Type `UNSUPPORTED`. The image is larger than the inline limit, or than the 32 MiB a stored media object may be. Observe a smaller window, or request `URL` media.
+
+### Media
+
+The host's media store, which keeps images a plugin returns as `portos-media:` URLs (`responseFormat: "URL"`). A plugin sees these from `media/create` and `media/commit`; a local client from `media/get`.
+
+#### `MEDIA_TYPE_NOT_ALLOWED`
+
+Type `UNSUPPORTED`. The store keeps PNG, JPEG and WebP images only.
+
+#### `MEDIA_QUOTA_EXCEEDED`
+
+Type `OVERLOADED`. The instance already holds 256 MiB of media. Objects expire after 15 minutes; try again later or request `BASE64` media.
+
+#### `MEDIA_MISMATCH`
+
+Invalid parameters (-32602, no `data.type`). What the plugin wrote does not match what it declared: a different size, SHA-256 or image type, or the file was replaced. The object is discarded. This is a plugin bug.
 
 ### Port OS Cloud
 

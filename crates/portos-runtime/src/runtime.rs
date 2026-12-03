@@ -157,6 +157,12 @@ impl Runtime {
         &self.home
     }
 
+    /// The media store, when workers are offered one.
+    #[must_use]
+    pub fn media(&self) -> Option<&Arc<portos_media::MediaStore>> {
+        self.deps.media.as_ref()
+    }
+
     /// The link a local client started with `cloud/link`.
     #[must_use]
     pub fn linker(&self) -> &crate::cloud::Linker {
@@ -222,7 +228,12 @@ impl Runtime {
                     self.start_instance(desired.instances[instance].clone()).await
                 }
                 Action::Stop { instance, .. } => {
-                    self.stop_instance(instance, !desired.instances.contains_key(instance)).await;
+                    let removed = !desired.instances.contains_key(instance);
+                    self.stop_instance(instance, removed).await;
+                    // A removed instance's media goes with it.
+                    if removed && let Some(media) = &self.deps.media {
+                        media.forget_instance(instance);
+                    }
                     Ok(())
                 }
                 Action::Keep { .. } => Ok(()),
@@ -302,7 +313,7 @@ impl Runtime {
             config: desired.config.clone(),
         };
         let started =
-            Worker::start(self.deps.spawner.as_ref(), spec, generation.clone(), start, self.events_tx.clone(), self.deps.secrets.clone())
+            Worker::start(self.deps.spawner.as_ref(), spec, generation.clone(), start, self.events_tx.clone(), self.deps.host_services())
                 .await;
         let mut records = self.records.write().await;
         let Some(record) = records.get_mut(&id).filter(|r| r.generation.as_deref() == Some(generation.as_str())) else {

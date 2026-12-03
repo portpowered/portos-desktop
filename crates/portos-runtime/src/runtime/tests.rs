@@ -23,8 +23,12 @@ fn env() -> Env {
     // In-memory workers ignore the executable, but the loader verifies it.
     th.install_mock_light(&std::env::current_exe().unwrap());
     let spawner = Arc::new(InMemorySpawner::default());
-    let deps =
-        RuntimeDeps { spawner: spawner.clone(), secrets: Arc::new(FileSecrets::new(&th.home)), ids: Arc::new(SequentialIds::default()) };
+    let deps = RuntimeDeps {
+        media: None,
+        spawner: spawner.clone(),
+        secrets: Arc::new(FileSecrets::new(&th.home)),
+        ids: Arc::new(SequentialIds::default()),
+    };
     let rt = Runtime::open(th.home.clone(), deps).unwrap();
     Env { th, spawner, rt }
 }
@@ -206,6 +210,7 @@ async fn one_shot_starts_only_requested_instances() {
 async fn installation_id_is_stable() {
     let th = TestHome::new();
     let deps = || RuntimeDeps {
+        media: None,
         spawner: Arc::new(InMemorySpawner::default()),
         secrets: Arc::new(FileSecrets::new(&th.home)),
         ids: Arc::new(UuidIds),
@@ -221,6 +226,7 @@ async fn installation_id_is_stable() {
 async fn f29_a_corrupt_installation_id_is_an_error_not_a_new_identity() {
     let th = TestHome::new();
     let deps = || RuntimeDeps {
+        media: None,
         spawner: Arc::new(InMemorySpawner::default()),
         secrets: Arc::new(FileSecrets::new(&th.home)),
         ids: Arc::new(UuidIds),
@@ -543,7 +549,8 @@ async fn f08_a_restart_keeps_identity_routes_and_state() {
     e.rt.shutdown().await;
 
     let spawner = Arc::new(InMemorySpawner::default());
-    let deps = RuntimeDeps { spawner: spawner.clone(), secrets: Arc::new(FileSecrets::new(&e.th.home)), ids: Arc::new(UuidIds) };
+    let deps =
+        RuntimeDeps { media: None, spawner: spawner.clone(), secrets: Arc::new(FileSecrets::new(&e.th.home)), ids: Arc::new(UuidIds) };
     let rt = Runtime::open(e.th.home.clone(), deps).unwrap();
     assert!(rt.reconcile(None).await.unwrap().all_ok());
     assert_eq!((rt.installation_id().to_owned(), ids(rt.routes().await)), before);
@@ -661,7 +668,8 @@ async fn f32_a_tampered_plugin_never_runs_and_the_known_good_one_keeps_serving()
     e.rt.shutdown().await;
 
     let spawner = Arc::new(InMemorySpawner::default());
-    let deps = RuntimeDeps { spawner: spawner.clone(), secrets: Arc::new(FileSecrets::new(&e.th.home)), ids: Arc::new(UuidIds) };
+    let deps =
+        RuntimeDeps { media: None, spawner: spawner.clone(), secrets: Arc::new(FileSecrets::new(&e.th.home)), ids: Arc::new(UuidIds) };
     let rt = Runtime::open(e.th.home.clone(), deps).unwrap();
     assert!(rt.reconcile(None).await.is_err());
     assert_eq!(spawner.spawns(), 0);

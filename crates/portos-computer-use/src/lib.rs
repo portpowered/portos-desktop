@@ -150,11 +150,20 @@ pub struct Engine<B> {
     /// through this lock, in arrival order, from the final check against
     /// the live window to the end of the injection.
     input: tokio::sync::Mutex<()>,
+    /// The host connection, for `responseFormat: URL` media.
+    host: Option<Context>,
 }
 
 impl<B: ComputerBackend> Engine<B> {
     pub fn new(backend: B, settings: Settings) -> Self {
-        Self { backend, settings, sessions: Mutex::default(), input: tokio::sync::Mutex::new(()) }
+        Self { backend, settings, sessions: Mutex::default(), input: tokio::sync::Mutex::new(()), host: None }
+    }
+
+    /// Stores `URL` media with this host (architecture plan §10).
+    #[must_use]
+    pub fn with_host(mut self, host: Context) -> Self {
+        self.host = Some(host);
+        self
     }
 
     fn sessions(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<tokio::sync::Mutex<Session>>>> {
@@ -231,15 +240,25 @@ impl<B: ComputerBackend> Engine<B> {
         m
     }
 
-    fn media(png: &[u8], format: Option<&str>) -> Result<Value, RpcError> {
+    /// A `MediaContent`: inline base64, or with `URL` a `portos-media:`
+    /// object in the host's media store, which local clients read with
+    /// `media/get`.
+    async fn media(&self, png: &[u8], format: Option<&str>) -> Result<Value, RpcError> {
         match format {
             None | Some("BASE64") => {}
             Some("URL") => {
-                return Err(fail(
-                    error_codes::UNSUPPORTED,
-                    "UNSUPPORTED_OPERATION",
-                    "URL media needs the Port OS media transport (M3); request responseFormat BASE64",
-                ));
+                let Some(host) = self.host.as_ref().filter(|h| h.supports_media()) else {
+                    return Err(fail(
+                        error_codes::UNSUPPORTED,
+                        "UNSUPPORTED_OPERATION",
+                        "URL media needs a host media store, which this host does not offer; request responseFormat BASE64",
+                    ));
+                };
+                let object = host.store_media("image/png", png).await?;
+                return Ok(json!({
+                    "mimeType": object.mime_type, "byteLength": object.byte_length, "url": object.url,
+                    "sha256": object.sha256, "expiresAt": object.expires_at,
+                }));
             }
             Some(other) => return Err(RpcError::invalid_params(format!("unknown responseFormat {other:?}"))),
         }
@@ -265,7 +284,7 @@ impl<B: ComputerBackend> Engine<B> {
         }
         self.admit()?;
         let cap = self.backend.capture_display().await.map_err(backend_error)?;
-        let image = Self::media(&cap.png, body.get("responseFormat").and_then(Value::as_str))?;
+        let image = self.media(&cap.png, body.get("responseFormat").and_then(Value::as_str)).await?;
         Ok(json!({"image": image, "timeOfSample": encode::rfc3339(SystemTime::now())}))
     }
 
@@ -408,7 +427,7 @@ impl<B: ComputerBackend> Engine<B> {
             );
         }
         if include.contains(&"image") {
-            out["image"] = Self::media(&obs.png, body.get("responseFormat").and_then(Value::as_str))?;
+            out["image"] = self.media(&obs.png, body.get("responseFormat").and_then(Value::as_str)).await?;
         }
         s.observations.insert(
             observation_id.clone(),
@@ -617,7 +636,7 @@ impl<B: ComputerBackend + Clone> ComputerUsePlugin<B> {
 }
 
 impl<B: ComputerBackend + Clone> Plugin for ComputerUsePlugin<B> {
-    async fn start(&self, _ctx: Context, params: InstanceStartParams) -> Result<(), RpcError> {
+    async fn start(&self, ctx: Context, params: InstanceStartParams) -> Result<(), RpcError> {
         let settings = Settings::from_config(&params.config);
         let available = self.backend.capabilities().kind;
         if settings.backend != available {
@@ -631,7 +650,7 @@ impl<B: ComputerBackend + Clone> Plugin for ComputerUsePlugin<B> {
             ));
         }
         let name = settings.name.clone();
-        let engine = Arc::new(Engine::new(self.backend.clone(), settings));
+        let engine = Arc::new(Engine::new(self.backend.clone(), settings).with_host(ctx));
         if let Ok(mut g) = self.engine.write() {
             *g = Some((engine, name));
         }

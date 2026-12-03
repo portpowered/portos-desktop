@@ -969,6 +969,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "portos-media"
+version = "0.1.0"
+dependencies = [
+ "portos-domain",
+ "portos-jsonrpc",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
 name = "portos-plugin-host"
 version = "0.1.0"
 dependencies = [
@@ -989,6 +1001,7 @@ dependencies = [
  "portos-jsonrpc",
  "serde",
  "serde_json",
+ "sha2",
  "tokio",
  "tracing",
 ]
@@ -997,11 +1010,13 @@ dependencies = [
 name = "portos-runtime"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "portos-cloud",
  "portos-computer-use",
  "portos-config",
  "portos-domain",
  "portos-jsonrpc",
+ "portos-media",
  "portos-plugin-host",
  "portos-plugin-sdk",
  "portos-testkit",

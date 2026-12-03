@@ -27,6 +27,8 @@ pub mod methods {
     pub const REQUEST_PROGRESS: &str = "request/progress";
     pub const REQUEST_CANCEL: &str = "request/cancel";
     pub const SECRET_GET: &str = "secret/get";
+    pub const MEDIA_CREATE: &str = "media/create";
+    pub const MEDIA_COMMIT: &str = "media/commit";
     pub const SHUTDOWN: &str = "shutdown";
 }
 
@@ -147,6 +149,55 @@ pub struct SecretGetParams {
     pub instance_id: String,
     pub name: String,
 }
+
+/// `media/create`: a worker asks the host for a bounded, host-owned file to
+/// write one media object into (architecture plan §10, media contract).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaCreateParams {
+    pub instance_id: String,
+    pub mime_type: String,
+    /// The exact size the worker will write.
+    pub byte_length: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaCreateResult {
+    pub media_id: String,
+    /// Where to write the bytes: a new, empty file the host created. Only
+    /// this file; the host checks it on commit.
+    pub path: String,
+}
+
+/// `media/commit`: the worker has written the file; the host verifies its
+/// size, type and SHA-256 and turns it into a media object.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaCommitParams {
+    pub instance_id: String,
+    pub media_id: String,
+    /// Lowercase hex.
+    pub sha256: String,
+}
+
+/// A committed media object. `url` (`portos-media:<mediaId>`) is what a
+/// `MediaContent` carries for `responseFormat: URL`; local clients read the
+/// bytes with the local API's `media/get` until it expires.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaObject {
+    pub media_id: String,
+    pub mime_type: String,
+    pub byte_length: u64,
+    pub sha256: String,
+    pub url: String,
+    /// Unix seconds.
+    pub expires_at: u64,
+}
+
+/// The URL scheme of local media objects.
+pub const MEDIA_URL_SCHEME: &str = "portos-media:";
 
 #[cfg(test)]
 mod tests {

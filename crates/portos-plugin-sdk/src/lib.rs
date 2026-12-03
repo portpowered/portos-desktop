@@ -11,11 +11,13 @@ use std::time::Duration;
 
 use portos_domain::protocol::{
     AttributesChanged, AttributesQueryParams, DispatchParams, DispatchResult, HealthResult, HealthStatus, InitializeParams,
-    InitializeResult, InstanceRef, InstanceStartParams, PROTOCOL_VERSION, RoutesChanged, RoutesEnumerateResult, SecretGetParams, methods,
+    InitializeResult, InstanceRef, InstanceStartParams, MediaCommitParams, MediaCreateParams, MediaCreateResult, MediaObject,
+    PROTOCOL_VERSION, RoutesChanged, RoutesEnumerateResult, SecretGetParams, methods,
 };
 use portos_jsonrpc::{BoxFuture, CallError, Handler, Limits, Peer};
 pub use portos_jsonrpc::{RpcError, error_codes};
 use serde_json::{Map, Value, json};
+use sha2::Digest as _;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 /// Host-facing services available to a started instance.
@@ -23,6 +25,8 @@ use tokio::io::{AsyncRead, AsyncWrite};
 pub struct Context {
     peer: Peer,
     instance_id: String,
+    /// The host offered a media store (`hostCapabilities.media`).
+    media: bool,
 }
 
 impl Context {
@@ -63,6 +67,36 @@ impl Context {
             .map_err(CallError::into_rpc_error)?;
         v.get("value").and_then(Value::as_str).map(str::to_owned).ok_or_else(|| RpcError::internal("malformed secret/get result"))
     }
+
+    /// Whether the host stores media for this worker.
+    #[must_use]
+    pub fn supports_media(&self) -> bool {
+        self.media
+    }
+
+    /// Stores one media object with the host (`media/create`, write,
+    /// `media/commit`) and returns it; its `url` goes in a `MediaContent`
+    /// for `responseFormat: URL`. `UNSUPPORTED` when the host has no store.
+    pub async fn store_media(&self, mime_type: &str, bytes: &[u8]) -> Result<MediaObject, RpcError> {
+        if !self.media {
+            return Err(RpcError::new(error_codes::UNSUPPORTED, "the host does not store media for this worker"));
+        }
+        let timeout = Some(Duration::from_secs(30));
+        let create =
+            MediaCreateParams { instance_id: self.instance_id.clone(), mime_type: mime_type.to_owned(), byte_length: bytes.len() as u64 };
+        let v = self.peer.request(methods::MEDIA_CREATE, json!(create), timeout).await.map_err(CallError::into_rpc_error)?;
+        let created: MediaCreateResult =
+            serde_json::from_value(v).map_err(|e| RpcError::internal(format!("malformed media/create result: {e}")))?;
+        tokio::fs::write(&created.path, bytes).await.map_err(|e| RpcError::internal(format!("cannot write the media destination: {e}")))?;
+        let sha256 = sha2::Sha256::digest(bytes).iter().fold(String::with_capacity(64), |mut s, b| {
+            use std::fmt::Write as _;
+            let _ = write!(s, "{b:02x}");
+            s
+        });
+        let commit = MediaCommitParams { instance_id: self.instance_id.clone(), media_id: created.media_id, sha256 };
+        let v = self.peer.request(methods::MEDIA_COMMIT, json!(commit), timeout).await.map_err(CallError::into_rpc_error)?;
+        serde_json::from_value(v).map_err(|e| RpcError::internal(format!("malformed media/commit result: {e}")))
+    }
 }
 
 /// Operations a plugin implements. One worker serves one instance.
@@ -95,6 +129,7 @@ pub trait Plugin: Send + Sync + 'static {
 struct State {
     initialized: bool,
     instance: Option<String>,
+    host_media: bool,
 }
 
 struct SdkHandler<P> {
@@ -160,6 +195,7 @@ impl<P: Plugin> Handler for SdkHandler<P> {
                     }
                     if let Ok(mut s) = state.lock() {
                         s.initialized = true;
+                        s.host_media = p.host_capabilities.get("media") == Some(&Value::Bool(true));
                     }
                     to_value(&InitializeResult {
                         protocol_version: PROTOCOL_VERSION,
@@ -179,7 +215,8 @@ impl<P: Plugin> Handler for SdkHandler<P> {
                             _ => s.instance = Some(p.instance_id.clone()),
                         }
                     }
-                    let ctx = Context { peer, instance_id: p.instance_id.clone() };
+                    let media = state.lock().is_ok_and(|s| s.host_media);
+                    let ctx = Context { peer, instance_id: p.instance_id.clone(), media };
                     plugin.start(ctx, p).await?;
                     Ok(json!({}))
                 }

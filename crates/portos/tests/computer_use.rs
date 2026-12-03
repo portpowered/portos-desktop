@@ -45,10 +45,23 @@ struct Mcp {
 
 impl Mcp {
     fn start(home: &Path) -> Self {
+        let mut m = Self::spawn(home, "mcp");
+        m.call("initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}));
+        m
+    }
+
+    /// `portos app-server` on stdio: the local API instead of MCP.
+    fn app_server(home: &Path) -> Self {
+        let mut m = Self::spawn(home, "app-server");
+        m.call("initialize", json!({"clientInfo": {"name": "t"}}));
+        m
+    }
+
+    fn spawn(home: &Path, command: &str) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_portos"))
             .arg("--home")
             .arg(home)
-            .arg("mcp")
+            .arg(command)
             .env("PORTOS_LOG", "warn")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -65,19 +78,23 @@ impl Mcp {
                 }
             }
         });
-        let mut m = Self { child, stdin, lines, next: 0 };
-        m.call("initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}));
-        m
+        Self { child, stdin, lines, next: 0 }
     }
 
     fn call(&mut self, method: &str, params: Value) -> Value {
+        let v = self.call_raw(method, params);
+        v["result"].clone()
+    }
+
+    /// The whole response, error included.
+    fn call_raw(&mut self, method: &str, params: Value) -> Value {
         self.next += 1;
         writeln!(self.stdin, "{}", json!({"jsonrpc": "2.0", "id": self.next, "method": method, "params": params})).unwrap();
         self.stdin.flush().unwrap();
         loop {
             let v: Value = serde_json::from_str(&self.lines.recv_timeout(Duration::from_secs(20)).unwrap()).unwrap();
             if v["id"] == self.next {
-                return v["result"].clone();
+                return v;
             }
         }
     }
@@ -281,4 +298,51 @@ allowed_apps = []
         std::thread::sleep(Duration::from_millis(50));
     };
     assert_eq!(status.code(), Some(0));
+}
+
+/// The media contract (architecture plan §10): a `URL` snapshot from the
+/// real worker process is written to the host's media store through
+/// `media/create` and `media/commit`, comes back as a `portos-media:` URL,
+/// and a local client reads it with `media/get`. Removing the instance
+/// removes its media.
+#[test]
+fn url_snapshots_are_stored_by_the_host_and_read_with_media_get() {
+    let th = TestHome::new();
+    install_computer_use(&th, "");
+    let file = th.home.instances_dir().join("computer.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(
+        &file,
+        format!(
+            "{text}allow_display_capture = true
+"
+        ),
+    )
+    .unwrap();
+    let mut s = Mcp::app_server(th.home.root());
+
+    let snapshot = |s: &mut Mcp, format: &str| {
+        let params = json!({"target": "computer/computer", "message": "snapshot/get-snapshot", "body": {"responseFormat": format}});
+        s.call_raw("message/dispatch", params)
+    };
+    let inline = snapshot(&mut s, "BASE64");
+    let inline = &inline["result"]["response"]["body"]["image"];
+    let r = snapshot(&mut s, "URL");
+    let image = &r["result"]["response"]["body"]["image"];
+    let url = image["url"].as_str().unwrap_or_else(|| panic!("no url: {r}"));
+    assert!(url.starts_with("portos-media:"), "{url}");
+    assert!(image.get("data").is_none(), "URL media is not inline: {image}");
+    assert_eq!((image["mimeType"].clone(), image["byteLength"].clone()), (json!("image/png"), inline["byteLength"].clone()));
+
+    let got = s.call_raw("media/get", json!({"mediaId": url}));
+    assert_eq!(got["result"]["data"], inline["data"], "the stored bytes are the snapshot");
+    assert_eq!(got["result"]["sha256"], image["sha256"]);
+    let objects = th.home.private_dir().join("media").join("objects");
+    assert_eq!(std::fs::read_dir(&objects).unwrap().count(), 1);
+    assert_eq!(s.call_raw("media/get", json!({"mediaId": "../grant"}))["error"]["code"], -32007);
+
+    std::fs::remove_file(&file).unwrap();
+    assert!(s.call_raw("config/apply", Value::Null)["result"].is_object());
+    assert_eq!(s.call_raw("media/get", json!({"mediaId": url}))["error"]["code"], -32007, "removed with the instance");
+    assert_eq!(std::fs::read_dir(&objects).unwrap().count(), 0);
 }

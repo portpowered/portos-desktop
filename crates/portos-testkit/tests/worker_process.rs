@@ -10,7 +10,7 @@ use std::time::Duration;
 use portos_domain::protocol::{DispatchParams, InstanceStartParams, Outcome};
 use portos_domain::{Message, MessageRef};
 use portos_jsonrpc::{Limits, RpcError, error_codes};
-use portos_plugin_host::{ProcessSpawner, SecretResolver, Spawner, Worker, WorkerError, WorkerEvent, WorkerIo, WorkerSpec};
+use portos_plugin_host::{HostServices, ProcessSpawner, SecretResolver, Spawner, Worker, WorkerError, WorkerEvent, WorkerIo, WorkerSpec};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
@@ -63,8 +63,15 @@ async fn start(
     config: Value,
 ) -> Result<(Worker, Vec<String>, mpsc::Receiver<WorkerEvent>), WorkerError> {
     let (tx, rx) = mpsc::channel(64);
-    let (w, routes) =
-        Worker::start(spawner, spec(dir.to_path_buf()), "gen-1".into(), start_params(dir, config), tx, Arc::new(NoSecrets)).await?;
+    let (w, routes) = Worker::start(
+        spawner,
+        spec(dir.to_path_buf()),
+        "gen-1".into(),
+        start_params(dir, config),
+        tx,
+        HostServices::secrets(Arc::new(NoSecrets)),
+    )
+    .await?;
     Ok((w, routes.routes.into_iter().map(|r| r.native_id).collect(), rx))
 }
 
@@ -145,6 +152,8 @@ async fn missing_executable_is_a_spawn_error() {
     let mut s = spec(dir.path().to_path_buf());
     s.program = dir.path().join("nope");
     let (tx, _rx) = mpsc::channel(4);
-    let r = Worker::start(&ProcessSpawner, s, "g".into(), start_params(dir.path(), json!({})), tx, Arc::new(NoSecrets)).await;
+    let r =
+        Worker::start(&ProcessSpawner, s, "g".into(), start_params(dir.path(), json!({})), tx, HostServices::secrets(Arc::new(NoSecrets)))
+            .await;
     assert!(matches!(r, Err(WorkerError::Spawn(_))));
 }

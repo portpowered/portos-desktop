@@ -3,7 +3,8 @@ use std::time::Duration;
 
 use portos_domain::protocol::{
     AttributesChanged, AttributesQueryParams, DispatchParams, DispatchResult, HealthResult, InitializeParams, InitializeResult,
-    InstanceRef, InstanceStartParams, PROTOCOL_VERSION, RoutesChanged, RoutesEnumerateResult, SecretGetParams, methods,
+    InstanceRef, InstanceStartParams, MediaCommitParams, MediaCreateParams, MediaCreateResult, MediaObject, PROTOCOL_VERSION,
+    RoutesChanged, RoutesEnumerateResult, SecretGetParams, methods,
 };
 use portos_jsonrpc::{BoxFuture, CallError, Handler, Peer, RpcError, error_codes};
 use serde::Serialize;
@@ -39,6 +40,32 @@ pub trait SecretResolver: Send + Sync + 'static {
     fn get(&self, instance_id: &str, name: &str) -> Result<String, RpcError>;
 }
 
+/// The host's media store for `media/create` and `media/commit`
+/// (architecture plan §10). The host has already checked the instance
+/// binding; the store checks ownership, size, type and hash. Calls may do
+/// file I/O, so they run on the blocking pool.
+pub trait MediaHost: Send + Sync + 'static {
+    fn create(&self, instance_id: &str, mime_type: &str, byte_length: u64) -> Result<MediaCreateResult, RpcError>;
+    fn commit(&self, instance_id: &str, media_id: &str, sha256: &str) -> Result<MediaObject, RpcError>;
+}
+
+/// What the host offers a worker besides the protocol itself.
+#[derive(Clone)]
+pub struct HostServices {
+    pub secrets: Arc<dyn SecretResolver>,
+    /// `None`: `hostCapabilities.media` is false and media calls are
+    /// refused.
+    pub media: Option<Arc<dyn MediaHost>>,
+}
+
+impl HostServices {
+    /// Secrets only, no media store.
+    #[must_use]
+    pub fn secrets(secrets: Arc<dyn SecretResolver>) -> Self {
+        Self { secrets, media: None }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum WorkerError {
     #[error("failed to start worker: {0}")]
@@ -68,7 +95,7 @@ impl Worker {
         generation_id: String,
         start: InstanceStartParams,
         events: mpsc::Sender<WorkerEvent>,
-        secrets: Arc<dyn SecretResolver>,
+        services: HostServices,
     ) -> Result<(Worker, RoutesEnumerateResult), WorkerError> {
         let io = spawner.spawn(&spec)?;
         let handler = Arc::new(HostHandler {
@@ -76,7 +103,8 @@ impl Worker {
             generation_id: generation_id.clone(),
             allowed_secrets: spec.allowed_secrets.clone(),
             events: events.clone(),
-            secrets,
+            secrets: services.secrets,
+            media: services.media.clone(),
         });
         let peer = Peer::spawn(io.reader, io.writer, "host", handler, spec.limits);
         tokio::spawn({
@@ -88,7 +116,7 @@ impl Worker {
             }
         });
         let mut process = io.process;
-        match handshake(&peer, &spec, &generation_id, start).await {
+        match handshake(&peer, &spec, &generation_id, start, services.media.is_some()).await {
             Ok((init, routes)) => Ok((
                 Worker { instance_id: spec.instance_id.clone(), generation_id, peer, process: Mutex::new(process), init, spec },
                 routes,
@@ -186,11 +214,12 @@ async fn handshake(
     spec: &WorkerSpec,
     generation_id: &str,
     start: InstanceStartParams,
+    media: bool,
 ) -> Result<(InitializeResult, RoutesEnumerateResult), WorkerError> {
     let timeout = spec.startup_timeout;
     let mut caps = Map::new();
     caps.insert("secrets".into(), Value::Bool(!spec.allowed_secrets.is_empty()));
-    caps.insert("media".into(), Value::Bool(false));
+    caps.insert("media".into(), Value::Bool(media));
     let init_params = InitializeParams {
         supported_protocol_versions: vec![PROTOCOL_VERSION],
         host_version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -233,6 +262,7 @@ struct HostHandler {
     allowed_secrets: Vec<String>,
     events: mpsc::Sender<WorkerEvent>,
     secrets: Arc<dyn SecretResolver>,
+    media: Option<Arc<dyn MediaHost>>,
 }
 
 impl HostHandler {
@@ -245,8 +275,43 @@ impl HostHandler {
     }
 }
 
+impl HostHandler {
+    fn media_request(&self, method: String, params: Value) -> BoxFuture<Result<Value, RpcError>> {
+        let Some(media) = self.media.clone() else {
+            return Box::pin(async { Err(RpcError::new(error_codes::UNSUPPORTED, "this host has no media store")) });
+        };
+        let instance_id = self.instance_id.clone();
+        Box::pin(async move {
+            let run = move || -> Result<Value, RpcError> {
+                let invalid = |e: serde_json::Error| RpcError::invalid_params(e.to_string());
+                let denied = |claimed: &str| {
+                    RpcError::new(error_codes::DENIED, format!("worker is bound to instance {instance_id:?}, not {claimed:?}"))
+                };
+                if method == methods::MEDIA_CREATE {
+                    let p: MediaCreateParams = serde_json::from_value(params).map_err(invalid)?;
+                    if p.instance_id != instance_id {
+                        return Err(denied(&p.instance_id));
+                    }
+                    serde_json::to_value(media.create(&p.instance_id, &p.mime_type, p.byte_length)?)
+                } else {
+                    let p: MediaCommitParams = serde_json::from_value(params).map_err(invalid)?;
+                    if p.instance_id != instance_id {
+                        return Err(denied(&p.instance_id));
+                    }
+                    serde_json::to_value(media.commit(&p.instance_id, &p.media_id, &p.sha256)?)
+                }
+                .map_err(|e| RpcError::internal(e.to_string()))
+            };
+            tokio::task::spawn_blocking(run).await.map_err(|e| RpcError::internal(format!("media store task failed: {e}")))?
+        })
+    }
+}
+
 impl Handler for HostHandler {
     fn request(&self, _peer: Peer, method: String, params: Value) -> BoxFuture<Result<Value, RpcError>> {
+        if method == methods::MEDIA_CREATE || method == methods::MEDIA_COMMIT {
+            return self.media_request(method, params);
+        }
         let result = match method.as_str() {
             methods::SECRET_GET => {
                 serde_json::from_value::<SecretGetParams>(params).map_err(|e| RpcError::invalid_params(e.to_string())).and_then(|p| {
@@ -325,6 +390,51 @@ mod tests {
             allowed_secrets: vec!["api-key".into()],
             events,
             secrets: Arc::new(EchoSecrets),
+            media: None,
+        }
+    }
+
+    /// Records whose media calls reach the store.
+    struct EchoMedia;
+    impl MediaHost for EchoMedia {
+        fn create(&self, instance_id: &str, mime_type: &str, byte_length: u64) -> Result<MediaCreateResult, RpcError> {
+            Ok(MediaCreateResult { media_id: format!("{instance_id}-{mime_type}-{byte_length}"), path: "p".into() })
+        }
+        fn commit(&self, instance_id: &str, media_id: &str, sha256: &str) -> Result<MediaObject, RpcError> {
+            Ok(MediaObject {
+                media_id: format!("{instance_id}:{media_id}"),
+                mime_type: "image/png".into(),
+                byte_length: 1,
+                sha256: sha256.into(),
+                url: "portos-media:x".into(),
+                expires_at: 0,
+            })
+        }
+    }
+
+    async fn media_call(h: &HostHandler, method: &str, params: Value) -> Result<Value, RpcError> {
+        let (r, w) = tokio::io::duplex(64);
+        let peer = Peer::spawn(r, w, "test", Arc::new(portos_jsonrpc::NoopHandler), portos_jsonrpc::Limits::default());
+        h.request(peer, method.to_owned(), params).await
+    }
+
+    /// Media calls are bound to the worker's instance, and refused when
+    /// the host offers no media store.
+    #[tokio::test]
+    async fn media_requests_are_bound_to_the_instance() {
+        let create = json!({"instanceId": "a", "mimeType": "image/png", "byteLength": 3});
+        let err = media_call(&handler(), methods::MEDIA_CREATE, create.clone()).await.unwrap_err();
+        assert_eq!(err.kind(), Some("UNSUPPORTED"), "{err:?}");
+
+        let h = HostHandler { media: Some(Arc::new(EchoMedia)), ..handler() };
+        assert_eq!(media_call(&h, methods::MEDIA_CREATE, create).await.unwrap()["mediaId"], "a-image/png-3");
+        let commit = json!({"instanceId": "a", "mediaId": "m", "sha256": "00"});
+        assert_eq!(media_call(&h, methods::MEDIA_COMMIT, commit).await.unwrap()["mediaId"], "a:m");
+        for method in [methods::MEDIA_CREATE, methods::MEDIA_COMMIT] {
+            let other = json!({"instanceId": "b", "mimeType": "image/png", "byteLength": 3, "mediaId": "m", "sha256": "00"});
+            assert_eq!(media_call(&h, method, other).await.unwrap_err().kind(), Some("DENIED"), "{method}");
+            let malformed = json!({"instanceId": "a"});
+            assert_eq!(media_call(&h, method, malformed).await.unwrap_err().code, error_codes::INVALID_PARAMS, "{method}");
         }
     }
 

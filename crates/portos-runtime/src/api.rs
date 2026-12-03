@@ -81,6 +81,18 @@ impl LocalApi {
                 Ok(json!(rt.dispatch(&p.target, mref, body, origin, p.timeout_ms).await?))
             }
             m if m.starts_with("cloud/") => self.cloud(m, params).await,
+            // A media object a worker stored (`portos-media:<id>` in a
+            // `MediaContent` with `responseFormat: URL`).
+            "media/get" => {
+                let p: MediaGetParams = parse(params)?;
+                let store = rt.media().ok_or_else(|| RpcError::new(error_codes::UNSUPPORTED, "this runtime has no media store"))?.clone();
+                let (object, bytes) = tokio::task::spawn_blocking(move || store.get(&p.media_id))
+                    .await
+                    .map_err(|e| RpcError::internal(format!("media store task failed: {e}")))??;
+                let mut v = serde_json::to_value(object).map_err(|e| RpcError::internal(e.to_string()))?;
+                v["data"] = json!(base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes));
+                Ok(v)
+            }
             other => Err(RpcError::method_not_found(other)),
         }
     }
@@ -177,6 +189,13 @@ fn issues_json(issues: &portos_config::ConfigIssues) -> Value {
 
 fn config_error(issues: portos_config::ConfigIssues) -> RpcError {
     RpcError::new(error_codes::INVALID_CONFIG, "configuration is invalid; nothing was changed").with_data("issues", issues_json(&issues))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MediaGetParams {
+    /// The ID or its `portos-media:` URL.
+    media_id: String,
 }
 
 #[derive(Deserialize)]

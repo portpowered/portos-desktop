@@ -258,6 +258,7 @@ The protocol is newline-delimited JSON-RPC 2.0, one message per line, with a 1 M
 | `endpoints/get` | `{target}` | `{route}` |
 | `attributes/query` | `{target}` | `{route, attributes}` |
 | `message/dispatch` | `{target, message: "power/turn-off[@1.0]", body?, timeoutMs?, origin?}` | dispatch outcome |
+| `media/get` | `{mediaId}` (the ID or its `portos-media:` URL) | `{mediaId, mimeType, byteLength, sha256, url, expiresAt, data}` with `data` in base64. A plugin returns a `portos-media:` URL instead of inline data when asked for `responseFormat: "URL"`, for example `snapshot/get-snapshot`. Objects live in the home's `private/media/` for 15 minutes and only as long as the runtime that stored them; `NOT_FOUND` once expired, after a restart, or when the instance was removed |
 | `cloud/status` | — | `{linked, state}`, and `scope` and `accessTokenExpiresAt` when linked. While a `cloud/link` waits for approval, `state` is `linking` with the same fields `cloud/link` returned; after a link failed, `lastLinkError` is the error. On a daemon or embedded app-server, a linked home also has `connection`: `online`, `connecting`, `offline`, `disabled`, `refused` or `revoked` |
 | `cloud/unlink` | — | `{linked: false, wasLinked, revokedAtServer}`; `revokedAtServer` is `true` only when Port OS Cloud confirmed the revocation. A link still waiting for approval is abandoned first |
 | `cloud/publication/update` | `{instance, publish}` | `{instance, publish, changed}`; sets `[cloud] publish` in the instance file and applies it when the instance is running |

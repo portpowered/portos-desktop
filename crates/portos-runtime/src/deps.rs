@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use portos_config::Home;
 use portos_domain::validate_name;
 use portos_jsonrpc::{RpcError, error_codes};
-use portos_plugin_host::{ProcessSpawner, SecretResolver, Spawner};
+use portos_plugin_host::{HostServices, MediaHost, ProcessSpawner, SecretResolver, Spawner};
 
 /// Generates generation and dispatch IDs.
 pub trait IdSource: Send + Sync + 'static {
@@ -72,11 +72,40 @@ pub struct RuntimeDeps {
     pub spawner: Arc<dyn Spawner>,
     pub secrets: Arc<dyn SecretResolver>,
     pub ids: Arc<dyn IdSource>,
+    /// The media store workers write images into (`media/create`); `None`
+    /// offers workers no media.
+    pub media: Option<Arc<portos_media::MediaStore>>,
 }
 
 impl RuntimeDeps {
     #[must_use]
     pub fn production(home: &Home) -> Self {
-        Self { spawner: Arc::new(ProcessSpawner), secrets: Arc::new(FileSecrets::new(home)), ids: Arc::new(UuidIds) }
+        let media = match portos_media::MediaStore::open(home.private_dir().join("media"), portos_media::Limits::default()) {
+            Ok(store) => Some(Arc::new(store)),
+            Err(e) => {
+                tracing::warn!("media store unavailable; workers get no media: {e}");
+                None
+            }
+        };
+        Self { spawner: Arc::new(ProcessSpawner), secrets: Arc::new(FileSecrets::new(home)), ids: Arc::new(UuidIds), media }
+    }
+
+    /// What a worker is offered.
+    #[must_use]
+    pub fn host_services(&self) -> HostServices {
+        HostServices { secrets: self.secrets.clone(), media: self.media.clone().map(|m| Arc::new(StoreHost(m)) as Arc<dyn MediaHost>) }
+    }
+}
+
+/// [`portos_media::MediaStore`] as the plugin host's [`MediaHost`].
+struct StoreHost(Arc<portos_media::MediaStore>);
+
+impl MediaHost for StoreHost {
+    fn create(&self, instance_id: &str, mime_type: &str, byte_length: u64) -> Result<portos_domain::protocol::MediaCreateResult, RpcError> {
+        self.0.create(instance_id, mime_type, byte_length)
+    }
+
+    fn commit(&self, instance_id: &str, media_id: &str, sha256: &str) -> Result<portos_domain::protocol::MediaObject, RpcError> {
+        self.0.commit(instance_id, media_id, sha256)
     }
 }
