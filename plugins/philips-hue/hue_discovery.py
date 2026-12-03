@@ -131,6 +131,31 @@ def bridges_from(records: List[Record]) -> List[Dict[str, str]]:
     return found
 
 
+def local_addresses() -> List[str]:
+    """This computer's IPv4 addresses, other than loopback."""
+    try:
+        infos = socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)
+    except OSError:
+        return []
+    return sorted({str(info[4][0]) for info in infos if not str(info[4][0]).startswith("127.")})
+
+
+def send_query(sock: socket.socket, query: bytes, address: Tuple[str, int]) -> None:
+    """Sends the query out of every interface. A multicast datagram leaves
+    by one interface only, and with several (a VPN, or the virtual adapters
+    of WSL or a VM) the default is often not the one on the home network."""
+    sent = False
+    for local in local_addresses() if address == MDNS_ADDRESS else []:
+        try:
+            sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(local))
+            sock.sendto(query, address)
+            sent = True
+        except OSError:
+            continue
+    if not sent:
+        sock.sendto(query, address)
+
+
 def discover(timeout: float = 3.0, address: Tuple[str, int] = MDNS_ADDRESS) -> List[Dict[str, str]]:
     """Asks for Hue bridges and collects answers until ``timeout`` passes.
 
@@ -142,7 +167,7 @@ def discover(timeout: float = 3.0, address: Tuple[str, int] = MDNS_ADDRESS) -> L
     try:
         sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 255)
         sock.bind(("", 0))
-        sock.sendto(build_query(query_id), address)
+        send_query(sock, build_query(query_id), address)
         deadline = time.monotonic() + timeout
         bridges: Dict[str, Dict[str, str]] = {}
         while True:

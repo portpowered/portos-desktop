@@ -28,7 +28,7 @@ Standard JSON-RPC errors carry no `data.type`. Invalid parameters (-32602) exit 
 The instance, helper or device that should handle the request is not running or cannot be reached. Nothing was sent.
 
 - `portos instances list` shows each instance's status. An instance that failed to start is listed with the reason, and `portos doctor` reports missing keys and invalid settings.
-- Reasons: [`SESSION_UNAVAILABLE`](#session_unavailable), [`BRIDGE_UNREACHABLE`](#bridge_unreachable), [`CLOUD_UNREACHABLE`](#cloud_unreachable), [`CLOUD_REJECTED`](#cloud_rejected), [`UPDATE_SOURCE_UNREACHABLE`](#update_source_unreachable).
+- Reasons: [`SESSION_UNAVAILABLE`](#session_unavailable), [`BRIDGE_UNREACHABLE`](#bridge_unreachable), [`DEVICE_UNREACHABLE`](#device_unreachable), [`CLOUD_UNREACHABLE`](#cloud_unreachable), [`CLOUD_REJECTED`](#cloud_rejected), [`UPDATE_SOURCE_UNREACHABLE`](#update_source_unreachable).
 
 ### `OVERLOADED`
 
@@ -82,7 +82,7 @@ Reasons: [`UNSUPPORTED_OPERATION`](#unsupported_operation), [`BACKEND_UNAVAILABL
 
 The request no longer matches the current state. From the CLI, this usually means a device name matched several routes. The message lists the candidates; pass a route ID instead.
 
-Reasons: [`STALE_OBSERVATION`](#stale_observation), [`DUPLICATE_COMMAND`](#duplicate_command), [`ALREADY_LINKED`](#already_linked), [`INSTANCE_DISABLED`](#instance_disabled), [`INSTANCE_EXISTS`](#instance_exists), [`PLUGIN_IN_USE`](#plugin_in_use), [`PLUGIN_INSTALLED`](#plugin_installed).
+Reasons: [`STALE_OBSERVATION`](#stale_observation), [`DUPLICATE_COMMAND`](#duplicate_command), [`ALREADY_LINKED`](#already_linked), [`INSTANCE_DISABLED`](#instance_disabled), [`INSTANCE_EXISTS`](#instance_exists), [`PLUGIN_IN_USE`](#plugin_in_use), [`PLUGIN_INSTALLED`](#plugin_installed), [`NO_MEDIA_SESSION`](#no_media_session).
 
 ## Reasons
 
@@ -289,3 +289,19 @@ Type `UNAVAILABLE`. The plugin could not connect to `bridge_host`. Nothing was s
 #### `PARTIAL`
 
 Type `OUTCOME_UNKNOWN`. The bridge applied part of the change, for example the brightness but not the color. Read the light's state before you retry.
+
+### Google Cast
+
+These come from the [Google Cast plugin](../guides/google-cast.md#troubleshooting).
+
+#### `DEVICE_UNREACHABLE`
+
+Type `UNAVAILABLE`. The plugin could not connect to the Cast device: it is off, asleep without network standby, or has a new address. Nothing was sent.
+
+#### `NO_MEDIA_SESSION`
+
+Type `CONFLICT`. `play` or `pause` was sent while nothing plays on the device. Nothing was sent to it.
+
+#### Refusals from the device
+
+When a Cast device refuses a command, the reason is the device's own refusal type, such as `INVALID_REQUEST`, `LAUNCH_ERROR` or `LOAD_FAILED`, with type `UNAVAILABLE`; the device changed nothing. `INVALID_PLAYER_STATE` comes with type `CONFLICT`: the player could not do that in its current state, for example pausing while it loads.

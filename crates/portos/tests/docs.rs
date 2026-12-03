@@ -354,6 +354,9 @@ fn install_plugin(th: &TestHome, plugin: &str) -> Result<(), String> {
         "philips-hue" => {
             th.install_philips_hue();
         }
+        "google-cast" => {
+            th.install_python_plugin("plugins/google-cast", "google-cast", "0.1.0");
+        }
         other => return Err(format!("uses plugin `{other}`, which this test does not know how to install; add it to install_plugin")),
     }
     Ok(())
@@ -536,14 +539,14 @@ fn shell_words(line: &str) -> Result<(Vec<String>, Option<String>), String> {
 ///   guide says "add this to `portos.toml`".
 ///
 /// The working directory holds `sdk/python/portos_sdk` and
-/// `plugins/philips-hue` from this repository, and `./computer-use`, a
+/// `plugins/philips-hue` and `plugins/google-cast` from this repository, and `./computer-use`, a
 /// release of the bundled plugin with its fake backend.
 fn run_walkthrough(blocks: &[&Block]) -> Result<usize, String> {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     let work = dir.path().join("work");
     install_plugin_release(&work.join("computer-use"));
-    for path in ["sdk/python/portos_sdk", "plugins/philips-hue"] {
+    for path in ["sdk/python/portos_sdk", "plugins/philips-hue", "plugins/google-cast"] {
         copy_tree(&repo().join(path), &work.join(path));
     }
     let squash = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");

@@ -91,7 +91,7 @@ portos devices show computer
 portos devices control computer computer-use start-session
 ```
 
-To control Philips Hue lights, follow [the Hue guide](philips-hue.md): install the `philips-hue` plugin, pair with the bridge, and run `portos devices control "Living room" power turn-off`.
+To control Philips Hue lights, follow [the Hue guide](philips-hue.md): install the `philips-hue` plugin, pair with the bridge, and run `portos devices control "Living room" power turn-off`. For a Chromecast or another Google Cast device, follow [the Google Cast guide](google-cast.md): there is nothing to pair.
 
 ## Daemon or one-shot
 
@@ -175,7 +175,7 @@ Global options work with every command:
 | 4 | `--no-ephemeral` was given and no daemon is running | Start `portos daemon`. |
 | 5 | Another runtime owns the home (or a daemon is already running) | Use the running daemon, or stop it first. |
 | 6 | The command was sent but its outcome is unknown | The device may have acted. Check its state before retrying. |
-| 7 | No device matched the target, or the name matched several; or `portos cloud link` on a computer that is already linked; or `portos update` found no release, or no archive for this platform (on a channel: HTTP 404) | Use `portos devices list` and pass a route ID; to link again, run `portos cloud unlink` first. |
+| 7 | No device matched the target, or the name matched several, or the device's state conflicts with the command (`CONFLICT`, such as pausing with nothing playing); or `portos cloud link` on a computer that is already linked; or `portos update` found no release, or no archive for this platform (on a channel: HTTP 404) | Use `portos devices list` and pass a route ID; to link again, run `portos cloud unlink` first. |
 | 8 | Policy refused the command, or `portos update` refused a release it could not verify or an install an installer owns | See [Policy](#policy) and the `UPDATE_*` reasons in the [error reference](../reference/errors.md#updates). |
 
 The local API, `portos app-server` and plugins return the underlying typed error. The [error reference](../reference/errors.md) explains each `data.type` and `data.reason`, and what to do about it.

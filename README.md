@@ -50,7 +50,7 @@ portos plugin install philips-hue
 
 - **Get started:** [install the CLI archive](docs/guides/install-cli-archive.md), then the [CLI guide](docs/guides/cli.md): commands, exit codes, the daemon and policy.
 - **Run it:** [as a daemon or service](docs/guides/run-as-daemon.md), [embedded in another program](docs/guides/embed-app-server.md), or [from Codex or Claude Code](docs/guides/local-mcp-codex-claude.md) over local MCP.
-- **Connect devices:** the [Philips Hue guide](docs/guides/philips-hue.md) sets up local control of Hue lights (until packaged plugins arrive it installs the plugin from this repository); to connect your own devices, [write a plugin in Python](docs/guides/plugin-authoring.md).
+- **Connect devices:** the [Philips Hue guide](docs/guides/philips-hue.md) sets up local control of Hue lights, and the [Google Cast guide](docs/guides/google-cast.md) local control of Chromecasts and other Cast devices (until packaged plugins arrive, both install the plugin from this repository); to connect your own devices, [write a plugin in Python](docs/guides/plugin-authoring.md).
 - **Port OS Cloud:** [link this computer to your account](docs/guides/connect-to-port-os.md).
 - **Keep it running:** [upgrade](docs/guides/upgrade.md), [troubleshoot](docs/guides/troubleshooting.md), and before removing it, read [uninstalling and your data](docs/guides/uninstall-and-data.md).
 - **How it works:** [overview](docs/how-it-works/overview.md), [plugins](docs/how-it-works/plugins.md), [configuration](docs/how-it-works/configuration.md), [the cloud connection](docs/how-it-works/cloud-connection.md) and [computer use](docs/how-it-works/computer-use.md).

@@ -1,0 +1,301 @@
+"""L3: the Google Cast plugin against a fake Cast device (test plan, M7).
+
+Runs ``plugins/google-cast/worker.py`` as a real subprocess with the SDK
+vendored beside it, drives it over stdio the way the host does, and checks
+what reached the fake device over TLS. Standard library only:
+
+    python -m unittest discover -s tests/python
+"""
+
+import json
+import os
+import queue
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+PLUGIN = REPO / "plugins" / "google-cast"
+SDK = REPO / "sdk" / "python" / "portos_sdk"
+sys.path.insert(0, str(REPO / "tests" / "fixtures" / "cast-device"))
+sys.path.insert(0, str(PLUGIN))
+# Importing from the plugin directory must not leave bytecode in it: the
+# directory is what gets installed and signed.
+sys.dont_write_bytecode = True
+
+import cast_discovery  # noqa: E402
+from fake_cast import RECEIVER, MEDIA, FakeCast, FakeResponder  # noqa: E402
+
+PREFIX = "port1/systems/zero/capability-interfaces/"
+
+
+class Worker:
+    """The Cast worker process, driven the way the host drives it."""
+
+    def __init__(self, test):
+        self.dir = Path(tempfile.mkdtemp())
+        test.addCleanup(shutil.rmtree, self.dir, True)
+        plugin = self.dir / "plugin"
+        shutil.copytree(PLUGIN, plugin, ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(SDK, plugin / "portos_sdk", ignore=shutil.ignore_patterns("__pycache__"))
+        self.data = self.dir / "data"
+        self.data.mkdir()
+        env = {k: v for k, v in os.environ.items() if not k.startswith("PYTHON")}
+        self.proc = subprocess.Popen(
+            [sys.executable, "-E", "-s", "-B", str(plugin / "worker.py")],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            cwd=self.data,
+            env=env,
+        )
+        test.addCleanup(self.close)
+        self.frames: "queue.Queue[dict]" = queue.Queue()
+        self.notifications = []
+        self.next_id = 0
+        self.reader = threading.Thread(target=self._read, daemon=True)
+        self.reader.start()
+
+    def _read(self):
+        for line in self.proc.stdout:
+            self.frames.put(json.loads(line))
+        self.frames.put({"closed": True})
+
+    def close(self):
+        if self.proc.poll() is None:
+            self.proc.kill()
+        self.proc.wait(10)
+        self.reader.join(10)
+        for stream in (self.proc.stdin, self.proc.stdout, self.proc.stderr):
+            stream.close()
+
+    def send(self, frame):
+        self.proc.stdin.write(json.dumps(frame).encode() + b"\n")
+        self.proc.stdin.flush()
+
+    def _next(self, deadline):
+        try:
+            frame = self.frames.get(timeout=max(0.0, deadline - time.monotonic()))
+        except queue.Empty:
+            raise AssertionError("timed out waiting for the worker") from None
+        if frame.get("closed"):
+            raise AssertionError("worker closed stdout: " + self.proc.stderr.read().decode())
+        return frame
+
+    def call(self, method, params=None):
+        self.next_id += 1
+        self.send({"jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params})
+        deadline = time.monotonic() + 20
+        while True:
+            frame = self._next(deadline)
+            if frame.get("id") == self.next_id and "method" not in frame:
+                return frame
+            self.notifications.append(frame)
+
+    def notification(self, method, deadline_s=10):
+        deadline = time.monotonic() + deadline_s
+        while True:
+            for i, frame in enumerate(self.notifications):
+                if frame.get("method") == method:
+                    return self.notifications.pop(i)
+            self.notifications.append(self._next(deadline))
+
+    def start(self, config):
+        init = self.call("initialize", {"supportedProtocolVersions": [1], "hostVersion": "test", "generationId": "g1"})
+        assert init["result"]["protocolVersion"] == 1, init
+        params = {"instanceId": "cast", "configRevision": "sha256:x", "dataDirectory": str(self.data), "config": config}
+        return self.call("instance/start", params)
+
+    def routes(self):
+        return {r["nativeId"]: r for r in self.call("routes/enumerate", {"instanceId": "cast"})["result"]["routes"]}
+
+    def dispatch(self, native, ref, body=None):
+        interface, name = ref.split("/")
+        msg = {"header": {"namespace": PREFIX + interface, "name": name, "version": "1.0"}, "body": body or {}}
+        params = {"instanceId": "cast", "localRouteId": native, "dispatchId": "d1", "timeoutMs": 5000, "message": msg}
+        return self.call("message/dispatch", params)
+
+
+class CastTests(unittest.TestCase):
+    def device(self, **kwargs):
+        device = FakeCast(**kwargs).start()
+        self.addCleanup(device.stop)
+        return device
+
+    def started(self, *devices):
+        w = Worker(self)
+        result = w.start({"hosts": [d.host for d in devices], "poll_interval_ms": 0, "request_timeout_ms": 3000})
+        self.assertEqual(result.get("result"), {}, result)
+        routes = w.routes()
+        self.assertEqual(len(routes), len(devices))
+        return w, list(routes)
+
+    def ok(self, reply):
+        self.assertEqual(reply.get("result"), {"outcome": "completed"}, reply)
+
+    def error(self, reply):
+        self.assertIn("error", reply, reply)
+        error = reply["error"]
+        if error["code"] == -32602:  # Standard JSON-RPC: no typed data.
+            return "INVALID_PARAMS", None
+        return error["data"]["type"], error["data"].get("reason")
+
+    def commands(self, device, namespace=None):
+        return [(ns, p) for ns, p in device.commands if namespace in (None, ns)]
+
+    def test_a_device_becomes_a_speaker_and_media_player_route(self):
+        tv = self.device(volume=0.25)
+        w, [native] = self.started(tv)
+        route = w.routes()[native]
+        self.assertEqual([i["name"][len(PREFIX) :] for i in route["interfaces"]], ["media-player", "speaker"])
+        self.assertEqual(route["availability"], "ready")
+        self.assertEqual(
+            route["attributes"],
+            {"volume": {"value": 25}, "muted": {"value": False}, "playback-state": {"value": "STOPPED"}, "now-playing": {"active": False}},
+        )
+        self.assertEqual(tv.commands, [], "reading changes nothing")
+
+    def test_volume_and_mute_reach_the_device_and_report_attributes(self):
+        tv = self.device(volume=0.25)
+        w, [native] = self.started(tv)
+        self.ok(w.dispatch(native, "speaker/set-volume", {"volume": 40}))
+        self.assertEqual(tv.volume["level"], 0.4)
+        changed = w.notification("attributes/changed")["params"]
+        self.assertEqual((changed["nativeId"], changed["attributes"]["volume"]), (native, {"value": 40}))
+        self.ok(w.dispatch(native, "speaker/adjust-volume", {"volumeDelta": -10}))
+        self.assertAlmostEqual(tv.volume["level"], 0.3)
+        self.ok(w.dispatch(native, "speaker/adjust-volume", {"volumeDelta": 90}))
+        self.assertEqual(tv.volume["level"], 1.0)
+        self.ok(w.dispatch(native, "speaker/set-mute", {"mute": True}))
+        self.assertTrue(tv.volume["muted"])
+        self.assertEqual([p["volume"] for _, p in self.commands(tv, RECEIVER)][-1], {"muted": True})
+        attrs = w.call("attributes/query", {"instanceId": "cast", "nativeId": native})["result"]["attributes"]
+        self.assertEqual((attrs["volume"], attrs["muted"]), ({"value": 100}, {"value": True}))
+        self.assertEqual(self.error(w.dispatch(native, "speaker/set-volume", {"volume": 101}))[0], "INVALID_PARAMS")
+        self.assertEqual(self.error(w.dispatch(native, "speaker/set-mute", {"mute": "yes"}))[0], "INVALID_PARAMS")
+
+    def test_a_fixed_volume_device_is_no_speaker(self):
+        tv = self.device(fixed_volume=True)
+        w, [native] = self.started(tv)
+        self.assertEqual([i["name"][len(PREFIX) :] for i in w.routes()[native]["interfaces"]], ["media-player"])
+        self.assertEqual(self.error(w.dispatch(native, "speaker/set-volume", {"volume": 10}))[0], "UNSUPPORTED")
+        self.assertEqual(tv.commands, [])
+
+    def test_playback_of_an_app_started_elsewhere(self):
+        tv = self.device()
+        tv.run_app(media_state="PLAYING", title="A video")
+        w, [native] = self.started(tv)
+        attrs = w.routes()[native]["attributes"]
+        self.assertEqual(attrs["playback-state"], {"value": "PLAYING"})
+        self.assertEqual(attrs["now-playing"], {"active": True, "appId": "233637DE", "name": "A video", "positionMs": 12500})
+        self.ok(w.dispatch(native, "media-player/pause"))
+        self.assertEqual(self.commands(tv, MEDIA)[-1][1], {"type": "PAUSE", "mediaSessionId": 7})
+        self.assertEqual(w.notification("attributes/changed")["params"]["attributes"]["playback-state"], {"value": "PAUSED"})
+        self.ok(w.dispatch(native, "media-player/play"))
+        self.assertEqual(tv.media["playerState"], "PLAYING")
+        self.ok(w.dispatch(native, "media-player/stop"))
+        self.assertEqual(self.commands(tv, MEDIA)[-1][1], {"type": "STOP", "mediaSessionId": 7})
+        self.assertIsNone(tv.media)
+
+    def test_play_and_pause_with_nothing_playing_change_nothing(self):
+        tv = self.device()
+        w, [native] = self.started(tv)
+        self.assertEqual(self.error(w.dispatch(native, "media-player/pause")), ("CONFLICT", "NO_MEDIA_SESSION"))
+        self.assertEqual(self.error(w.dispatch(native, "media-player/play")), ("CONFLICT", "NO_MEDIA_SESSION"))
+        self.ok(w.dispatch(native, "media-player/stop"))
+        self.assertEqual(tv.commands, [])
+
+    def test_stop_ends_an_app_without_a_media_session(self):
+        tv = self.device()
+        tv.run_app(app_id="ABCD1234", name="A game", media_state=None)
+        w, [native] = self.started(tv)
+        self.assertEqual(w.routes()[native]["attributes"]["now-playing"], {"active": True, "appId": "ABCD1234", "name": "A game"})
+        self.ok(w.dispatch(native, "media-player/stop"))
+        self.assertEqual(tv.commands, [(RECEIVER, {"type": "STOP", "sessionId": "session-ABCD1234"})])
+        self.assertIsNone(tv.app)
+
+    def test_play_uri_loads_https_media_on_the_default_receiver(self):
+        tv = self.device()
+        w, [native] = self.started(tv)
+        for bad in ({"uri": "http://example.com/a.mp3"}, {"uri": "https://user:pw@example.com/a.mp3"}, {"uri": "https://example.com/a.mp3", "sourceType": "TAPE"}, {}):
+            self.assertEqual(self.error(w.dispatch(native, "media-player/play-uri", bad))[0], "INVALID_PARAMS", bad)
+        self.assertEqual(tv.commands, [])
+        self.ok(w.dispatch(native, "media-player/play-uri", {"uri": "https://example.com/song.mp3", "title": "A song", "offsetInMilliseconds": 1500}))
+        (_, launch), (_, load) = tv.commands
+        self.assertEqual(launch, {"type": "LAUNCH", "appId": "CC1AD845"})
+        self.assertEqual(load["type"], "LOAD")
+        self.assertEqual(
+            load["media"],
+            {"contentId": "https://example.com/song.mp3", "contentType": "audio/mpeg", "streamType": "BUFFERED", "metadata": {"metadataType": 0, "title": "A song"}},
+        )
+        self.assertEqual((load["autoplay"], load["currentTime"]), (True, 1.5))
+        self.assertEqual(w.routes()[native]["attributes"]["now-playing"]["name"], "A song")
+        # A second URI reuses the running receiver.
+        self.ok(w.dispatch(native, "media-player/play-uri", {"uri": "https://example.com/radio", "sourceType": "LIVE_STREAM"}))
+        self.assertEqual([p["type"] for _, p in tv.commands], ["LAUNCH", "LOAD", "LOAD"])
+        self.assertEqual(tv.commands[-1][1]["media"]["streamType"], "LIVE")
+
+    def test_a_refused_command_changed_nothing_and_a_lost_answer_is_outcome_unknown(self):
+        tv = self.device()
+        w, [native] = self.started(tv)
+        tv.refuse_next = "INVALID_REQUEST"
+        self.assertEqual(self.error(w.dispatch(native, "speaker/set-volume", {"volume": 10})), ("UNAVAILABLE", "INVALID_REQUEST"))
+        tv.drop_next = True
+        self.assertEqual(self.error(w.dispatch(native, "speaker/set-volume", {"volume": 10}))[0], "OUTCOME_UNKNOWN")
+
+    def test_an_unreachable_device_is_unavailable(self):
+        tv = self.device()
+        w, [native] = self.started(tv)
+        tv.stop()
+        self.assertEqual(self.error(w.dispatch(native, "speaker/set-volume", {"volume": 10})), ("UNAVAILABLE", "DEVICE_UNREACHABLE"))
+        self.assertEqual(w.routes()[native]["availability"], "unavailable")
+        self.assertEqual(self.error(w.call("attributes/query", {"instanceId": "cast", "nativeId": native}))[0], "UNAVAILABLE")
+
+    def test_two_devices_are_two_routes(self):
+        a, b = self.device(volume=0.1), self.device(volume=0.9)
+        w, natives = self.started(a, b)
+        volumes = sorted(r["attributes"]["volume"]["value"] for r in w.routes().values())
+        self.assertEqual(volumes, [10, 90])
+        self.assertEqual(self.error(w.dispatch("no-such-device", "media-player/stop"))[0], "NOT_FOUND")
+
+    def test_bad_hosts_are_invalid_config(self):
+        w = Worker(self)
+        reply = w.start({"hosts": "192.168.1.30"})
+        self.assertEqual(reply["error"]["data"]["type"], "INVALID_CONFIG", reply)
+
+
+class DiscoveryTests(unittest.TestCase):
+    def test_devices_answering_mdns_are_found_once_each(self):
+        responder = FakeResponder(
+            [("5fbcb5064e9bb44467f9b9657e048126", "192.168.1.71", 8009, "Living Room TV", "Smart TV"), ("2d87", "192.168.1.75", 32123, "Office group", "Google Cast Group")]
+        ).start()
+        self.addCleanup(responder.stop)
+        found = cast_discovery.discover(timeout=1.0, address=responder.address)
+        self.assertEqual(
+            found,
+            [
+                {"address": "192.168.1.71", "port": 8009, "id": "5fbcb5064e9bb44467f9b9657e048126", "name": "Living Room TV", "model": "Smart TV"},
+                {"address": "192.168.1.75", "port": 32123, "id": "2d87", "name": "Office group", "model": "Google Cast Group"},
+            ],
+        )
+
+    def test_a_lost_query_is_asked_again(self):
+        responder = FakeResponder([("abc", "192.168.1.71", 8009, "Living Room TV", "Smart TV")], ignore=1).start()
+        self.addCleanup(responder.stop)
+        found = cast_discovery.discover(timeout=1.8, address=responder.address)
+        self.assertEqual([d["name"] for d in found], ["Living Room TV"])
+        self.assertGreaterEqual(responder.queries, 2)
+
+    def test_nothing_answering_is_an_empty_list(self):
+        responder = FakeResponder([]).start()
+        self.addCleanup(responder.stop)
+        self.assertEqual(cast_discovery.discover(timeout=0.5, address=responder.address), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

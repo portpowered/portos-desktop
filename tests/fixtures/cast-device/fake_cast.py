@@ -1,0 +1,292 @@
+"""A fake Google Cast device for the google-cast plugin tests: a TLS server
+on a loopback port that speaks enough CASTV2 for a sender (receiver status,
+volume, launching and stopping apps, and one media session), and a fake
+mDNS responder for ``_googlecast._tcp.local``.
+
+``test-only-cert.pem`` and ``test-only-key.pem`` are a self-signed pair made
+for these tests only; they protect nothing.
+
+Its protobuf framing is written independently of the plugin's, so a bug in
+one is not mirrored in the other.
+"""
+
+import json
+import socket
+import ssl
+import struct
+import threading
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+HERE = Path(__file__).resolve().parent
+RECEIVER = "urn:x-cast:com.google.cast.receiver"
+MEDIA = "urn:x-cast:com.google.cast.media"
+CONNECTION = "urn:x-cast:com.google.cast.tp.connection"
+HEARTBEAT = "urn:x-cast:com.google.cast.tp.heartbeat"
+DEFAULT_MEDIA_RECEIVER = "CC1AD845"
+
+
+def _uvarint(n: int) -> bytes:
+    out = bytearray()
+    while n >= 0x80:
+        out.append((n & 0x7F) | 0x80)
+        n >>= 7
+    out.append(n)
+    return bytes(out)
+
+
+def _frame(source: str, destination: str, namespace: str, payload: Dict[str, Any]) -> bytes:
+    def text(field: int, value: str) -> bytes:
+        raw = value.encode()
+        return bytes([field << 3 | 2]) + _uvarint(len(raw)) + raw
+
+    body = b"\x08\x00" + text(2, source) + text(3, destination) + text(4, namespace) + b"\x28\x00" + text(6, json.dumps(payload))
+    return struct.pack(">I", len(body)) + body
+
+
+def _fields(body: bytes) -> Dict[int, Any]:
+    out: Dict[int, Any] = {}
+    i = 0
+
+    def uvarint() -> int:
+        nonlocal i
+        value = shift = 0
+        while True:
+            b = body[i]
+            i += 1
+            value |= (b & 0x7F) << shift
+            shift += 7
+            if b < 0x80:
+                return value
+
+    while i < len(body):
+        key = uvarint()
+        if key & 7 == 0:
+            out[key >> 3] = uvarint()
+        else:
+            n = uvarint()
+            out[key >> 3] = body[i : i + n]
+            i += n
+    return out
+
+
+class FakeCast:
+    """One device. ``state`` is what it reports; ``commands`` records every
+    request that changes something, as (namespace, payload)."""
+
+    def __init__(self, name: str = "Living Room TV", volume: float = 0.25, muted: bool = False, fixed_volume: bool = False) -> None:
+        self.name = name
+        self.lock = threading.Lock()
+        self.volume = {"controlType": "fixed" if fixed_volume else "attenuation", "level": volume, "muted": muted, "stepInterval": 0.01}
+        self.app: Optional[Dict[str, Any]] = None
+        self.media: Optional[Dict[str, Any]] = None
+        self.commands: List[Tuple[str, Dict[str, Any]]] = []
+        self.connections = 0
+        self.refuse_next: Optional[str] = None  # answer the next command with this error type
+        self.drop_next = False  # close the connection instead of answering the next command
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(HERE / "test-only-cert.pem", HERE / "test-only-key.pem")
+        self.context = context
+        self.server = socket.socket()
+        self.server.bind(("127.0.0.1", 0))
+        self.server.listen()
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.stopped = False
+
+    @property
+    def port(self) -> int:
+        return self.server.getsockname()[1]
+
+    @property
+    def host(self) -> str:
+        return f"127.0.0.1:{self.port}"
+
+    def start(self) -> "FakeCast":
+        self.thread.start()
+        return self
+
+    def stop(self) -> None:
+        self.stopped = True
+        self.server.close()
+        self.thread.join(5)
+
+    def run_app(self, app_id: str = "233637DE", name: str = "YouTube", media_state: Optional[str] = "PLAYING", title: str = "A video") -> None:
+        """Puts an app in front, as if someone started it from a phone."""
+        with self.lock:
+            self.app = self._app(app_id, name, media=media_state is not None)
+            self.media = {"mediaSessionId": 7, "playerState": media_state, "currentTime": 12.5, "media": {"metadata": {"title": title}}} if media_state else None
+
+    def _app(self, app_id: str, name: str, media: bool = True) -> Dict[str, Any]:
+        namespaces = [{"name": "urn:x-cast:com.google.cast.debugoverlay"}] + ([{"name": MEDIA}] if media else [])
+        return {"appId": app_id, "displayName": name, "sessionId": f"session-{app_id}", "transportId": f"transport-{app_id}", "namespaces": namespaces, "isIdleScreen": False}
+
+    def _serve(self) -> None:
+        while not self.stopped:
+            try:
+                raw, _ = self.server.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._client, args=(raw,), daemon=True).start()
+
+    def _client(self, raw: socket.socket) -> None:
+        try:
+            sock = self.context.wrap_socket(raw, server_side=True)
+        except (OSError, ssl.SSLError):
+            raw.close()
+            return
+        with self.lock:
+            self.connections += 1
+        pinged = False
+        try:
+            while True:
+                header = self._read(sock, 4)
+                if header is None:
+                    return
+                (n,) = struct.unpack(">I", header)
+                body = self._read(sock, n)
+                if body is None:
+                    return
+                f = _fields(body)
+                source, destination, namespace = (f[k].decode() for k in (2, 3, 4))
+                payload = json.loads(f[6])
+                if not pinged and namespace != CONNECTION:
+                    # A heartbeat the sender must answer before it gets its reply.
+                    sock.sendall(_frame("receiver-0", source, HEARTBEAT, {"type": "PING"}))
+                    pinged = True
+                answer = self._handle(destination, namespace, payload)
+                if answer == "DROP":
+                    return
+                if answer is not None:
+                    answer["requestId"] = payload.get("requestId")
+                    sock.sendall(_frame(destination, source, namespace, answer))
+        except (OSError, ssl.SSLError):
+            return
+        finally:
+            sock.close()
+
+    @staticmethod
+    def _read(sock: ssl.SSLSocket, n: int) -> Optional[bytes]:
+        data = b""
+        while len(data) < n:
+            chunk = sock.recv(n - len(data))
+            if not chunk:
+                return None
+            data += chunk
+        return data
+
+    def _receiver_status(self) -> Dict[str, Any]:
+        apps = [self.app] if self.app else [{"appId": "E8C28D3C", "displayName": "Backdrop", "isIdleScreen": True, "namespaces": []}]
+        return {"type": "RECEIVER_STATUS", "status": {"volume": dict(self.volume), "applications": apps}}
+
+    def _media_status(self) -> Dict[str, Any]:
+        return {"type": "MEDIA_STATUS", "status": [dict(self.media)] if self.media else []}
+
+    def _handle(self, destination: str, namespace: str, p: Dict[str, Any]) -> Any:
+        kind = p.get("type")
+        with self.lock:
+            if namespace in (CONNECTION, HEARTBEAT):
+                return None
+            if kind == "GET_STATUS":
+                return self._receiver_status() if namespace == RECEIVER else self._media_status()
+            self.commands.append((namespace, {k: v for k, v in p.items() if k != "requestId"}))
+            if self.drop_next:
+                self.drop_next = False
+                return "DROP"
+            if self.refuse_next:
+                refusal, self.refuse_next = self.refuse_next, None
+                return {"type": refusal, "reason": "TEST_REFUSAL"}
+            if namespace == RECEIVER and kind == "SET_VOLUME":
+                if self.volume["controlType"] == "fixed":
+                    return {"type": "INVALID_REQUEST", "reason": "INVALID_COMMAND"}
+                self.volume.update({k: v for k, v in p["volume"].items() if k in ("level", "muted")})
+                return self._receiver_status()
+            if namespace == RECEIVER and kind == "LAUNCH":
+                self.app = self._app(p["appId"], "Default Media Receiver")
+                self.media = None
+                return self._receiver_status()
+            if namespace == RECEIVER and kind == "STOP":
+                self.app, self.media = None, None
+                return self._receiver_status()
+            if namespace == MEDIA and self.app and destination == self.app["transportId"]:
+                if kind == "LOAD":
+                    self.media = {"mediaSessionId": 8, "playerState": "PLAYING", "currentTime": p.get("currentTime", 0), "media": p["media"]}
+                    return self._media_status()
+                if self.media is None or p.get("mediaSessionId") != self.media["mediaSessionId"]:
+                    return {"type": "INVALID_MEDIA_SESSION_ID"}
+                if kind in ("PLAY", "PAUSE"):
+                    self.media["playerState"] = "PLAYING" if kind == "PLAY" else "PAUSED"
+                    return self._media_status()
+                if kind == "STOP":
+                    self.media = None
+                    return self._media_status()
+            return {"type": "INVALID_REQUEST", "reason": "INVALID_COMMAND"}
+
+
+def mdns_reply(query_id: int, devices: List[Tuple[str, str, int, str, str]]) -> bytes:
+    """``devices``: (Cast ID, IPv4 address, port, friendly name, model)."""
+
+    def name(text: str) -> bytes:
+        return b"".join(bytes([len(label)]) + label.encode() for label in text.split(".")) + b"\x00"
+
+    def label(text: str) -> bytes:
+        raw = text.encode()
+        return bytes([len(raw)]) + raw
+
+    def record(owner: bytes, rtype: int, data: bytes) -> bytes:
+        return owner + struct.pack("!HHIH", rtype, 0x8001, 120, len(data)) + data
+
+    service = b"\xc0\x0c"  # Pointer to the echoed question's name.
+    answers, extra = [], []
+    for cast_id, address, port, friendly, model in devices:
+        instance = label(f"Chromecast-{cast_id}") + service
+        answers.append(record(service, 12, instance))
+        target = name(f"{cast_id}.local")
+        extra.append(record(instance, 33, struct.pack("!HHH", 0, 0, port) + target))
+        extra.append(record(instance, 16, label(f"id={cast_id}") + label(f"md={model}") + label(f"fn={friendly}") + label("ca=201221")))
+        extra.append(record(target, 1, socket.inet_aton(address)))
+    header = struct.pack("!HHHHHH", query_id, 0x8400, 1, len(answers), 0, len(extra))
+    question = name("_googlecast._tcp.local") + struct.pack("!HH", 12, 1)
+    return header + question + b"".join(answers) + b"".join(extra)
+
+
+class FakeResponder:
+    """Answers Cast PTR queries on a loopback UDP port with a unicast reply,
+    plus one junk packet and a duplicate reply, which a client must ignore
+    or merge."""
+
+    def __init__(self, devices: List[Tuple[str, str, int, str, str]], ignore: int = 0) -> None:
+        self.devices = devices
+        self.ignore = ignore  # queries to drop first, as if lost on the air
+        self.queries = 0
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.bind(("127.0.0.1", 0))
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+
+    @property
+    def address(self) -> Tuple[str, int]:
+        return self.sock.getsockname()
+
+    def start(self) -> "FakeResponder":
+        self.thread.start()
+        return self
+
+    def stop(self) -> None:
+        self.sock.close()
+        self.thread.join(5)
+
+    def _serve(self) -> None:
+        while True:
+            try:
+                packet, client = self.sock.recvfrom(9000)
+            except OSError:
+                return
+            self.queries += 1
+            if self.queries <= self.ignore:
+                continue
+            (query_id,) = struct.unpack("!H", packet[:2])
+            try:
+                self.sock.sendto(b"\x00junk", client)
+                for _ in range(2):
+                    self.sock.sendto(mdns_reply(query_id, self.devices), client)
+            except OSError:  # Stopped meanwhile.
+                return

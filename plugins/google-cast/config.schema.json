@@ -1,0 +1,14 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "hosts": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1},
+      "description": "Addresses of Cast devices, each an address or host:port (port 8009 by default). When set, only these devices are used and nothing is discovered. When absent, devices are found on the local network with mDNS."
+    },
+    "discovery_timeout_ms": {"type": "integer", "minimum": 100, "maximum": 30000, "description": "How long to listen for mDNS answers (default 3000)."},
+    "request_timeout_ms": {"type": "integer", "minimum": 100, "maximum": 60000, "description": "How long to wait for a device (default 5000)."},
+    "poll_interval_ms": {"type": "integer", "minimum": 0, "description": "How often to look for devices and read their volume and playback (default 15000; 0 turns polling off)."}
+  }
+}
