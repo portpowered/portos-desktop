@@ -122,7 +122,8 @@ api_url = \"{url}\"
     }
 
     /// The access token a refresh issues once the pairing exchange was
-    /// made (default: the same as before it).
+    /// made (default: the same as before it). The exchange answers with
+    /// [`FAKE_AUTH_LINK`](crate::FAKE_AUTH_LINK), which [`device_token`](crate::device_token) names.
     pub fn set_paired_access_token(&self, token: &str) {
         lock(&self.state).paired_access_token = Some(token.to_owned());
     }
@@ -223,7 +224,7 @@ fn respond(path: &str, form: &BTreeMap<String, String>, state: &Mutex<State>, ur
             (
                 200,
                 json!({"id": "port1/principals/p/plugin-auth-code-exchanges/e1", "etag": "\"1\"", "status": "SUCCEEDED",
-                         "authLinkId": "port1/principals/p/auth-links/l1"}),
+                         "authLinkId": crate::FAKE_AUTH_LINK}),
             )
         }
         _ => (404, json!({"error": "not_found"})),

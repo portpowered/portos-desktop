@@ -437,8 +437,9 @@ impl<H: Http, S: GrantStore> Tokens<H, S> {
     /// gateway and `/messages` need. The `Idempotency-Key` is made from the
     /// link's DPoP key, so a retry of the same link's pairing is applied
     /// once and a new link pairs anew. A 409 (an exchange in flight, or this
-    /// sign-in already paired) is followed by the refresh, which shows
-    /// whether the pairing took.
+    /// sign-in bound to an auth link already) is followed by the refresh,
+    /// which shows whether the sign-in has an auth link. After a 200 the
+    /// refreshed token must name the auth link the exchange returned.
     pub async fn pair(&self, pairing: &Pairing) -> Result<String, RpcError> {
         use sha2::Digest as _;
         use std::fmt::Write as _;
@@ -463,9 +464,15 @@ impl<H: Http, S: GrantStore> Tokens<H, S> {
             serde_json::from_slice::<ApiError>(&reply.body)
                 .map_or_else(|_| format!("HTTP {}", reply.status), |e| format!("HTTP {} {}: {}", reply.status, e.code, e.message))
         };
-        match reply.status {
-            200 => tracing::info!("paired with Port OS Cloud"),
-            409 => tracing::debug!(reply = %why(), "pairing in flight or already done; refreshing to see"),
+        let expected = match reply.status {
+            200 => {
+                tracing::info!("paired with Port OS Cloud");
+                serde_json::from_slice::<Value>(&reply.body).ok().and_then(|v| v["authLinkId"].as_str().map(str::to_owned))
+            }
+            409 => {
+                tracing::debug!(reply = %why(), "pairing in flight or already done; refreshing to see");
+                None
+            }
             500.. => {
                 return Err(fail(
                     error_codes::UNAVAILABLE,
@@ -480,16 +487,21 @@ impl<H: Http, S: GrantStore> Tokens<H, S> {
                     format!("Port OS Cloud refused to pair this computer ({}); check [device_client] device_plugin_id", why()),
                 ));
             }
-        }
+        };
         let fresh = self.refresh_after_unauthorized(&token).await?;
-        if auth_link_of(&fresh).is_none() {
-            return Err(fail(
+        match (auth_link_of(&fresh), expected) {
+            (None, _) => Err(fail(
                 error_codes::UNAVAILABLE,
                 "PAIRING_INCOMPLETE",
                 "Port OS Cloud paired this computer but its new access token has no auth link to connect through",
-            ));
+            )),
+            (Some(got), Some(want)) if got != want => Err(fail(
+                error_codes::UNAVAILABLE,
+                "PAIRING_INCOMPLETE",
+                format!("Port OS Cloud paired this computer as {want}, but its new access token names {got}"),
+            )),
+            _ => Ok(fresh),
         }
-        Ok(fresh)
     }
 
     /// Revokes the grant where the server is reachable, then forgets it

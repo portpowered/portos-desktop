@@ -236,7 +236,7 @@ Type `DENIED`. Port OS Cloud refused to pair this computer's link with the plugi
 
 #### `PAIRING_INCOMPLETE`
 
-Type `UNAVAILABLE`. Port OS Cloud accepted the pairing, but the refreshed access token still names no auth link, so there is nothing to connect through. The connection stops as `refused`; restart the daemon to try again.
+Type `UNAVAILABLE`. Port OS Cloud accepted the pairing, but the refreshed access token names no auth link, so there is nothing to connect through, or names another auth link than the pairing returned. The connection stops as `refused`; restart the daemon to try again.
 
 #### `COMMAND_EXPIRED`
 

@@ -37,6 +37,9 @@ struct SvcState {
     pairing: PairingState,
 }
 
+/// The auth link paired tokens carry.
+const LINK: &str = "port1/principals/p1/auth-links/l1";
+
 /// `/plugin-auth-code-exchanges`.
 #[derive(Default)]
 struct PairingState {
@@ -46,6 +49,8 @@ struct PairingState {
     exchanges: Vec<(Value, String, String)>,
     /// Paired: tokens issued from now on carry an auth link.
     paired: bool,
+    /// The `authLinkId` a 200 names, when not the one tokens carry.
+    other_link: Option<&'static str>,
 }
 
 struct TokenService(StdMutex<SvcState>);
@@ -188,7 +193,7 @@ impl SvcState {
         self.issued += 1;
         self.refresh_token = format!("rt-{}", self.issued);
         let access_token = if self.pairing.paired {
-            let claims = json!({crate::ws::AUTH_LINK_CLAIM: "port1/principals/p1/auth-links/l1", "n": self.issued});
+            let claims = json!({crate::ws::AUTH_LINK_CLAIM: LINK, "n": self.issued});
             format!("e30.{}.sig", B64URL.encode(claims.to_string()))
         } else {
             format!("at-{}", self.issued)
@@ -232,7 +237,7 @@ impl Http for Svc {
             let (status, pairs) = s.pairing.reply;
             s.pairing.paired |= pairs;
             Ok(match status {
-                200 => reply(200, &json!({"status": "SUCCEEDED", "authLinkId": "port1/principals/p1/auth-links/l1"})),
+                200 => reply(200, &json!({"status": "SUCCEEDED", "authLinkId": s.pairing.other_link.unwrap_or(LINK)})),
                 409 => reply(409, &json!({"family": "CONFLICT", "code": "IDEMPOTENCY_KEY_IN_FLIGHT", "message": "in flight"})),
                 other => reply(other, &json!({"family": "FORBIDDEN", "code": "FORBIDDEN", "message": "no"})),
             })
@@ -306,6 +311,14 @@ async fn pairing_that_is_refused_or_does_not_take_is_a_typed_error() {
     // A server error is not a refusal.
     f.svc.state().pairing.reply = (503, false);
     assert_eq!(reason(&tokens.pair(&pairing()).await.unwrap_err()), ("UNAVAILABLE", "CLOUD_REJECTED"));
+
+    // Paired, but the refreshed token names another auth link than the
+    // exchange returned: connecting would act as that other link.
+    let f = Fixture::new(&[]);
+    let tokens = linked(&f).await;
+    f.svc.state().pairing.other_link = Some("port1/principals/p1/auth-links/l2");
+    let e = tokens.pair(&pairing()).await.unwrap_err();
+    assert_eq!(reason(&e), ("UNAVAILABLE", "PAIRING_INCOMPLETE"), "{e:?}");
 }
 
 struct Fixture {
