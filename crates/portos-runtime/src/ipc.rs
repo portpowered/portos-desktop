@@ -13,12 +13,13 @@
 #[cfg(windows)]
 use std::fmt::Write as _;
 use std::io;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use portos_config::Home;
 use portos_jsonrpc::{Limits, NoopHandler, Peer};
 use sha2::{Digest, Sha256};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 
 use crate::api::LocalApi;
@@ -131,22 +132,46 @@ pub fn listen(name: &str, on_connection: OnConnection, stop: CancellationToken) 
     }
 }
 
-/// Serves the local API until `stop` is cancelled.
+/// How long a connection may stay open after `stop` so a reply in flight
+/// still goes out. A client hangs up once it has its reply, so this only
+/// bounds idle clients.
+const STOP_GRACE: Duration = Duration::from_millis(500);
+
+/// Serves the local API until `stop` is cancelled. The returned task ends
+/// once every connection has closed and flushed its replies, so the reply
+/// to `daemon/stop` reaches the client before the daemon exits.
 pub fn serve(home: &Home, api: LocalApi, stop: CancellationToken) -> io::Result<JoinHandle<()>> {
     let conn_stop = stop.clone();
+    let connections: Arc<Mutex<JoinSet<()>>> = Arc::default();
+    let tracked = connections.clone();
     let on_connection: OnConnection = Arc::new(move |stream, _info| {
         let (r, w) = tokio::io::split(stream);
         let peer = Peer::spawn(r, w, "daemon", Arc::new(api.clone()), Limits::default());
         let stop = conn_stop.clone();
-        tokio::spawn(async move {
+        let mut set = lock(&tracked);
+        while set.try_join_next().is_some() {}
+        set.spawn(async move {
             tokio::select! {
                 () = peer.closed() => {}
-                () = stop.cancelled() => {}
+                // `daemon/stop` cancels `stop` before its reply is queued.
+                () = stop.cancelled() => drop(tokio::time::timeout(STOP_GRACE, peer.closed()).await),
             }
             peer.close().await;
         });
     });
-    listen(&endpoint(home), on_connection, stop)
+    let listener = listen(&endpoint(home), on_connection, stop)?;
+    Ok(tokio::spawn(async move {
+        let _ = listener.await;
+        let mut set = std::mem::take(&mut *lock(&connections));
+        while set.join_next().await.is_some() {}
+    }))
+}
+
+fn lock(set: &Mutex<JoinSet<()>>) -> std::sync::MutexGuard<'_, JoinSet<()>> {
+    match set.lock() {
+        Ok(g) => g,
+        Err(p) => p.into_inner(),
+    }
 }
 
 /// Connects to the daemon for a home. `Ok(None)` means no daemon is running.

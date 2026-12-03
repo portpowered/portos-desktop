@@ -71,7 +71,7 @@ Rows of the [test plan](../test-plan.md) that have tests so far. *Partly* means 
 | F31 | `f31_a_queued_command_never_reaches_a_replaced_worker`, `remote_close_fails_pending_calls` | Partly: local commands; cloud route inventory with M3 |
 | F32 | `f32_a_tampered_plugin_never_runs_and_the_known_good_one_keeps_serving`, `f32_a_crash_never_restarts_a_tampered_plugin`, `rejects_escaping_executable_and_bad_digest`, `any_change_to_the_package_breaks_the_signature`, `signed_plugins_load_only_from_trusted_keys` | Partly: archives and lock files with M6 |
 | R01 | `test_layout_checksum_and_reproducibility`, `test_a_changed_archive_fails`, `test_missing_unlisted_and_duplicate_files_fail` | Partly: checksums; signatures, SBOM and provenance with the release workflow |
-| M01, M04, M06 | `m01_m04_m06_daemon_serves_one_shots_and_owns_the_home`, `m06_concurrent_daemons_have_one_owner` | |
+| M01, M04, M06 | `m01_m04_m06_daemon_serves_one_shots_and_owns_the_home`, `m06_concurrent_daemons_have_one_owner`, `daemon_stop_always_replies_before_the_server_ends` | |
 | M02, M03 | `m02_m03_app_server_speaks_the_local_api_on_stdio` | |
 | M05 | `m05_one_shot_without_daemon_uses_a_temporary_runtime` | |
 | M07 | `mcp_controls_devices_for_an_mcp_client`, `mcp_observe_act_observe_with_image_blocks` | |

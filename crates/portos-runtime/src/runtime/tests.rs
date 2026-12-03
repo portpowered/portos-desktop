@@ -288,6 +288,28 @@ async fn ipc_serves_local_api() {
     e.rt.shutdown().await;
 }
 
+/// M01: `daemon/stop` always gets its reply, even though it cancels the
+/// server, and the server still ends with an idle client connected.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn daemon_stop_always_replies_before_the_server_ends() {
+    let e = env();
+    for round in 0..30 {
+        let stop = CancellationToken::new();
+        let server = crate::ipc::serve(&e.th.home, LocalApi::new(e.rt.clone(), stop.clone()), stop.clone()).unwrap();
+        // An idle client holds the server for at most the grace period.
+        let idle = if round == 0 { crate::ipc::connect(&e.th.home).await.unwrap() } else { None };
+        let client = crate::ipc::connect(&e.th.home).await.unwrap().expect("daemon reachable");
+        let reply = client.request("daemon/stop", Value::Null, Some(Duration::from_secs(5))).await;
+        assert!(reply.is_ok(), "round {round}: {reply:?}");
+        client.close().await;
+        tokio::time::timeout(Duration::from_secs(10), server).await.expect("the server ended").unwrap();
+        if let Some(idle) = idle {
+            idle.close().await;
+        }
+    }
+    e.rt.shutdown().await;
+}
+
 #[tokio::test]
 async fn config_watcher_applies_changes() {
     let e = env();
