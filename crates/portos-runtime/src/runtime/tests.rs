@@ -135,6 +135,15 @@ async fn failed_start_is_degraded_with_reason() {
     let info = &e.rt.instances().await[0];
     assert_eq!(info.status, InstanceStatus::Degraded);
     assert!(info.last_error.as_deref().unwrap().contains("fail_start"));
+    // The step results are kept, for status and for after a restart.
+    let last = &e.rt.status().await["lastApply"];
+    assert_eq!(last["changes"], 1, "{last}");
+    assert!(last["finishedAt"].as_str().unwrap().ends_with('Z'), "{last}");
+    assert_eq!(last["failed"][0]["instance"], "bad", "{last}");
+    assert_eq!(last["failed"][0]["action"], "start", "{last}");
+    assert!(last["failed"][0]["error"].as_str().unwrap().contains("fail_start"), "{last}");
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(e.th.home.state_dir().join("last-apply.json")).unwrap()).unwrap();
+    assert!(saved["revisions"]["bad"].as_str().unwrap().starts_with("sha256:"), "{saved}");
     // A failed start does not loop.
     tokio::time::sleep(Duration::from_millis(1500)).await;
     assert_eq!(e.spawner.spawns(), 1);

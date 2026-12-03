@@ -73,6 +73,8 @@ Fix the file, and the next valid snapshot is applied as usual. `portos config va
 
 Each configuration a daemon or app-server accepts is also copied to `state/last-known-good/`, once the copy loads to the same state. If a daemon or an app-server starts while the configuration is invalid, it logs the problems and runs that copy instead, checked again against the plugins installed now, but with nothing shared: as if `[device_client] enabled`, every instance's `[cloud] publish`, `[desktop] remote_control` and `[mcp] allow_computer_use` were `false`. The bad edit may have been taking one of those away, so the copy never gives it back. `portos status` says so, and `daemon/status` has `lastKnownGood: true`, until the configuration is valid again and applied. Without a copy, or when the copy is no longer valid either, no instance starts until the configuration is fixed. One-shot commands never use the copy: those that need instances, such as `portos devices list`, exit with code 3.
 
+What the last full apply did is kept in `state/last-apply.json`: when it finished (UTC, RFC 3339), the revision of each instance and each step (`start`, `replace`, `stop` or `keep`) with its error. It survives a restart, so `portos status` shows the steps that failed even when the daemon is no longer running, and `daemon/status` has them in `lastApply`. One-shot commands do not replace it.
+
 The Port OS Cloud connection follows the last accepted state too: an invalid `portos.toml` does not close it.
 
 One thing does not follow the last accepted state:

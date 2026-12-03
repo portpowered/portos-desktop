@@ -160,6 +160,11 @@ const DEFAULT_DISPATCH_TIMEOUT_MS: u64 = 30_000;
 /// How long an `on-demand` instance runs without a command.
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
+/// The revision of every configured instance.
+fn revisions(desired: &DesiredState) -> BTreeMap<String, String> {
+    desired.instances.iter().map(|(id, i)| (id.clone(), i.revision.clone())).collect()
+}
+
 impl Runtime {
     /// Opens the runtime for a home. Does not start any instance; call
     /// [`Runtime::reconcile`]. The caller must hold the [`crate::HomeLock`].
@@ -300,7 +305,11 @@ impl Runtime {
             }
         }
         self.known_good.store(false, Ordering::SeqCst);
+        let revisions = revisions(&desired);
         let report = self.apply(desired, only).await;
+        if only.is_none() {
+            self.save_last_apply(revisions, &report);
+        }
         // `[device_client]` may have changed. Outside the lock: stopping the
         // connection waits for its remote commands, which may need it.
         drop(serial);
@@ -328,7 +337,9 @@ impl Runtime {
             inst.spec.cloud.publish = false;
         }
         self.known_good.store(true, Ordering::SeqCst);
+        let revisions = revisions(&desired);
         let report = self.apply(desired, None).await;
+        self.save_last_apply(revisions, &report);
         drop(serial);
         Some(Ok(report))
     }
@@ -749,6 +760,41 @@ impl Runtime {
         }
     }
 
+    fn last_apply_path(&self) -> std::path::PathBuf {
+        self.home.state_dir().join("last-apply.json")
+    }
+
+    /// Keeps what the last full apply did, step by step, with the revision
+    /// each instance was applied at, so it outlives a restart (architecture
+    /// plan §5, step 4).
+    fn save_last_apply(&self, revisions: BTreeMap<String, String>, report: &ReconcileReport) {
+        use std::time::SystemTime;
+        let body = json!({
+            "finishedAt": portos_computer_use::encode::rfc3339(SystemTime::now()),
+            "lastKnownGood": self.running_last_known_good(),
+            "revisions": revisions,
+            "results": report.results,
+        });
+        if let Err(e) = portos_config::atomic_write(&self.last_apply_path(), body.to_string().as_bytes()) {
+            tracing::warn!(error = %e, "cannot save the result of the last apply");
+        }
+    }
+
+    /// The last full apply on this home, from any run of the runtime:
+    /// when it finished and the steps that failed. `None` before the first.
+    #[must_use]
+    pub fn last_apply(&self) -> Option<Value> {
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(self.last_apply_path()).ok()?).ok()?;
+        let failed: Vec<Value> = saved["results"].as_array()?.iter().filter(|r| r["ok"] == false).cloned().collect();
+        let steps = saved["results"].as_array().map_or(0, |r| r.iter().filter(|s| s["action"] != "keep").count());
+        Some(json!({
+            "finishedAt": saved["finishedAt"],
+            "lastKnownGood": saved["lastKnownGood"],
+            "changes": steps,
+            "failed": failed,
+        }))
+    }
+
     fn route_cache(&self, instance_id: &str) -> std::path::PathBuf {
         self.home.state_dir().join("routes").join(format!("{instance_id}.json"))
     }
@@ -864,6 +910,7 @@ impl Runtime {
             "uptimeSeconds": self.started.elapsed().as_secs(),
             "instances": {"configured": instances.len(), "ready": ready},
             "lastKnownGood": self.running_last_known_good(),
+            "lastApply": self.last_apply(),
             "routes": self.routes().await.len(),
             "cloud": {
                 "enabled": config.as_ref().is_some_and(|c| c.device_client.enabled),

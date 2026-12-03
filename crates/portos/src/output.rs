@@ -78,6 +78,9 @@ impl Out {
         if v["lastKnownGood"] == true {
             println!("configuration: invalid; running the last known good one, nothing shared (see `portos config validate`)");
         }
+        for f in v["lastApply"]["failed"].as_array().into_iter().flatten() {
+            println!("last apply:    {} did not {}: {}", s(&f["instance"]), s(&f["action"]), s(&f["error"]));
+        }
         if daemon {
             println!("devices:       {}", v["routes"]);
         }
