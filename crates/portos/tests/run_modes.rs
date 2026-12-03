@@ -1107,6 +1107,13 @@ fn wait_for<T>(within: Duration, what: &str, mut check: impl FnMut() -> Option<T
 
 /// The declaration of `route` in the route-discovery report posted to
 /// `/messages`, which must be for this home's installation.
+/// Whether the attribute report `m` gives `value` as the first attribute of
+/// `route`, with when the desktop read it (`sampledAt`).
+fn reports(m: &Value, route: &str, value: &Value) -> bool {
+    let item = &m["payload"]["items"][0];
+    item["associatedPluginRouteId"] == route && item["attributes"][0]["value"] == *value && item["attributes"][0]["sampledAt"].is_string()
+}
+
 fn declared_route(service: &FakeTokenService, home: &Path, route: &str) -> Value {
     let installation: Value =
         serde_json::from_str(&std::fs::read_to_string(home.join("state").join("installation.json")).unwrap()).unwrap();
@@ -1177,7 +1184,7 @@ speaker = true
     );
 
     // Their state goes up as attribute reports of the declared interfaces:
-    // every route's last known values on connect, then each change.
+    // every route's last known values on connect, then each change, all with sampledAt.
     let report = |muted: bool| {
         service.messages().into_iter().find(|m| {
             let attribute = &m["payload"]["items"][0]["attributes"][0];
@@ -1188,9 +1195,8 @@ speaker = true
         })
     };
     let snapshot = wait_for(Duration::from_secs(20), "the snapshot", || report(false));
-    let item = &snapshot["payload"]["items"][0];
-    assert_eq!(item["associatedPluginRouteId"], id.as_str(), "{snapshot}");
-    assert_eq!(item["attributes"][0]["namespace"], "port1/systems/zero/capability-interfaces/speaker", "{snapshot}");
+    assert!(reports(&snapshot, &id, &json!({"value": false})), "{snapshot}");
+    assert_eq!(snapshot["payload"]["items"][0]["attributes"][0]["namespace"], "port1/systems/zero/capability-interfaces/speaker");
     assert!(
         !service.messages().iter().any(|m| m["payload"]["items"][0]["attributes"][0]["name"] == "power"),
         "power is not a declared interface"
@@ -1201,10 +1207,9 @@ speaker = true
     assert_eq!(reply["target"], json!({"type": "ROUTE", "value": id}), "{reply}");
     // No response message of its own: the reply is the power interface's state after the command.
     assert_eq!(reply["header"]["name"], "attribute-report", "{reply}");
-    let item = &reply["payload"]["items"][0];
-    assert_eq!((&item["associatedPluginRouteId"], &item["attributes"][0]["value"]), (&json!(id), &json!({"value": "off"})), "{reply}");
+    assert!(reports(&reply, &id, &json!({"value": "off"})), "{reply}");
     let change = wait_for(Duration::from_secs(20), "the change event", || report(true));
-    assert!(change["payload"]["items"][0]["attributes"][0]["sampledAt"].is_string(), "{change}");
+    assert!(reports(&change, &id, &json!({"value": true})), "{change}");
     // An event the plugin publishes goes up the same way, under its name.
     let event = wait_for(Duration::from_secs(20), "the published event", || {
         service.messages().into_iter().find(|m| m["header"]["name"] == "changed" && m["target"]["value"] == id.as_str())

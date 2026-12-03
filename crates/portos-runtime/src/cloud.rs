@@ -4,6 +4,7 @@
 //! `[desktop] remote_control` are decided here, by the runtime, never by
 //! the cloud.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use portos_domain::{CAPABILITY_PREFIX, MessageRef, Route, catalog};
@@ -60,30 +61,39 @@ impl portos_cloud::LocalDispatch for CloudDispatch {
         if report.response.is_none() {
             // The command was applied; a failed read only makes the state
             // older, so the last known values stand in for it.
-            let attributes = match self.0.query_attributes(&local).await {
-                Ok((_, attributes)) => attributes,
+            let (attributes, sampled_at) = match self.0.query_attributes(&local).await {
+                Ok((_, attributes)) => {
+                    let now = crate::runtime::now_rfc3339();
+                    let times = attributes.keys().map(|k| (k.clone(), now.clone())).collect();
+                    (attributes, times)
+                }
                 Err(e) => {
                     tracing::debug!(error = %e.message, "cannot read the state after a cloud command; sending the last known state");
-                    report.route.attributes.clone()
+                    (report.route.attributes.clone(), self.0.attribute_read_times(&report.route).await)
                 }
             };
-            value["state"] = Value::Array(interface_state(&report.route, &interface, &attributes));
+            value["state"] = Value::Array(interface_state(&report.route, &interface, &attributes, &sampled_at));
         }
         Ok(value)
     }
 }
 
 /// The catalog attributes of one of `route`'s interfaces among
-/// `attributes`, as `{name: "interface/attribute", value}`.
-fn interface_state(route: &Route, interface: &str, attributes: &Map<String, Value>) -> Vec<Value> {
+/// `attributes`, as `{name: "interface/attribute", value, sampledAt}`, with
+/// `sampledAt` (when the value was read) from `sampled_at` where it has one.
+fn interface_state(route: &Route, interface: &str, attributes: &Map<String, Value>, sampled_at: &BTreeMap<String, String>) -> Vec<Value> {
     let interfaces: Vec<&str> = route.interfaces.iter().map(|i| i.name.as_str()).collect();
     let wanted = interface.strip_prefix(CAPABILITY_PREFIX).unwrap_or(interface);
     attributes
         .iter()
         .filter(|(name, _)| catalog::interface_of(interfaces.iter().copied(), name) == Some(wanted))
-        .map(
-            |(name, value)| json!({"name": format!("{wanted}/{}", name.split_once('/').map_or(name.as_str(), |(_, a)| a)), "value": value}),
-        )
+        .map(|(name, value)| {
+            let mut item = json!({"name": format!("{wanted}/{}", name.split_once('/').map_or(name.as_str(), |(_, a)| a)), "value": value});
+            if let Some(at) = sampled_at.get(name) {
+                item["sampledAt"] = json!(at);
+            }
+            item
+        })
         .collect()
 }
 
@@ -434,8 +444,7 @@ async fn forward_events(
     use tokio::sync::broadcast::error::RecvError;
     let mut declared: Option<Declared> = None;
     loop {
-        // A snapshot's values were read at some earlier time; a change's now.
-        let (batch, sampled_at) = tokio::select! {
+        let batch = tokio::select! {
             () = stop.cancelled() => return,
             changed = state.changed() => {
                 if changed.is_err() {
@@ -448,7 +457,7 @@ async fn forward_events(
                 // Declared on every connect, before the state of the routes.
                 declared = None;
                 declare(&rt, &client, &mut declared).await;
-                (rt.shared_snapshot().await, None)
+                rt.shared_snapshot().await
             }
             changed = routes.changed() => {
                 if changed.is_err() {
@@ -459,14 +468,14 @@ async fn forward_events(
                 if !declare(&rt, &client, &mut declared).await {
                     continue;
                 }
-                (rt.shared_snapshot().await, None)
+                rt.shared_snapshot().await
             }
             change = changes.recv() => match change {
-                Ok(change) => (vec![change], Some(crate::runtime::now_rfc3339())),
+                Ok(change) => vec![change],
                 // Changes were dropped: the current values replace them.
                 Err(RecvError::Lagged(_)) => {
                     let Some(rt) = rt.upgrade() else { return };
-                    (rt.shared_snapshot().await, None)
+                    rt.shared_snapshot().await
                 }
                 Err(RecvError::Closed) => return,
             },
@@ -474,7 +483,7 @@ async fn forward_events(
         let Some(declared) = &declared else { continue };
         for shared in &batch {
             let Some(interfaces) = declared.interfaces.get(&shared.route) else { continue };
-            for event in events(shared, &cloud_route_id(&shared.route), interfaces, sampled_at.as_deref()) {
+            for event in events(shared, &cloud_route_id(&shared.route), interfaces) {
                 if let Err(e) = client.publish(event) {
                     tracing::warn!(error = %e.message, "cannot queue an event for Port OS Cloud");
                 }
@@ -599,8 +608,8 @@ fn declaration(route: &Route) -> Option<Value> {
 /// it is a catalog attribute of one of `interfaces` (the route's declared
 /// interfaces): `volume` of `speaker`, or written `speaker/volume`. It is
 /// sent as `interface/attribute` of `route` (the route's cloud ID); anything
-/// else stays local.
-fn events(shared: &crate::SharedAttributes, route: &str, interfaces: &[String], sampled_at: Option<&str>) -> Vec<portos_cloud::Event> {
+/// else stays local. Each carries the time the desktop got it as `sampledAt`.
+fn events(shared: &crate::SharedAttributes, route: &str, interfaces: &[String]) -> Vec<portos_cloud::Event> {
     shared
         .attributes
         .iter()
@@ -611,7 +620,7 @@ fn events(shared: &crate::SharedAttributes, route: &str, interfaces: &[String], 
                 route: route.to_owned(),
                 name: format!("{interface}/{attribute}"),
                 value: value.clone(),
-                sampled_at: sampled_at.map(str::to_owned),
+                sampled_at: shared.sampled_at.get(name).cloned(),
             })
         })
         .collect()
@@ -634,8 +643,16 @@ mod tests {
                 "brightness": 5, "power/state": "on", "speaker/power": 1, "vendor": 1,
             }))
             .unwrap(),
+            sampled_at: [
+                ("power", "2026-12-03T00:00:00.000Z"),
+                ("volume", "2026-12-03T00:00:00.000Z"),
+                ("speaker/muted", "2026-12-03T00:00:00.000Z"),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .collect(),
         };
-        let sent: Vec<(String, Option<String>)> = events(&shared, "r1", &shared.interfaces, Some("2026-12-03T00:00:00.000Z"))
+        let sent: Vec<(String, Option<String>)> = events(&shared, "r1", &shared.interfaces)
             .into_iter()
             .map(|e| match e {
                 portos_cloud::Event::Attribute { route, name, sampled_at, .. } => {
@@ -648,12 +665,12 @@ mod tests {
         let at = Some("2026-12-03T00:00:00.000Z".to_owned());
         assert_eq!(sent, [("power/power".into(), at.clone()), ("speaker/muted".into(), at.clone()), ("speaker/volume".into(), at)]);
         // Only the declared interfaces' attributes.
-        let declared = events(&shared, "r1", &[ns("speaker")], None);
+        let declared = events(&shared, "r1", &[ns("speaker")]);
         assert_eq!(declared.len(), 2);
         assert!(
             declared
                 .iter()
-                .all(|e| matches!(e, portos_cloud::Event::Attribute { name, sampled_at: None, .. } if name.starts_with("speaker/")))
+                .all(|e| matches!(e, portos_cloud::Event::Attribute { name, sampled_at: Some(_), .. } if name.starts_with("speaker/")))
         );
     }
 
@@ -748,14 +765,19 @@ mod tests {
             "volume": {"value": 20}, "speaker/muted": {"value": false}, "playback-state": {"value": "PLAYING"}, "vendor": 1,
         }))
         .unwrap();
+        let at = "2026-12-03T00:00:00.000Z";
+        let read = BTreeMap::from([("volume".to_owned(), at.to_owned())]);
         assert_eq!(
-            interface_state(&tv, &format!("{CAPABILITY_PREFIX}speaker"), &attributes),
-            [json!({"name": "speaker/muted", "value": {"value": false}}), json!({"name": "speaker/volume", "value": {"value": 20}})]
+            interface_state(&tv, &format!("{CAPABILITY_PREFIX}speaker"), &attributes, &read),
+            [
+                json!({"name": "speaker/muted", "value": {"value": false}}),
+                json!({"name": "speaker/volume", "value": {"value": 20}, "sampledAt": at}),
+            ]
         );
         assert_eq!(
-            interface_state(&tv, &format!("{CAPABILITY_PREFIX}media-player"), &attributes),
+            interface_state(&tv, &format!("{CAPABILITY_PREFIX}media-player"), &attributes, &read),
             [json!({"name": "media-player/playback-state", "value": {"value": "PLAYING"}})]
         );
-        assert_eq!(interface_state(&tv, &format!("{CAPABILITY_PREFIX}power"), &attributes), Vec::<Value>::new());
+        assert_eq!(interface_state(&tv, &format!("{CAPABILITY_PREFIX}power"), &attributes, &read), Vec::<Value>::new());
     }
 }

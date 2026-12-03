@@ -122,8 +122,10 @@ Port OS Cloud takes route IDs of letters, digits, `.`, `_`, `:` and `-`, at most
 
 **Their state** is sent for the declared interfaces only. An attribute goes up when it is one of the interface's attributes in the Port OS catalog: `volume` or `speaker/volume` of `speaker`, for example. A value that is not an object is sent as `{"value": value}`. Other attributes are the plugin's own and stay on the computer.
 
-- **On connect**, and when the declaration changes, the last known values of every declared route, so Port OS Cloud starts from the current state. These carry no `sampledAt`.
-- **On change**, each value a plugin reports with `attributes/changed`, with the time it arrived as `sampledAt`.
+- **On connect**, and when the declaration changes, the last known values of every declared route, so Port OS Cloud starts from the current state.
+- **On change**, each value a plugin reports with `attributes/changed`.
+
+Every attribute carries `sampledAt`: the time (RFC 3339, UTC) the computer got that value from the plugin. That is when the plugin listed the route or reported the change, so a value sent on connect keeps the time it was read, not the time it was sent. A command's reply carries the time its state was read after the command.
 
 ## Reconnecting and close codes
 

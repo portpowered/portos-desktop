@@ -155,6 +155,18 @@ pub struct SharedAttributes {
     pub interfaces: Vec<String>,
     /// Changed values (an event) or all known values (a snapshot).
     pub attributes: Map<String, Value>,
+    /// When the desktop got each of `attributes` from the plugin, as
+    /// RFC 3339, by attribute name.
+    pub sampled_at: BTreeMap<String, String>,
+}
+
+/// When the desktop got each attribute value of a route from its plugin,
+/// by native route ID and then attribute name.
+type ReadTimes = BTreeMap<String, BTreeMap<String, String>>;
+
+/// Every attribute of `routes` as read at `at`.
+fn read_now(routes: &[WorkerRoute], at: &str) -> ReadTimes {
+    routes.iter().map(|r| (r.native_id.clone(), r.attributes.keys().map(|k| (k.clone(), at.to_owned())).collect())).collect()
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -171,6 +183,8 @@ struct Record {
     generation: Option<String>,
     worker: Option<Arc<Worker>>,
     routes: Vec<WorkerRoute>,
+    /// When each attribute value in `routes` arrived.
+    read_at: ReadTimes,
     last_error: Option<String>,
     restarts: u32,
     started_at: Option<Instant>,
@@ -427,6 +441,7 @@ impl Runtime {
                     route: local_route_id(&self.installation_id, id, &wr.native_id),
                     interfaces: wr.interfaces.iter().map(|i| i.name.clone()).collect(),
                     attributes: wr.attributes.clone(),
+                    sampled_at: r.read_at.get(&wr.native_id).cloned().unwrap_or_default(),
                 });
             }
         }
@@ -672,6 +687,7 @@ impl Runtime {
                     route: local_route_id(&self.installation_id, id, &wr.native_id),
                     interfaces: wr.interfaces.iter().map(|i| i.name.clone()).collect(),
                     attributes: wr.attributes.clone(),
+                    sampled_at: r.read_at.get(&wr.native_id).cloned().unwrap_or_default(),
                 });
             }
         }
@@ -699,6 +715,7 @@ impl Runtime {
                     generation: Some(generation.clone()),
                     worker: None,
                     routes: Vec::new(),
+                    read_at: ReadTimes::new(),
                     last_error: None,
                     restarts,
                     started_at: None,
@@ -756,6 +773,7 @@ impl Runtime {
         match started {
             Ok((worker, inventory)) => {
                 record.routes = valid_routes(&id, inventory.routes);
+                record.read_at = read_now(&record.routes, &now_rfc3339());
                 self.routes_changed();
                 record.worker = Some(Arc::new(worker));
                 record.status = InstanceStatus::Ready;
@@ -1213,6 +1231,13 @@ impl Runtime {
         Ok((route, attrs?))
     }
 
+    /// When the desktop got each last known attribute value of a route from
+    /// its plugin (RFC 3339, by attribute name); empty for an unknown route.
+    pub async fn attribute_read_times(&self, route: &Route) -> BTreeMap<String, String> {
+        let records = self.records.read().await;
+        records.get(&route.instance_id).and_then(|r| r.read_at.get(&route.native_id)).cloned().unwrap_or_default()
+    }
+
     /// Summary for `daemon/status` and `portos status`.
     pub async fn status(&self) -> Value {
         let instances = self.instances().await;
@@ -1251,6 +1276,8 @@ impl Runtime {
                 if let Some(r) = records.get_mut(&instance_id).filter(|r| r.generation.as_deref() == Some(&generation_id))
                     && let Some(route) = r.routes.iter_mut().find(|rt| rt.native_id == change.native_id)
                 {
+                    let now = now_rfc3339();
+                    let read: BTreeMap<String, String> = change.attributes.keys().map(|k| (k.clone(), now.clone())).collect();
                     if !change.attributes.is_empty() {
                         self.emit(json!({
                             "type": "attributes",
@@ -1265,8 +1292,10 @@ impl Runtime {
                             route: local_route_id(&self.installation_id, &instance_id, &route.native_id),
                             interfaces: route.interfaces.iter().map(|i| i.name.clone()).collect(),
                             attributes: change.attributes.clone(),
+                            sampled_at: read.clone(),
                         });
                     }
+                    r.read_at.entry(route.native_id.clone()).or_default().extend(read);
                     route.attributes.extend(change.attributes);
                 }
             }
@@ -1281,6 +1310,7 @@ impl Runtime {
                             let mut records = self.records.write().await;
                             if let Some(r) = records.get_mut(&instance_id).filter(|r| r.generation.as_deref() == Some(&generation_id)) {
                                 r.routes = valid_routes(&instance_id, inv.routes);
+                                r.read_at = read_now(&r.routes, &now_rfc3339());
                                 self.routes_changed();
                                 if on_demand(&r.desired) {
                                     self.save_routes(&instance_id, &r.desired.revision, &r.routes);
@@ -1464,6 +1494,9 @@ impl Record {
             generation: None,
             worker: None,
             routes,
+            // Saved routes from an earlier run: not shared until a worker
+            // enumerates them again.
+            read_at: ReadTimes::new(),
             last_error: None,
             restarts: 0,
             started_at: None,

@@ -365,9 +365,14 @@ fn reply_body(pending: &Pending, correlation: &str, result: &Result<Value, RpcEr
         return envelope(&r.header.namespace, &r.header.name, version, route, token, body);
     }
     // No response of its own: the resulting state of the command's
-    // interface, which the dispatcher put in `state`.
-    let attributes =
-        report["state"].as_array().into_iter().flatten().filter_map(|a| attribute_item(a["name"].as_str()?, &a["value"], None)).collect();
+    // interface, which the dispatcher put in `state`, with when each value
+    // was read.
+    let attributes = report["state"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|a| attribute_item(a["name"].as_str()?, &a["value"], a["sampledAt"].as_str()))
+        .collect();
     envelope(&provider, "attribute-report", VERSION, route, token, attribute_report(route, attributes))
 }
 
