@@ -11,7 +11,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use portos_testkit::{TestHome, workspace_bin};
 use serde_json::{Value, json};
@@ -111,6 +111,15 @@ fn mcp_observe_act_observe_with_image_blocks() {
     install_computer_use(&th, "allow_computer_use = true");
     let mut m = Mcp::start(th.home.root());
 
+    // C13: the existing discovery tool finds the computer by its new
+    // interface, and the route advertises only the operations it supports.
+    let q = m.call("tools/call", json!({"name": "endpoint_query", "arguments": {"interface": "computer-use"}}));
+    let routes = q["structuredContent"]["routes"].as_array().unwrap();
+    assert_eq!(routes.len(), 1, "{q}");
+    assert_eq!((&routes[0]["instanceId"], &routes[0]["nativeId"]), (&json!("computer"), &json!("computer")));
+    let ops: Vec<&str> = routes[0]["attributes"]["supported-operations"].as_array().unwrap().iter().map(|o| o.as_str().unwrap()).collect();
+    assert!(ops.contains(&"observe") && ops.contains(&"click") && !ops.iter().any(|o| o.contains("batch")), "{ops:?}");
+
     let s = m.control("computer-use/start-session", json!({}));
     assert_eq!(s["isError"], false, "{s}");
     let sid = s["structuredContent"]["response"]["body"]["sessionId"].as_str().unwrap().to_owned();
@@ -136,4 +145,140 @@ fn mcp_observe_act_observe_with_image_blocks() {
     assert_eq!(attrs["structuredContent"]["attributes"]["session-state"], "active");
     let r = m.control("computer-use/end-session", json!({"sessionId": sid}));
     assert_eq!(r["isError"], false);
+}
+
+/// Runs `portos` for `home` and returns (exit code, stdout as JSON or text, stderr).
+fn portos(home: &Path, args: &[&str]) -> (Option<i32>, String, String) {
+    let o = Command::new(env!("CARGO_BIN_EXE_portos"))
+        .arg("--home")
+        .arg(home)
+        .args(args)
+        .env_remove("PORTOS_HOME")
+        .env("PORTOS_LOG", "warn")
+        .output()
+        .unwrap();
+    let (out, err) = (String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned());
+    eprintln!("$ portos {}\n[{:?}]\n{out}{err}", args.join(" "), o.status.code());
+    (o.status.code(), out, err)
+}
+
+/// Kills the daemon if the test fails before `portos stop`.
+struct Daemon(Child);
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// M11: the foreground `portos daemon` hosts computer use with the
+/// worker's in-process backend (no helper broker), with the same consent,
+/// stale-observation and stop behaviour. Also C01's local half: the
+/// computer is one route that declares its interfaces and operations.
+#[test]
+fn m11_the_foreground_daemon_hosts_computer_use() {
+    let th = TestHome::new();
+    install_computer_use(&th, "");
+    std::fs::write(
+        th.home.instances_dir().join("locked.toml"),
+        "schema_version = 1
+[instance]
+id = \"locked\"
+plugin = \"computer-use\"
+version = \"0.1.0\"
+[config]
+backend = \"fake\"
+allowed_apps = []
+",
+    )
+    .unwrap();
+    let h = th.home.root();
+    let mut daemon = Daemon(
+        Command::new(env!("CARGO_BIN_EXE_portos"))
+            .arg("--home")
+            .arg(h)
+            .arg("daemon")
+            .env_remove("PORTOS_HOME")
+            .env("PORTOS_LOG", "warn")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let (code, out, _) = portos(h, &["--no-ephemeral", "--json", "status"]);
+        if code == Some(0) {
+            let v: Value = serde_json::from_str(&out).unwrap();
+            if v["instances"]["ready"] == 2 {
+                break;
+            }
+        }
+        assert!(Instant::now() < deadline, "daemon did not become ready");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    // C01, locally: one route per computer, with both interfaces and the
+    // operations it supports.
+    let (_, out, _) = portos(h, &["--no-ephemeral", "--json", "devices", "list"]);
+    let routes: Value = serde_json::from_str(&out).unwrap();
+    let route = routes["routes"].as_array().unwrap().iter().find(|r| r["instanceId"] == "computer").unwrap().clone();
+    let interfaces: Vec<&str> = route["interfaces"].as_array().unwrap().iter().map(|i| i["name"].as_str().unwrap()).collect();
+    assert!(
+        interfaces.iter().any(|i| i.ends_with("/computer-use")) && interfaces.iter().any(|i| i.ends_with("/snapshot")),
+        "{interfaces:?}"
+    );
+    assert_eq!(route["attributes"]["backend"], "fake");
+    assert!(route["attributes"]["supported-operations"].as_array().unwrap().iter().any(|o| o == "observe"));
+
+    let control = |instance: &str, message: &str, body: &Value| {
+        let body = body.to_string();
+        let target = format!("{instance}/computer");
+        portos(h, &["--no-ephemeral", "--json", "devices", "control", &target, "computer-use", message, "--body", &body])
+    };
+    let ok = |r: (Option<i32>, String, String)| -> Value {
+        assert_eq!(r.0, Some(0), "{}", r.2);
+        serde_json::from_str::<Value>(&r.1).unwrap()["response"]["body"].clone()
+    };
+
+    // Consent: an instance with no allowed apps refuses every session.
+    let (code, _, err) = control("locked", "start-session", &json!({}));
+    assert_eq!(code, Some(8));
+    assert!(err.contains("allowed_apps"), "{err}");
+
+    let sid = ok(control("computer", "start-session", &json!({})))["sessionId"].as_str().unwrap().to_owned();
+    let target = json!({"appId": "fixture-app", "windowId": "win-1"});
+    let (code, _, err) = control("computer", "observe", &json!({"sessionId": sid, "target": {"appId": "other-app", "windowId": "win-2"}}));
+    assert_eq!(code, Some(8), "{err}");
+    let o = ok(control("computer", "observe", &json!({"sessionId": sid, "target": target, "include": ["accessibility-tree"]})));
+    let obs = o["observationId"].as_str().unwrap();
+
+    // Stale: an unknown observation is refused, nothing is applied.
+    let (code, _, err) =
+        control("computer", "click", &json!({"sessionId": sid, "observationId": "obs-x", "target": target, "position": {"x": 1, "y": 1}}));
+    assert_eq!(code, Some(7));
+    assert!(err.contains("observe again"), "{err}");
+    let r = ok(control(
+        "computer",
+        "click",
+        &json!({"sessionId": sid, "observationId": obs, "target": target, "position": {"x": 20, "y": 20}}),
+    ));
+    assert_eq!(r["status"], "executed");
+
+    // Stop: an ended session is gone, and the daemon stops cleanly.
+    ok(control("computer", "end-session", &json!({"sessionId": sid})));
+    let (code, _, _) = control("computer", "observe", &json!({"sessionId": sid, "target": target}));
+    assert_eq!(code, Some(7));
+    assert_eq!(portos(h, &["stop"]).0, Some(0));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let status = loop {
+        if let Some(s) = daemon.0.try_wait().unwrap() {
+            break s;
+        }
+        assert!(Instant::now() < deadline, "daemon did not stop");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(status.code(), Some(0));
 }

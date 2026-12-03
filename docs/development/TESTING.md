@@ -77,6 +77,8 @@ Rows of the [test plan](../test-plan.md) that have tests so far. *Partly* means 
 | M07 | `mcp_controls_devices_for_an_mcp_client`, `mcp_observe_act_observe_with_image_blocks` | |
 | M08 | `mcp_is_refused_desktop_control_without_local_opt_in`, `desktop_plugins_are_gated_by_origin` | |
 | M09 | `m09_the_default_home_is_per_user`, `m09_the_default_home_is_per_user_and_works` | Partly: the per-user default home and local control from it (the process test runs on macOS and Linux); the signed archive on a non-admin account with the release workflow |
+| M11 | `m11_the_foreground_daemon_hosts_computer_use` | Fake backend: the foreground daemon hosts the worker with no helper broker; consent, stale observation, session end and `portos stop`. The native backends in a logged-in session arrive with packaging |
+| C01 | `m11_the_foreground_daemon_hosts_computer_use`, `mcp_observe_act_observe_with_image_blocks` | Partly: the computer is one local route that declares both interfaces, its backend and supported operations; cloud registration and REST discovery with M3 |
 | C02 | `display_snapshot_is_off_by_default_and_base64_only`, `mcp_observe_act_observe_with_image_blocks` | Fake backend, local MCP only |
 | C04 | `observe_click_observe_loop`, `the_engine_runs_observe_act_observe_through_a_helper_process` | Fake backend |
 | C05 | `c05_every_baseline_operation_reaches_the_backend`, `c05_an_unsupported_operation_is_a_typed_error`, `bad_input_is_rejected_before_reaching_the_backend`, `wait_does_not_hold_the_session` | Fake backend, in-process and over the helper protocol; modifiers and native OS mapping with the native backends |
@@ -85,6 +87,8 @@ Rows of the [test plan](../test-plan.md) that have tests so far. *Partly* means 
 | C08 | `c08_two_sessions_never_inject_at_once`, `wait_does_not_hold_the_session`, `reverse_request_does_not_deadlock` | Partly, fake backend: one writer per computer across sessions; local against cloud input with M3 |
 | C09 | `targets_outside_the_allowlist_are_denied`, `sessions_end_expire_and_are_bounded` | Fake backend |
 | C10, C11 | `a_lost_helper_is_outcome_unknown_for_input`, `a_dead_helper_makes_the_computer_unavailable_and_ends_its_sessions` | Fake backend; cloud half with M3 |
+| C12 | `mcp_observe_act_observe_with_image_blocks` | Deferred: batches are not exposed, which the contract allows; the test checks no batch operation is advertised |
+| C13 | `mcp_observe_act_observe_with_image_blocks`, `c05_an_unsupported_operation_is_a_typed_error` | Partly: `endpoint_query` finds the computer by its interface, `control` drives it and only supported operations are advertised; the Echo/TV snapshot and tap fixtures run against the backend with M3 |
 | DOC01 | `cli_reference_matches_the_binary`, `every_error_type_and_reason_is_in_the_error_reference`, `every_portos_toml_key_is_documented` | Partly: CLI, config and errors; the protocol references are not generated yet |
 | DOC02 | `relative_markdown_links_resolve` | Partly: internal links only |
 | DOC03 | `guide_walkthroughs_run` | |
