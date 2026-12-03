@@ -15,7 +15,7 @@ How you upgrade depends on how you installed `portos`. An archive install update
 | Homebrew | `brew upgrade portos` |
 | winget | `winget upgrade <identifier>` |
 
-`portos update check` tells you which applies: with `--json`, its `managedBy` field names the installer that owns this binary (`msi`, `pkg`, `deb` or `homebrew`), or is `null` for an archive install.
+`portos update check` tells you which applies: with `--json`, its `managedBy` field names the installer that owns this binary (`msi`, `pkg`, `deb`, `homebrew` or `winget`), or is `null` for an archive install.
 
 ## What an upgrade keeps
 
@@ -116,7 +116,7 @@ If there is no `portos.old`, the rollback fails with [`UPDATE_NO_PREVIOUS`](../r
 
 ## Upgrade an installer or package manager install
 
-The installers mark the binary they install, and `portos update` and `portos update --rollback` refuse to replace it with [`UPDATE_MANAGED_INSTALL`](../reference/errors.md#update_managed_install) (exit code 8). Replacing the file would leave the installer's record of it wrong. The message says how to upgrade instead. `portos update check` still reports new releases.
+The installers mark the binary they install (winget's installs are recognised by the folder winget puts them in), and `portos update` and `portos update --rollback` refuse to replace it with [`UPDATE_MANAGED_INSTALL`](../reference/errors.md#update_managed_install) (exit code 8). Replacing the file would leave the installer's record of it wrong. The message says how to upgrade instead. `portos update check` still reports new releases.
 
 **Debian package.** Install the newer package with APT. It restarts `portos.service` on the new version and keeps `/etc/portos`, `/var/lib/portos` and `/var/cache/portos`:
 
@@ -136,7 +136,7 @@ sudo installer -pkg portos-<version>-macos-<arch>.pkg -target /
 
 **Homebrew.** Run `brew upgrade portos`. If you use the per-user service, run `portos service install` again afterwards so it points at the new binary.
 
-**winget.** Run `winget upgrade <identifier>` with the identifier you installed it with. `portos update` does not recognise a winget install as installer-owned, so it would not refuse to update one; use winget instead.
+**winget.** Run `winget upgrade <identifier>` with the identifier you installed it with. `portos update` refuses a winget install, which it recognises by the `WinGet\Packages` folder winget unpacks it into.
 
 Plugins installed in the home are not upgraded by any of these; see [Update the bundled plugin](#update-the-bundled-plugin). Install the new plugin from the package's own plugin folder: the Debian and macOS package folders are listed in [running as a daemon or service](run-as-daemon.md), and Homebrew prints its folder after it installs.
 

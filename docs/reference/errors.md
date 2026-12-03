@@ -176,7 +176,7 @@ Type `NOT_FOUND`. `portos update --rollback` found no `portos.old` beside the bi
 
 #### `UPDATE_MANAGED_INSTALL`
 
-Type `DENIED`. An installer or package manager installed this `portos` (the MSI, the macOS package, the Debian package or Homebrew), so `portos update` and `portos update --rollback` leave it alone: replacing the file would make the installer's record wrong. The message says how to update it, such as `brew upgrade portos` or a newer installer. `portos update check` still reports new releases, with `managedBy` naming the installer. The installers mark their binary with `portos.managed` beside it (the MSI) or `lib/portos/managed` under its prefix.
+Type `DENIED`. An installer or package manager installed this `portos` (the MSI, the macOS package, the Debian package, Homebrew or winget), so `portos update` and `portos update --rollback` leave it alone: replacing the file would make the installer's record wrong. The message says how to update it, such as `brew upgrade portos` or a newer installer. `portos update check` still reports new releases, with `managedBy` naming the installer. The installers mark their binary with `portos.managed` beside it (the MSI) or `lib/portos/managed` under its prefix; a winget install is recognised by winget's `WinGet\Packages` folder.
 
 #### `UPDATE_TOO_LARGE`
 

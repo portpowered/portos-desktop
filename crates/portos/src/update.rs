@@ -438,12 +438,19 @@ fn unpack_and_swap(verified: &Verified, exe: &Path, staging: &Path) -> Result<In
 /// What installed this binary, when an installer or package manager did:
 /// it leaves a marker naming itself, `portos.managed` beside the
 /// executable (the MSI) or `../lib/portos/managed` (the macOS and Debian
-/// packages, Homebrew). The executable's resolved path is tried too, since
-/// a package manager may link it from elsewhere.
+/// packages, Homebrew). winget unpacks a portable package unchanged, so it
+/// cannot leave a marker; its packages are recognised by the folder winget
+/// unpacks them into, `...\WinGet\Packages\<package>`. The executable's
+/// resolved path is tried too, since a package manager may link it from
+/// elsewhere (winget's `Links` folder, Homebrew's `bin`).
 #[must_use]
 pub fn managed_by(exe: &Path) -> Option<String> {
     let resolved = fs::canonicalize(exe).ok();
-    [Some(exe), resolved.as_deref()].into_iter().flatten().filter_map(Path::parent).find_map(|dir| {
+    let paths = [Some(exe), resolved.as_deref()];
+    if paths.into_iter().flatten().any(in_winget_packages) {
+        return Some("winget".to_owned());
+    }
+    paths.into_iter().flatten().filter_map(Path::parent).find_map(|dir| {
         [dir.join("portos.managed"), dir.join("../lib/portos/managed")].iter().find_map(|marker| {
             let text = fs::read_to_string(marker).ok()?;
             let name = text.trim();
@@ -451,6 +458,14 @@ pub fn managed_by(exe: &Path) -> Option<String> {
             plain.then(|| name.to_owned())
         })
     })
+}
+
+/// Whether `path` is inside a `WinGet/Packages` folder, where winget keeps
+/// the portable packages it installs (per user under `%LOCALAPPDATA%\Microsoft`,
+/// per machine under `%ProgramFiles%`).
+fn in_winget_packages(path: &Path) -> bool {
+    let names: Vec<String> = path.components().map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase()).collect();
+    names.windows(2).any(|pair| pair[0] == "winget" && pair[1] == "packages")
 }
 
 /// How to update an install that `manager` owns.
@@ -461,6 +476,7 @@ pub fn managed_update_hint(manager: &str) -> &'static str {
         "homebrew" => "`brew upgrade portos`",
         "msi" => "a newer Port OS installer (MSI)",
         "pkg" => "a newer Port OS installer package",
+        "winget" => "`winget upgrade` with the package's identifier",
         _ => "the tool that installed it",
     }
 }
@@ -721,6 +737,22 @@ mod tests {
         assert_eq!(managed_by(&exe), None);
         assert_eq!(managed_update_hint("homebrew"), "`brew upgrade portos`");
         assert_eq!(managed_update_hint("other"), "the tool that installed it");
+    }
+
+    #[test]
+    fn a_winget_package_folder_names_winget_as_the_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Microsoft").join("WinGet").join("Packages").join("Example.Portos_Microsoft.Winget.Source_x");
+        let exe = root.join("portos-1.0.0-windows-x64").join("portos.exe");
+        fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        fs::write(&exe, b"x").unwrap();
+        assert_eq!(managed_by(&exe).as_deref(), Some("winget"));
+        let e = refuse_managed(&exe).unwrap_err();
+        assert!(e.message.contains("winget upgrade"), "{}", e.message);
+        // Case does not matter, as on Windows; a folder merely named winget is not enough.
+        assert!(in_winget_packages(Path::new("C:/Program Files/WINGET/packages/X/portos.exe")));
+        assert!(!in_winget_packages(Path::new("/home/u/winget/portos")));
+        assert!(!in_winget_packages(Path::new("/opt/packages/winget/portos")));
     }
 
     #[test]
