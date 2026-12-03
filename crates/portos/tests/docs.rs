@@ -73,6 +73,21 @@ fn every_exit_code_is_in_the_cli_guide() {
     }
 }
 
+#[test]
+fn every_local_api_method_is_in_the_cli_guide() {
+    let guide = cli_guide();
+    let src = std::fs::read_to_string(repo().join("crates/portos-runtime/src/api.rs")).unwrap();
+    let mut methods = vec![];
+    // Match arms of `LocalApi::call`: `"a/b" | "c" => ...`.
+    for line in src.lines().map(str::trim_start).filter(|l| l.starts_with('"') && l.contains("=>")) {
+        let arms = line.split("=>").next().unwrap();
+        methods.extend(arms.split('|').map(|m| m.trim().trim_matches('"').to_owned()));
+    }
+    assert!(methods.len() >= 15, "could not parse api.rs: {methods:?}");
+    let missing: Vec<_> = methods.iter().filter(|m| !guide.contains(&format!("`{m}`"))).collect();
+    assert!(missing.is_empty(), "docs/guides/cli.md does not document local API methods: {missing:?}");
+}
+
 fn markdown_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();

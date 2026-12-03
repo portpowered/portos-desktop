@@ -197,16 +197,19 @@ The protocol is newline-delimited JSON-RPC 2.0, one message per line, with a 1 M
 | Method | Params | Result |
 |---|---|---|
 | `initialize` | `{clientInfo}` | `{protocolVersion, serverInfo, installationId}` |
+| `initialized` | — | `null` (optional acknowledgement) |
 | `daemon/status`, `daemon/health` | — | status object, `{status: "ok"}` |
-| `config/validate`, `config/plan`, `config/apply` | — | validation, plan, reconcile report |
+| `config/validate`, `config/plan` | — | validation, plan |
+| `config/apply` (alias `config/reload`) | — | reconcile report |
 | `instances/list` | — | `{instances}` |
-| `endpoints/list` | — | `{routes}` |
+| `endpoints/list` (alias `routes/list`) | — | `{routes}` |
 | `endpoints/query` | `{query?, interface?}` | `{routes}` |
 | `endpoints/get` | `{target}` | `{route}` |
 | `attributes/query` | `{target}` | `{route, attributes}` |
 | `message/dispatch` | `{target, message: "power/turn-off[@1.0]", body?, timeoutMs?, origin?}` | dispatch outcome |
 | `cloud/status` | — | `{linked, state}` |
-| `shutdown` | — | `{}` |
+| `cloud/link`, `cloud/unlink` | — | `UNSUPPORTED` until M3 |
+| `shutdown` (alias `daemon/stop`) | — | `{}` |
 
 `origin` may be `"local"` (the default) or `"mcp"`. Use `"mcp"` when you forward requests from an AI assistant, so the MCP policy applies. A client can never claim the cloud origin.
 
