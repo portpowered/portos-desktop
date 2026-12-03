@@ -53,6 +53,12 @@ impl Context {
         }
     }
 
+    /// Drops the host connection immediately, as a crash would. For tests
+    /// and unrecoverable errors; prefer returning typed errors.
+    pub async fn abort(&self) {
+        self.peer.close().await;
+    }
+
     /// Reads a secret declared in the plugin manifest.
     pub async fn secret(&self, name: &str) -> Result<String, RpcError> {
         let params = SecretGetParams { instance_id: self.instance_id.clone(), name: name.to_owned() };

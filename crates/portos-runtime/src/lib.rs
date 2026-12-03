@@ -1,1 +1,20 @@
+//! The Port OS runtime (architecture plan §3, §6, §9, §11, §11a).
+//!
+//! Every run mode (service, foreground daemon, embedded app-server, local
+//! MCP, one-shot) builds the same [`Runtime`] from [`RuntimeDeps`] and only
+//! swaps the lifetime source and the local API transport.
 
+mod api;
+mod deps;
+pub mod ipc;
+mod lock;
+mod runtime;
+mod watch;
+
+pub use api::{LOCAL_API_VERSION, LocalApi};
+pub use deps::{FileSecrets, IdSource, RuntimeDeps, SequentialIds, UuidIds};
+pub use lock::{HomeLock, LockError};
+pub use runtime::{
+    DispatchReport, InstanceInfo, InstanceStatus, Origin, ReconcileReport, Runtime, RuntimeError, StepResult,
+};
+pub use watch::watch_config;

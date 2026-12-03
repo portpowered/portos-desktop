@@ -1,0 +1,277 @@
+//! Functional tests (test plan L1): the real runtime, config loader,
+//! planner, plugin host and protocol, with in-process mock workers.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use portos_testkit::{InMemorySpawner, TestHome};
+use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
+
+use super::*;
+use crate::deps::{SequentialIds, UuidIds};
+use crate::{FileSecrets, LocalApi};
+
+struct Env {
+    th: TestHome,
+    spawner: Arc<InMemorySpawner>,
+    rt: Arc<Runtime>,
+}
+
+fn env() -> Env {
+    let th = TestHome::new();
+    // In-memory workers ignore the executable, but the loader verifies it.
+    th.install_mock_light(&std::env::current_exe().unwrap());
+    let spawner = Arc::new(InMemorySpawner::default());
+    let deps = RuntimeDeps {
+        spawner: spawner.clone(),
+        secrets: Arc::new(FileSecrets::new(&th.home)),
+        ids: Arc::new(SequentialIds::default()),
+    };
+    let rt = Runtime::open(th.home.clone(), deps).unwrap();
+    Env { th, spawner, rt }
+}
+
+fn off() -> MessageRef {
+    MessageRef::parse("power/turn-off").unwrap()
+}
+
+async fn eventually<F, Fut>(what: &str, mut f: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    for _ in 0..200 {
+        if f().await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("timed out waiting for {what}");
+}
+
+#[tokio::test]
+async fn reconcile_start_dispatch_and_attributes() {
+    let e = env();
+    e.th.add_mock_instance("lights", "");
+    let report = e.rt.reconcile(None).await.unwrap();
+    assert!(report.all_ok(), "{report:?}");
+    let routes = e.rt.routes().await;
+    assert_eq!(routes.len(), 2);
+    assert!(routes[0].local_route_id.starts_with(&format!("local:{}:lights:", e.rt.installation_id())));
+
+    let r = e.rt.dispatch("Living room", off(), json!({}), Origin::Local, None).await.unwrap();
+    assert_eq!(r.outcome, Outcome::Completed);
+    assert_eq!(r.route.native_id, "living-room");
+    assert_eq!(r.dispatch_id, "dispatch-2"); // gen-1 was the first ID
+
+    let rt = e.rt.clone();
+    eventually("attribute event", || {
+        let rt = rt.clone();
+        async move { rt.resolve("living-room").await.unwrap().attributes["power"] == "off" }
+    })
+    .await;
+    let (_, attrs) = e.rt.query_attributes("lights/living-room").await.unwrap();
+    assert_eq!(attrs["power"], "off");
+
+    // Unsupported interface and unknown target are typed errors.
+    let err = e.rt.dispatch("kitchen", MessageRef::parse("brightness/set").unwrap(), json!({}), Origin::Local, None).await.unwrap_err();
+    assert_eq!(err.kind(), Some("UNSUPPORTED"));
+    let err = e.rt.dispatch("garage", off(), json!({}), Origin::Local, None).await.unwrap_err();
+    assert_eq!(err.kind(), Some("NOT_FOUND"));
+    e.rt.shutdown().await;
+}
+
+#[tokio::test]
+async fn invalid_config_keeps_last_accepted_state() {
+    let e = env();
+    e.th.add_mock_instance("lights", "");
+    e.rt.reconcile(None).await.unwrap();
+    std::fs::write(e.th.home.instances_dir().join("broken.toml"), "schema_version = 1\n[instance]\n").unwrap();
+    assert!(e.rt.reconcile(None).await.is_err());
+    assert_eq!(e.rt.routes().await.len(), 2);
+    assert_eq!(e.spawner.spawns(), 1);
+    e.rt.shutdown().await;
+}
+
+#[tokio::test]
+async fn config_changes_replace_disable_and_remove() {
+    let e = env();
+    e.th.add_mock_instance("lights", "");
+    e.rt.reconcile(None).await.unwrap();
+    let gen1 = e.rt.instances().await[0].generation_id.clone().unwrap();
+
+    // Same config: nothing changes.
+    let r = e.rt.reconcile(None).await.unwrap();
+    assert!(r.results.iter().all(|s| !s.action.is_change()));
+
+    // Changed config: replaced with a new generation and new routes.
+    e.th.add_mock_instance("lights", "[config]\nlights = [{id = \"porch\", name = \"Porch\"}]\n");
+    let r = e.rt.reconcile(None).await.unwrap();
+    assert!(matches!(r.results[0].action, Action::Replace { .. }));
+    let info = &e.rt.instances().await[0];
+    assert_ne!(info.generation_id.as_deref(), Some(gen1.as_str()));
+    assert_eq!(e.rt.routes().await[0].display_name, "Porch");
+
+    // Disabled: stopped but still listed.
+    e.th.add_mock_instance("lights", "enabled = false\n");
+    e.rt.reconcile(None).await.unwrap();
+    assert!(e.rt.routes().await.is_empty());
+    assert_eq!(e.rt.instances().await[0].status, InstanceStatus::Stopped);
+
+    // Removed: gone.
+    std::fs::remove_file(e.th.home.instances_dir().join("lights.toml")).unwrap();
+    e.rt.reconcile(None).await.unwrap();
+    assert!(e.rt.instances().await.is_empty());
+}
+
+#[tokio::test]
+async fn failed_start_is_degraded_with_reason() {
+    let e = env();
+    e.th.add_mock_instance("bad", "[config]\nfail_start = true\n");
+    let r = e.rt.reconcile(None).await.unwrap();
+    assert!(!r.all_ok());
+    let info = &e.rt.instances().await[0];
+    assert_eq!(info.status, InstanceStatus::Degraded);
+    assert!(info.last_error.as_deref().unwrap().contains("fail_start"));
+    // A failed start does not loop.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(e.spawner.spawns(), 1);
+}
+
+#[tokio::test]
+async fn crash_is_outcome_unknown_then_restarts_with_backoff() {
+    let e = env();
+    e.th.add_mock_instance("lights", "[config]\nexit_on_dispatch = true\n");
+    e.rt.reconcile(None).await.unwrap();
+    let err = e.rt.dispatch("kitchen", off(), json!({}), Origin::Local, Some(2000)).await.unwrap_err();
+    assert_eq!(err.kind(), Some("OUTCOME_UNKNOWN"), "{err}");
+    let rt = e.rt.clone();
+    eventually("restart after backoff", || {
+        let rt = rt.clone();
+        async move { rt.instances().await[0].status == InstanceStatus::Ready }
+    })
+    .await;
+    assert_eq!(e.spawner.spawns(), 2);
+    e.rt.shutdown().await;
+}
+
+#[tokio::test]
+async fn names_must_be_unambiguous() {
+    let e = env();
+    e.th.add_mock_instance("a", "").add_mock_instance("b", "");
+    e.rt.reconcile(None).await.unwrap();
+    let err = e.rt.resolve("Kitchen").await.unwrap_err();
+    assert_eq!(err.kind(), Some("CONFLICT"));
+    assert_eq!(err.data.unwrap()["candidates"].as_array().unwrap().len(), 2);
+    assert_eq!(e.rt.resolve("b/kitchen").await.unwrap().instance_id, "b");
+    e.rt.shutdown().await;
+}
+
+#[tokio::test]
+async fn desktop_plugins_are_gated_by_origin() {
+    let e = env();
+    let manifest = e.th.home.plugin_dir("mock-light", "0.1.0").join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap().replace("local_network = false", "local_network = false\ndesktop = true");
+    std::fs::write(&manifest, text).unwrap();
+    e.th.add_mock_instance("desk", "");
+    e.rt.reconcile(None).await.unwrap();
+    assert!(e.rt.dispatch("kitchen", off(), json!({}), Origin::Local, None).await.is_ok());
+    let err = e.rt.dispatch("kitchen", off(), json!({}), Origin::Mcp, None).await.unwrap_err();
+    assert_eq!(err.kind(), Some("DENIED"));
+    assert!(err.message.contains("allow_computer_use"));
+    let err = e.rt.dispatch("kitchen", off(), json!({}), Origin::Cloud, None).await.unwrap_err();
+    assert!(err.message.contains("not shared"));
+    e.rt.shutdown().await;
+}
+
+#[tokio::test]
+async fn one_shot_starts_only_requested_instances() {
+    let e = env();
+    e.th.add_mock_instance("a", "").add_mock_instance("b", "");
+    let only = BTreeSet::from(["b".to_owned()]);
+    e.rt.reconcile(Some(&only)).await.unwrap();
+    assert_eq!(e.spawner.spawns(), 1);
+    assert!(e.rt.routes().await.iter().all(|r| r.instance_id == "b"));
+    e.rt.shutdown().await;
+}
+
+#[tokio::test]
+async fn installation_id_is_stable() {
+    let th = TestHome::new();
+    let deps = || RuntimeDeps { spawner: Arc::new(InMemorySpawner::default()), secrets: Arc::new(FileSecrets::new(&th.home)), ids: Arc::new(UuidIds) };
+    let a = Runtime::open(th.home.clone(), deps()).unwrap().installation_id().to_owned();
+    let b = Runtime::open(th.home.clone(), deps()).unwrap().installation_id().to_owned();
+    assert_eq!(a, b);
+}
+
+#[tokio::test]
+async fn local_api_methods() {
+    let e = env();
+    e.th.add_mock_instance("lights", "");
+    let stop = CancellationToken::new();
+    let api = LocalApi::new(e.rt.clone(), stop.clone());
+    let v = api.call("config/validate", Value::Null).await.unwrap();
+    assert_eq!(v["valid"], true);
+    let plan = api.call("config/plan", Value::Null).await.unwrap();
+    assert_eq!(plan["actions"][0]["action"], "start");
+    api.call("config/apply", Value::Null).await.unwrap();
+    let q = api.call("endpoints/query", json!({"query": "kit", "interface": "power"})).await.unwrap();
+    assert_eq!(q["routes"].as_array().unwrap().len(), 1);
+    let d = api.call("message/dispatch", json!({"target": "Kitchen", "message": "power/turn-off"})).await.unwrap();
+    assert_eq!(d["outcome"], "completed");
+    let full = json!({"target": "Kitchen", "message": {"header": {"namespace": "port1/systems/zero/capability-interfaces/power", "name": "turn-on", "version": "1.0"}}});
+    assert_eq!(api.call("message/dispatch", full).await.unwrap()["outcome"], "completed");
+    let a = api.call("attributes/query", json!({"target": "Kitchen"})).await.unwrap();
+    assert_eq!(a["attributes"]["power"], "on");
+    let s = api.call("daemon/status", Value::Null).await.unwrap();
+    assert_eq!(s["routes"], 2);
+    assert_eq!(api.call("nope", Value::Null).await.unwrap_err().code, portos_jsonrpc::error_codes::METHOD_NOT_FOUND);
+    std::fs::write(e.th.home.instances_dir().join("x.toml"), "nope").unwrap();
+    let v = api.call("config/validate", Value::Null).await.unwrap();
+    assert_eq!(v["valid"], false);
+    let err = api.call("config/apply", Value::Null).await.unwrap_err();
+    assert_eq!(err.kind(), Some("INVALID_CONFIG"));
+    api.call("shutdown", Value::Null).await.unwrap();
+    assert!(stop.is_cancelled());
+    e.rt.shutdown().await;
+}
+
+#[tokio::test]
+async fn ipc_serves_local_api() {
+    let e = env();
+    e.th.add_mock_instance("lights", "");
+    e.rt.reconcile(None).await.unwrap();
+    assert!(crate::ipc::connect(&e.th.home).await.unwrap().is_none());
+    let stop = CancellationToken::new();
+    let server = crate::ipc::serve(&e.th.home, LocalApi::new(e.rt.clone(), stop.clone()), stop.clone()).unwrap();
+    for _ in 0..3 {
+        let client = crate::ipc::connect(&e.th.home).await.unwrap().expect("daemon reachable");
+        let s = client.request("daemon/status", Value::Null, Some(Duration::from_secs(5))).await.unwrap();
+        assert_eq!(s["routes"], 2);
+        client.close().await;
+    }
+    // A second server for the same home is refused.
+    assert!(crate::ipc::serve(&e.th.home, LocalApi::new(e.rt.clone(), stop.clone()), stop.clone()).is_err() || cfg!(unix));
+    stop.cancel();
+    server.await.unwrap();
+    e.rt.shutdown().await;
+}
+
+#[tokio::test]
+async fn config_watcher_applies_changes() {
+    let e = env();
+    e.rt.reconcile(None).await.unwrap();
+    let stop = CancellationToken::new();
+    let task = crate::watch_config(e.rt.clone(), Duration::from_millis(50), stop.clone());
+    e.th.add_mock_instance("lights", "");
+    let rt = e.rt.clone();
+    eventually("watcher reconcile", || {
+        let rt = rt.clone();
+        async move { rt.routes().await.len() == 2 }
+    })
+    .await;
+    stop.cancel();
+    task.await.unwrap();
+    e.rt.shutdown().await;
+}

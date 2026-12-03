@@ -1,10 +1,30 @@
 [package]
 name = "portos-runtime"
+description = "Composition root, instance supervision, registry, dispatcher, local API and IPC transport."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 publish = false
+
+[dependencies]
+portos-domain.workspace = true
+portos-jsonrpc.workspace = true
+portos-config.workspace = true
+portos-plugin-host.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+sha2.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+portos-testkit.workspace = true
+portos-plugin-sdk.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

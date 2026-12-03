@@ -8,6 +8,8 @@
 
 mod home;
 mod mock_light;
+mod spawner;
 
 pub use home::{TestHome, workspace_bin};
 pub use mock_light::MockLight;
+pub use spawner::InMemorySpawner;

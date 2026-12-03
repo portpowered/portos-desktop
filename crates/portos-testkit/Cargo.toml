@@ -15,12 +15,12 @@ path = "src/bin/mock_light_worker.rs"
 portos-domain.workspace = true
 portos-plugin-sdk.workspace = true
 portos-config.workspace = true
+portos-plugin-host.workspace = true
 tokio.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 
 [dev-dependencies]
-portos-plugin-host.workspace = true
 portos-jsonrpc.workspace = true
 
 [lints]

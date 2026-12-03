@@ -1,0 +1,119 @@
+//! One-shot access to a home's runtime: the daemon over IPC when one is
+//! running, otherwise a temporary in-process runtime (architecture plan
+//! §11a, "One owner per home").
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::time::Duration;
+
+use portos_config::Home;
+use portos_jsonrpc::{CallError, Peer, RpcError};
+use portos_runtime::{HomeLock, LocalApi, LockError, Runtime, RuntimeDeps, ipc};
+use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
+
+use crate::exit::{self, Failure};
+
+/// Which instances a temporary runtime must start.
+pub enum Need {
+    /// None: load configuration only.
+    Nothing,
+    /// Every automatically started instance.
+    All,
+    /// Only these instances.
+    Instances(BTreeSet<String>),
+}
+
+pub enum Client {
+    Daemon(Peer),
+    Ephemeral { runtime: Arc<Runtime>, api: LocalApi, _lock: HomeLock },
+}
+
+const IPC_TIMEOUT: Duration = Duration::from_secs(120);
+
+impl Client {
+    pub async fn connect(home: &Home, no_ephemeral: bool, need: Need) -> Result<Self, Failure> {
+        if let Some(peer) = daemon(home).await? {
+            return Ok(Self::Daemon(peer));
+        }
+        if no_ephemeral {
+            return Err(Failure::new(
+                exit::NO_DAEMON,
+                format!("no Port OS daemon is running for {}; start one with `portos daemon`", home.root().display()),
+            ));
+        }
+        let lock = match HomeLock::try_acquire(home) {
+            Ok(lock) => lock,
+            Err(LockError::Busy(_)) => return wait_for_daemon(home).await.map(Self::Daemon),
+            Err(e) => return Err(Failure::new(exit::FAILURE, e.to_string())),
+        };
+        let runtime = Runtime::open(home.clone(), RuntimeDeps::production(home)).map_err(|e| Failure::new(exit::FAILURE, e.to_string()))?;
+        let only = match &need {
+            Need::Nothing => Some(BTreeSet::new()),
+            Need::All => None,
+            Need::Instances(set) => Some(set.clone()),
+        };
+        match runtime.reconcile(only.as_ref()).await {
+            Ok(report) => {
+                for step in report.results.iter().filter(|s| !s.ok) {
+                    eprintln!("warning: {}: {}", step.action.instance(), step.error.as_deref().unwrap_or("failed"));
+                }
+            }
+            Err(issues) if matches!(need, Need::Nothing) => tracing::debug!("configuration invalid: {issues}"),
+            Err(issues) => {
+                runtime.shutdown().await;
+                return Err(Failure::new(exit::INVALID_CONFIG, format!("configuration is invalid:\n{issues}")));
+            }
+        }
+        if !matches!(need, Need::Nothing) {
+            eprintln!("hint: no daemon is running, so a temporary runtime handled this command; run `portos daemon` for faster repeated use");
+        }
+        let api = LocalApi::new(runtime.clone(), CancellationToken::new());
+        Ok(Self::Ephemeral { runtime, api, _lock: lock })
+    }
+
+    pub fn is_daemon(&self) -> bool {
+        matches!(self, Self::Daemon(_))
+    }
+
+    pub async fn call(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        match self {
+            Self::Daemon(peer) => peer.request(method, params, Some(IPC_TIMEOUT)).await.map_err(|e| {
+                if method == "message/dispatch" { e.into_outcome_error() } else { CallError::into_rpc_error(e) }
+            }),
+            Self::Ephemeral { api, .. } => api.call(method, params).await,
+        }
+    }
+
+    pub async fn close(&self) {
+        match self {
+            Self::Daemon(peer) => peer.close().await,
+            Self::Ephemeral { runtime, .. } => runtime.shutdown().await,
+        }
+    }
+}
+
+/// Connects to the daemon and completes the `initialize` handshake.
+async fn daemon(home: &Home) -> Result<Option<Peer>, Failure> {
+    let Some(peer) = ipc::connect(home).await.map_err(|e| Failure::new(exit::FAILURE, format!("cannot reach the daemon: {e}")))? else {
+        return Ok(None);
+    };
+    peer.request("initialize", json!({"clientInfo": {"name": "portos-cli", "version": env!("CARGO_PKG_VERSION")}}), Some(Duration::from_secs(10)))
+        .await
+        .map_err(|e| Failure::new(exit::FAILURE, format!("daemon did not answer: {e}")))?;
+    Ok(Some(peer))
+}
+
+/// Another runtime holds the lock: usually a daemon that is still starting.
+async fn wait_for_daemon(home: &Home) -> Result<Peer, Failure> {
+    for _ in 0..50 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if let Some(peer) = daemon(home).await? {
+            return Ok(peer);
+        }
+    }
+    Err(Failure::new(
+        exit::HOME_BUSY,
+        format!("another Port OS runtime owns {} and does not accept commands (an MCP or app-server session?)", home.root().display()),
+    ))
+}

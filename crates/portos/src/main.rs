@@ -1,1 +1,180 @@
-fn main() {}
+//! `portos`: the Port OS runtime in one binary (architecture plan §11a).
+//!
+//! The same runtime runs as a foreground or service daemon, an embedded
+//! app-server on stdio, a local MCP server, or a one-shot command. One-shot
+//! commands use a running daemon over IPC and otherwise start a temporary
+//! in-process runtime.
+
+mod client;
+mod commands;
+mod exit;
+mod output;
+mod serve;
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Duration;
+
+use clap::{Parser, Subcommand};
+
+use crate::exit::Failure;
+
+#[derive(Parser)]
+#[command(name = "portos", version, about = "Port OS: control local devices and services, alone or linked to Port OS Cloud.")]
+pub struct Cli {
+    /// Installation home (default: $PORTOS_HOME, then the per-user data directory).
+    #[arg(long, global = true, value_name = "DIR")]
+    pub home: Option<PathBuf>,
+    /// Fail instead of starting a temporary runtime when no daemon is running.
+    #[arg(long, global = true)]
+    pub no_ephemeral: bool,
+    /// Print machine-readable JSON.
+    #[arg(long, global = true)]
+    pub json: bool,
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Subcommand)]
+pub enum Command {
+    /// Create the home directory layout and a default portos.toml.
+    Init,
+    /// Show runtime, instance and cloud status.
+    Status,
+    /// Validate, preview or apply configuration.
+    #[command(subcommand)]
+    Config(ConfigCmd),
+    /// Run the runtime in the foreground (Ctrl-C stops it).
+    Daemon {
+        /// Run under the OS service manager.
+        #[arg(long)]
+        service: bool,
+    },
+    /// Stop the running daemon for this home.
+    Stop,
+    /// Serve the local API as JSON-RPC to a parent process.
+    AppServer {
+        /// Transport. Only `stdio://` in this build.
+        #[arg(long, default_value = "stdio://")]
+        listen: String,
+    },
+    /// Serve local devices to an MCP client (Codex, Claude Code, ...) on stdio.
+    Mcp,
+    /// List configured plugin instances.
+    #[command(subcommand)]
+    Instances(InstancesCmd),
+    /// Find, inspect and control devices.
+    #[command(subcommand)]
+    Devices(DevicesCmd),
+    /// Manage installed plugins.
+    #[command(subcommand)]
+    Plugin(PluginCmd),
+    /// Port OS Cloud connection.
+    #[command(subcommand)]
+    Cloud(CloudCmd),
+}
+
+#[derive(Subcommand)]
+pub enum ConfigCmd {
+    /// Check portos.toml, instances and plugins without changing anything.
+    Validate,
+    /// Show what applying the configuration would start, replace or stop.
+    Plan,
+    /// Ask the running daemon to apply the configuration now.
+    Apply,
+}
+
+#[derive(Subcommand)]
+pub enum InstancesCmd {
+    /// List instances and their state.
+    List,
+}
+
+#[derive(Subcommand)]
+pub enum DevicesCmd {
+    /// List devices (routes).
+    List {
+        /// Case-insensitive name or ID substring.
+        #[arg(long)]
+        query: Option<String>,
+        /// Only devices implementing this interface, e.g. `power`.
+        #[arg(long)]
+        interface: Option<String>,
+    },
+    /// Read a device's current attributes.
+    Show { target: String },
+    /// Send a capability message, e.g. `portos devices control "Living room" power turn-off`.
+    Control {
+        /// Route ID, `instance/native-id`, native ID or exact display name.
+        target: String,
+        /// Capability interface, e.g. `power`.
+        capability: String,
+        /// Message name, optionally `@version`, e.g. `turn-off`.
+        message: String,
+        /// Message body as JSON.
+        #[arg(long)]
+        body: Option<String>,
+        /// Dispatch timeout in milliseconds.
+        #[arg(long)]
+        timeout_ms: Option<u64>,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum PluginCmd {
+    /// List installed plugin releases.
+    List,
+    /// Install a plugin release from a local directory containing plugin.toml.
+    Install {
+        #[arg(long, value_name = "DIR")]
+        from: PathBuf,
+        /// Replace an installed release with the same version.
+        #[arg(long)]
+        force: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum CloudCmd {
+    /// Show the Port OS Cloud link state.
+    Status,
+    /// Link this installation to Port OS Cloud (device-code flow).
+    Link,
+    /// Unlink from Port OS Cloud.
+    Unlink,
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    init_tracing(&cli.command);
+    let rt = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("error: cannot start async runtime: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let result = rt.block_on(commands::run(cli));
+    // A blocking stdin read must not hold the process open.
+    rt.shutdown_timeout(Duration::from_millis(200));
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(Failure { code, message }) => {
+            if !message.is_empty() {
+                eprintln!("error: {message}");
+            }
+            ExitCode::from(code)
+        }
+    }
+}
+
+/// Logs go to stderr (stdout carries protocol or command output). Filter
+/// with `PORTOS_LOG`, e.g. `PORTOS_LOG=debug`.
+fn init_tracing(command: &Command) {
+    let default = match command {
+        Command::Daemon { .. } | Command::AppServer { .. } | Command::Mcp => "info",
+        _ => "warn",
+    };
+    let filter = tracing_subscriber::EnvFilter::try_from_env("PORTOS_LOG").unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(default));
+    let _ = tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).with_target(false).try_init();
+}

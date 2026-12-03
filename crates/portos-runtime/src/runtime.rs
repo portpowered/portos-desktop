@@ -1,0 +1,652 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
+
+use portos_config::model::{LifecycleMode, PortosConfig, RestartPolicy};
+use portos_config::{Action, ConfigIssues, DesiredInstance, DesiredState, Home, ObservedInstance, Plan, load_snapshot, plan};
+use portos_domain::protocol::{DispatchParams, InstanceStartParams, Outcome};
+use portos_domain::{Availability, Message, MessageRef, Route, WorkerRoute, local_route_id};
+use portos_jsonrpc::{Limits, RpcError, error_codes};
+use portos_plugin_host::{Worker, WorkerEvent, WorkerSpec};
+use serde::Serialize;
+use serde_json::{Map, Value, json};
+use tokio::sync::{Mutex, RwLock, mpsc};
+
+use crate::deps::RuntimeDeps;
+
+/// Where a command came from. Policy differs by origin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// Local API: app, CLI, embedded host.
+    Local,
+    /// Local MCP clients (`portos mcp`).
+    Mcp,
+    /// Port OS Cloud through the device client.
+    Cloud,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum InstanceStatus {
+    Starting,
+    Ready,
+    Degraded,
+    Backoff,
+    Stopping,
+    Stopped,
+    Disabled,
+    Manual,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceInfo {
+    pub id: String,
+    pub plugin: String,
+    pub version: String,
+    pub status: InstanceStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generation_id: Option<String>,
+    pub routes: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    pub revision: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepResult {
+    #[serde(flatten)]
+    pub action: Action,
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ReconcileReport {
+    pub results: Vec<StepResult>,
+}
+
+impl ReconcileReport {
+    #[must_use]
+    pub fn all_ok(&self) -> bool {
+        self.results.iter().all(|r| r.ok)
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DispatchReport {
+    pub dispatch_id: String,
+    pub route: Route,
+    pub outcome: Outcome,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub response: Option<Message>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RuntimeError {
+    #[error("invalid configuration:\n{0}")]
+    Config(ConfigIssues),
+    #[error("{0}")]
+    Io(#[from] std::io::Error),
+}
+
+struct Record {
+    desired: DesiredInstance,
+    status: InstanceStatus,
+    generation: Option<String>,
+    worker: Option<Arc<Worker>>,
+    routes: Vec<WorkerRoute>,
+    last_error: Option<String>,
+    restarts: u32,
+    started_at: Option<Instant>,
+}
+
+/// The runtime: instance supervision, registry and dispatch.
+pub struct Runtime {
+    home: Home,
+    deps: RuntimeDeps,
+    installation_id: String,
+    records: RwLock<BTreeMap<String, Record>>,
+    last_desired: RwLock<Option<DesiredState>>,
+    reconcile_lock: Mutex<()>,
+    lanes: std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    events_tx: mpsc::Sender<WorkerEvent>,
+    shutting_down: AtomicBool,
+    started: Instant,
+    weak: Weak<Runtime>,
+}
+
+const MAX_BACKOFF: Duration = Duration::from_secs(30);
+const HEALTHY_RESET: Duration = Duration::from_secs(60);
+const DEFAULT_DISPATCH_TIMEOUT_MS: u64 = 30_000;
+
+impl Runtime {
+    /// Opens the runtime for a home. Does not start any instance; call
+    /// [`Runtime::reconcile`]. The caller must hold the [`crate::HomeLock`].
+    pub fn open(home: Home, deps: RuntimeDeps) -> Result<Arc<Runtime>, RuntimeError> {
+        std::fs::create_dir_all(home.state_dir())?;
+        let installation_id = installation_id(&home)?;
+        let (events_tx, events_rx) = mpsc::channel(256);
+        let rt = Arc::new_cyclic(|weak| Runtime {
+            home,
+            deps,
+            installation_id,
+            records: RwLock::new(BTreeMap::new()),
+            last_desired: RwLock::new(None),
+            reconcile_lock: Mutex::new(()),
+            lanes: std::sync::Mutex::new(HashMap::new()),
+            events_tx,
+            shutting_down: AtomicBool::new(false),
+            started: Instant::now(),
+            weak: weak.clone(),
+        });
+        tokio::spawn(event_loop(Arc::downgrade(&rt), events_rx));
+        Ok(rt)
+    }
+
+    #[must_use]
+    pub fn home(&self) -> &Home {
+        &self.home
+    }
+
+    #[must_use]
+    pub fn installation_id(&self) -> &str {
+        &self.installation_id
+    }
+
+    /// Validates the current configuration without changing anything.
+    pub fn validate(&self) -> Result<DesiredState, ConfigIssues> {
+        load_snapshot(&self.home)
+    }
+
+    /// Computes what a reconcile would do, without applying it.
+    pub async fn plan(&self) -> Result<Plan, ConfigIssues> {
+        let desired = load_snapshot(&self.home)?;
+        Ok(plan(&desired, &self.observed().await, None))
+    }
+
+    /// The last successfully loaded `portos.toml`.
+    pub async fn config(&self) -> Option<PortosConfig> {
+        self.last_desired.read().await.as_ref().map(|d| d.config.clone())
+    }
+
+    /// Loads configuration and converges running instances onto it.
+    /// Serialized: concurrent calls run one after another. An invalid
+    /// configuration changes nothing and keeps the last accepted state.
+    ///
+    /// `only` limits which instances may be started (one-shot runs).
+    pub async fn reconcile(&self, only: Option<&BTreeSet<String>>) -> Result<ReconcileReport, ConfigIssues> {
+        let _serial = self.reconcile_lock.lock().await;
+        let desired = load_snapshot(&self.home)?;
+        let the_plan = plan(&desired, &self.observed().await, only);
+        let mut results = Vec::new();
+        for action in the_plan.actions {
+            let outcome = match &action {
+                Action::Start { instance } => self.start_instance(desired.instances[instance].clone()).await,
+                Action::Replace { instance } => {
+                    self.stop_instance(instance, false).await;
+                    self.start_instance(desired.instances[instance].clone()).await
+                }
+                Action::Stop { instance, .. } => {
+                    self.stop_instance(instance, !desired.instances.contains_key(instance)).await;
+                    Ok(())
+                }
+                Action::Keep { .. } => Ok(()),
+            };
+            results.push(StepResult { action, ok: outcome.is_ok(), error: outcome.err() });
+        }
+        // Forget stopped instances whose configuration was removed.
+        self.records.write().await.retain(|id, r| desired.instances.contains_key(id) || r.worker.is_some());
+        *self.last_desired.write().await = Some(desired);
+        Ok(ReconcileReport { results })
+    }
+
+    async fn observed(&self) -> BTreeMap<String, ObservedInstance> {
+        self.records
+            .read()
+            .await
+            .iter()
+            .map(|(id, r)| {
+                let running = r.worker.is_some()
+                    || matches!(r.status, InstanceStatus::Starting | InstanceStatus::Backoff | InstanceStatus::Ready);
+                (id.clone(), ObservedInstance { revision: r.desired.revision.clone(), running })
+            })
+            .collect()
+    }
+
+    async fn start_instance(&self, desired: DesiredInstance) -> Result<(), String> {
+        let id = desired.id().to_owned();
+        let generation = self.deps.ids.next("gen");
+        {
+            let mut records = self.records.write().await;
+            let restarts = records.get(&id).map_or(0, |r| r.restarts);
+            records.insert(id.clone(), Record {
+                desired: desired.clone(),
+                status: InstanceStatus::Starting,
+                generation: Some(generation.clone()),
+                worker: None,
+                routes: Vec::new(),
+                last_error: None,
+                restarts,
+                started_at: None,
+            });
+        }
+        let manifest = &desired.plugin.manifest;
+        let data_dir = self.home.instance_data_dir(&id);
+        if let Err(e) = std::fs::create_dir_all(&data_dir) {
+            let message = format!("cannot create data directory {}: {e}", data_dir.display());
+            if let Some(r) = self.records.write().await.get_mut(&id) {
+                r.status = InstanceStatus::Degraded;
+                r.last_error = Some(message.clone());
+            }
+            return Err(message);
+        }
+        let spec = WorkerSpec {
+            instance_id: id.clone(),
+            plugin_id: manifest.plugin.id.clone(),
+            executable: desired.plugin.executable.clone(),
+            data_dir: data_dir.clone(),
+            limits: Limits {
+                max_outgoing_inflight: usize::try_from(manifest.execution.max_concurrent_requests.max(1)).unwrap_or(8),
+                ..Limits::default()
+            },
+            startup_timeout: Duration::from_millis(manifest.execution.startup_timeout_ms),
+            shutdown_timeout: Duration::from_millis(manifest.execution.shutdown_timeout_ms),
+            allowed_secrets: manifest.permissions.secrets.clone(),
+        };
+        let start = InstanceStartParams {
+            instance_id: id.clone(),
+            config_revision: desired.revision.clone(),
+            data_directory: data_dir.display().to_string(),
+            config: desired.config.clone(),
+        };
+        let started = Worker::start(
+            self.deps.spawner.as_ref(),
+            spec,
+            generation.clone(),
+            start,
+            self.events_tx.clone(),
+            self.deps.secrets.clone(),
+        )
+        .await;
+        let mut records = self.records.write().await;
+        let Some(record) = records.get_mut(&id).filter(|r| r.generation.as_deref() == Some(generation.as_str())) else {
+            // Superseded while starting (stopped or replaced): discard.
+            drop(records);
+            if let Ok((worker, _)) = started {
+                worker.stop().await;
+            }
+            return Err("superseded while starting".to_owned());
+        };
+        match started {
+            Ok((worker, inventory)) => {
+                record.routes = valid_routes(&id, inventory.routes);
+                record.worker = Some(Arc::new(worker));
+                record.status = InstanceStatus::Ready;
+                record.started_at = Some(Instant::now());
+                tracing::info!(instance = %id, %generation, routes = record.routes.len(), "instance ready");
+                Ok(())
+            }
+            Err(e) => {
+                let message = e.to_string();
+                tracing::warn!(instance = %id, error = %message, "instance failed to start");
+                record.status = InstanceStatus::Degraded;
+                record.last_error = Some(message.clone());
+                Err(message)
+            }
+        }
+    }
+
+    async fn stop_instance(&self, id: &str, remove: bool) {
+        let worker = {
+            let mut records = self.records.write().await;
+            let Some(record) = records.get_mut(id) else { return };
+            record.status = InstanceStatus::Stopping;
+            record.worker.take()
+        };
+        if let Some(worker) = worker {
+            worker.stop().await;
+        }
+        let mut records = self.records.write().await;
+        if remove {
+            records.remove(id);
+        } else if let Some(record) = records.get_mut(id) {
+            record.status = InstanceStatus::Stopped;
+            record.generation = None;
+            record.routes.clear();
+            record.restarts = 0;
+        }
+    }
+
+    /// Stops every worker. Explicit shutdown wins over restart/backoff.
+    pub async fn shutdown(&self) {
+        self.shutting_down.store(true, Ordering::SeqCst);
+        let _serial = self.reconcile_lock.lock().await;
+        let ids: Vec<String> = self.records.read().await.keys().cloned().collect();
+        let mut tasks = Vec::new();
+        for id in ids {
+            if let Some(rt) = self.weak.upgrade() {
+                tasks.push(tokio::spawn(async move { rt.stop_instance(&id, false).await }));
+            }
+        }
+        for t in tasks {
+            let _ = t.await;
+        }
+    }
+
+    /// Configured and running instances.
+    pub async fn instances(&self) -> Vec<InstanceInfo> {
+        let records = self.records.read().await;
+        let desired = self.last_desired.read().await;
+        let mut out: BTreeMap<String, InstanceInfo> = BTreeMap::new();
+        if let Some(d) = desired.as_ref() {
+            for (id, inst) in &d.instances {
+                let status = if !inst.spec.instance.enabled {
+                    InstanceStatus::Disabled
+                } else if inst.spec.lifecycle.mode == LifecycleMode::Manual {
+                    InstanceStatus::Manual
+                } else {
+                    InstanceStatus::Stopped
+                };
+                out.insert(id.clone(), info(inst, status, None, 0, None));
+            }
+        }
+        for (id, r) in records.iter() {
+            out.insert(id.clone(), info(&r.desired, r.status, r.generation.clone(), r.routes.len(), r.last_error.clone()));
+        }
+        out.into_values().collect()
+    }
+
+    /// All routes of running instances, as the local registry exposes them.
+    pub async fn routes(&self) -> Vec<Route> {
+        let records = self.records.read().await;
+        let mut out = Vec::new();
+        for (id, r) in records.iter() {
+            let alive = r.worker.as_ref().is_some_and(|w| w.is_alive());
+            for wr in &r.routes {
+                out.push(Route {
+                    local_route_id: local_route_id(&self.installation_id, id, &wr.native_id),
+                    instance_id: id.clone(),
+                    plugin_id: r.desired.spec.instance.plugin.clone(),
+                    native_id: wr.native_id.clone(),
+                    display_name: wr.display_name.clone(),
+                    interfaces: wr.interfaces.clone(),
+                    availability: if alive { wr.availability } else { Availability::Unavailable },
+                    attributes: wr.attributes.clone(),
+                });
+            }
+        }
+        out
+    }
+
+    /// Resolves a target by local route ID, `instance/native` ID, native ID
+    /// or exact (case-insensitive) display name. Ambiguity is an error.
+    pub async fn resolve(&self, target: &str) -> Result<Route, RpcError> {
+        let routes = self.routes().await;
+        let matchers: [&dyn Fn(&Route) -> bool; 4] = [
+            &|r| r.local_route_id == target,
+            &|r| format!("{}/{}", r.instance_id, r.native_id) == target,
+            &|r| r.native_id == target,
+            &|r| r.display_name.eq_ignore_ascii_case(target),
+        ];
+        for m in matchers {
+            let hits: Vec<&Route> = routes.iter().filter(|r| m(r)).collect();
+            match hits.len() {
+                0 => {}
+                1 => return Ok(hits[0].clone()),
+                _ => {
+                    let ids: Vec<&str> = hits.iter().map(|r| r.local_route_id.as_str()).collect();
+                    return Err(RpcError::new(error_codes::CONFLICT, format!("{target:?} matches {} routes; use a route ID", hits.len()))
+                        .with_data("candidates", json!(ids)));
+                }
+            }
+        }
+        Err(RpcError::new(error_codes::NOT_FOUND, format!("no device or route matches {target:?}")))
+    }
+
+    async fn worker_for(&self, route: &Route) -> Result<(Arc<Worker>, bool, bool), RpcError> {
+        let records = self.records.read().await;
+        let r = records
+            .get(&route.instance_id)
+            .ok_or_else(|| RpcError::new(error_codes::NOT_FOUND, "instance not running"))?;
+        let worker = r
+            .worker
+            .clone()
+            .filter(|w| w.is_alive())
+            .ok_or_else(|| RpcError::new(error_codes::UNAVAILABLE, format!("instance {} is {:?}", route.instance_id, r.status)))?;
+        Ok((worker, r.desired.plugin.manifest.permissions.desktop, r.desired.spec.cloud.publish))
+    }
+
+    /// Dispatches one canonical message to one route.
+    ///
+    /// Commands to a route are serialized; commands to different routes run
+    /// concurrently. Never retried: a lost worker yields `OUTCOME_UNKNOWN`.
+    pub async fn dispatch(
+        &self,
+        target: &str,
+        message: MessageRef,
+        body: Value,
+        origin: Origin,
+        timeout_ms: Option<u64>,
+    ) -> Result<DispatchReport, RpcError> {
+        let route = self.resolve(target).await?;
+        let (worker, desktop, published) = self.worker_for(&route).await?;
+        self.check_policy(&route, desktop, published, origin).await?;
+        let iface = route.interface(&message.namespace).ok_or_else(|| {
+            RpcError::new(error_codes::UNSUPPORTED, format!("{} does not implement {}", route.display_name, message.namespace))
+        })?;
+        let message = message.into_message(&iface.version, body);
+        let lane = self.lane(&route.local_route_id);
+        let _serial = lane.lock().await;
+        let dispatch_id = self.deps.ids.next("dispatch");
+        let params = DispatchParams {
+            instance_id: route.instance_id.clone(),
+            local_route_id: route.native_id.clone(),
+            dispatch_id: dispatch_id.clone(),
+            timeout_ms: timeout_ms.unwrap_or(DEFAULT_DISPATCH_TIMEOUT_MS),
+            message,
+        };
+        tracing::info!(route = %route.local_route_id, %dispatch_id, ?origin, "dispatch");
+        let result = worker.dispatch(params).await?;
+        Ok(DispatchReport { dispatch_id, route, outcome: result.outcome, response: result.response })
+    }
+
+    async fn check_policy(&self, route: &Route, desktop: bool, published: bool, origin: Origin) -> Result<(), RpcError> {
+        let config = self.config().await;
+        let deny = |why: &str| Err(RpcError::new(error_codes::DENIED, format!("{}: {why}", route.display_name)));
+        match origin {
+            Origin::Local => Ok(()),
+            Origin::Mcp if desktop && !config.as_ref().is_some_and(|c| c.mcp.allow_computer_use) => {
+                deny("desktop control is not offered to local MCP clients; set [mcp] allow_computer_use = true to allow it")
+            }
+            Origin::Cloud if !published => deny("this instance is not shared with Port OS Cloud"),
+            Origin::Cloud if desktop && !config.as_ref().is_some_and(|c| c.desktop.remote_control) => {
+                deny("remote computer control is turned off")
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Current attribute values, straight from the worker.
+    pub async fn query_attributes(&self, target: &str) -> Result<(Route, Map<String, Value>), RpcError> {
+        let route = self.resolve(target).await?;
+        let (worker, ..) = self.worker_for(&route).await?;
+        let attrs = worker.query_attributes(&route.native_id, Vec::new()).await?;
+        Ok((route, attrs))
+    }
+
+    /// Summary for `daemon/status` and `portos status`.
+    pub async fn status(&self) -> Value {
+        let instances = self.instances().await;
+        let ready = instances.iter().filter(|i| i.status == InstanceStatus::Ready).count();
+        let config = self.config().await;
+        json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "installationId": self.installation_id,
+            "home": self.home.root().display().to_string(),
+            "name": config.as_ref().map(|c| c.daemon.name.clone()),
+            "uptimeSeconds": self.started.elapsed().as_secs(),
+            "instances": {"configured": instances.len(), "ready": ready},
+            "routes": self.routes().await.len(),
+            "cloud": {
+                "enabled": config.as_ref().is_some_and(|c| c.device_client.enabled),
+                "linked": false,
+            },
+        })
+    }
+
+    fn lane(&self, route_id: &str) -> Arc<Mutex<()>> {
+        let mut lanes = match self.lanes.lock() {
+            Ok(l) => l,
+            Err(p) => p.into_inner(),
+        };
+        lanes.entry(route_id.to_owned()).or_default().clone()
+    }
+
+    async fn on_event(&self, event: WorkerEvent) {
+        match event {
+            WorkerEvent::AttributesChanged { instance_id, generation_id, change } => {
+                let mut records = self.records.write().await;
+                if let Some(r) = records.get_mut(&instance_id).filter(|r| r.generation.as_deref() == Some(&generation_id)) {
+                    if let Some(route) = r.routes.iter_mut().find(|rt| rt.native_id == change.native_id) {
+                        route.attributes.extend(change.attributes);
+                    }
+                }
+            }
+            WorkerEvent::RoutesChanged { instance_id, generation_id, .. } => {
+                let worker = {
+                    let records = self.records.read().await;
+                    records
+                        .get(&instance_id)
+                        .filter(|r| r.generation.as_deref() == Some(&generation_id))
+                        .and_then(|r| r.worker.clone())
+                };
+                if let Some(worker) = worker {
+                    match worker.enumerate_routes().await {
+                        Ok(inv) => {
+                            let mut records = self.records.write().await;
+                            if let Some(r) = records.get_mut(&instance_id).filter(|r| r.generation.as_deref() == Some(&generation_id)) {
+                                r.routes = valid_routes(&instance_id, inv.routes);
+                            }
+                        }
+                        Err(e) => tracing::warn!(instance = %instance_id, error = %e, "re-enumeration failed"),
+                    }
+                }
+            }
+            WorkerEvent::Exited { instance_id, generation_id } => self.on_exit(&instance_id, &generation_id).await,
+        }
+    }
+
+    async fn on_exit(&self, id: &str, generation: &str) {
+        let delay = {
+            let mut records = self.records.write().await;
+            let Some(r) = records.get_mut(id) else { return };
+            let unexpected = r.generation.as_deref() == Some(generation)
+                && r.worker.is_some()
+                && !matches!(r.status, InstanceStatus::Stopping | InstanceStatus::Stopped);
+            if !unexpected {
+                return;
+            }
+            r.worker = None;
+            r.status = InstanceStatus::Degraded;
+            r.last_error = Some("worker exited unexpectedly".to_owned());
+            for route in &mut r.routes {
+                route.availability = Availability::Unavailable;
+            }
+            if r.desired.spec.lifecycle.restart != RestartPolicy::OnFailure || self.shutting_down.load(Ordering::SeqCst) {
+                return;
+            }
+            if r.started_at.is_some_and(|t| t.elapsed() > HEALTHY_RESET) {
+                r.restarts = 0;
+            }
+            r.restarts += 1;
+            r.status = InstanceStatus::Backoff;
+            let exp = r.restarts.saturating_sub(1).min(5);
+            Duration::from_secs(1u64 << exp).min(MAX_BACKOFF)
+        };
+        tracing::warn!(instance = %id, ?delay, "worker exited; restarting after backoff");
+        let weak = self.weak.clone();
+        let (id, generation) = (id.to_owned(), generation.to_owned());
+        tokio::spawn(async move {
+            tokio::time::sleep(delay).await;
+            if let Some(rt) = weak.upgrade() {
+                rt.restart_after_backoff(&id, &generation).await;
+            }
+        });
+    }
+
+    async fn restart_after_backoff(&self, id: &str, generation: &str) {
+        let _serial = self.reconcile_lock.lock().await;
+        if self.shutting_down.load(Ordering::SeqCst) {
+            return;
+        }
+        let desired = {
+            let records = self.records.read().await;
+            match records.get(id) {
+                Some(r) if r.generation.as_deref() == Some(generation) && r.status == InstanceStatus::Backoff => r.desired.clone(),
+                _ => return,
+            }
+        };
+        let _ = self.start_instance(desired).await;
+    }
+}
+
+fn info(inst: &DesiredInstance, status: InstanceStatus, generation_id: Option<String>, routes: usize, last_error: Option<String>) -> InstanceInfo {
+    InstanceInfo {
+        id: inst.id().to_owned(),
+        plugin: inst.spec.instance.plugin.clone(),
+        version: inst.spec.instance.version.clone(),
+        status,
+        generation_id,
+        routes,
+        last_error,
+        revision: inst.revision.clone(),
+    }
+}
+
+/// Drops routes whose native IDs cannot form stable local route IDs.
+fn valid_routes(instance: &str, routes: Vec<WorkerRoute>) -> Vec<WorkerRoute> {
+    let mut seen = BTreeSet::new();
+    routes
+        .into_iter()
+        .filter(|r| {
+            let ok = !r.native_id.is_empty()
+                && r.native_id.len() <= 128
+                && !r.native_id.chars().any(|c| c == ':' || c == '/' || c.is_control())
+                && seen.insert(r.native_id.clone());
+            if !ok {
+                tracing::warn!(%instance, native_id = %r.native_id, "ignoring route with invalid or duplicate native id");
+            }
+            ok
+        })
+        .collect()
+}
+
+fn installation_id(home: &Home) -> std::io::Result<String> {
+    let path = home.installation_file();
+    if let Ok(text) = std::fs::read_to_string(&path) {
+        if let Some(id) = serde_json::from_str::<Value>(&text)
+            .ok()
+            .and_then(|v| v.get("installationId").and_then(Value::as_str).map(str::to_owned))
+        {
+            return Ok(id);
+        }
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    portos_config::atomic_write(&path, json!({ "installationId": id }).to_string().as_bytes())?;
+    Ok(id)
+}
+
+async fn event_loop(weak: Weak<Runtime>, mut rx: mpsc::Receiver<WorkerEvent>) {
+    while let Some(event) = rx.recv().await {
+        let Some(rt) = weak.upgrade() else { break };
+        rt.on_event(event).await;
+    }
+}
+
+#[cfg(test)]
+mod tests;

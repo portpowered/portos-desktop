@@ -1,0 +1,312 @@
+//! Run-mode scenarios (test plan M01–M06): the real `portos` binary against
+//! the real mock light worker process, in a temporary home.
+//!
+//! Needs `cargo build --workspace` first (for `portos-mock-light-worker`).
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
+use std::process::{Child, ChildStdin, Command, Output, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use portos_testkit::{TestHome, workspace_bin};
+use serde_json::{Value, json};
+
+const PORTOS: &str = env!("CARGO_BIN_EXE_portos");
+
+fn home_with_lights() -> TestHome {
+    let th = TestHome::new();
+    th.install_mock_light(&workspace_bin("portos-mock-light-worker"));
+    th.add_mock_instance("lights", "");
+    th
+}
+
+fn portos(home: &Path) -> Command {
+    let mut c = Command::new(PORTOS);
+    c.arg("--home").arg(home).env_remove("PORTOS_HOME").env("PORTOS_LOG", "warn");
+    c
+}
+
+fn run(home: &Path, args: &[&str]) -> Output {
+    let out = portos(home).args(args).output().unwrap();
+    eprintln!(
+        "$ portos {}\n[{:?}]\n{}{}",
+        args.join(" "),
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out
+}
+
+fn stdout(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+fn stderr(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).into_owned()
+}
+
+fn wait_exit(child: &mut Child, within: Duration) -> Option<i32> {
+    let deadline = Instant::now() + within;
+    while Instant::now() < deadline {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status.code();
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = child.kill();
+    panic!("process did not exit within {within:?}");
+}
+
+/// Kills the child on drop so a failing test leaves nothing running.
+struct Guard(Child);
+impl Drop for Guard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn start_daemon(home: &Path) -> Guard {
+    let child = portos(home).arg("daemon").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let o = portos(home).args(["--no-ephemeral", "--json", "status"]).output().unwrap();
+        if o.status.success() {
+            let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+            if v["instances"]["ready"] == v["instances"]["configured"] {
+                return Guard(child);
+            }
+        }
+        assert!(Instant::now() < deadline, "daemon did not become ready: {}", stderr(&o));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// A JSON-RPC client over a child's stdio.
+struct Stdio2 {
+    child: Guard,
+    stdin: Option<ChildStdin>,
+    lines: mpsc::Receiver<String>,
+    next: i64,
+}
+
+impl Stdio2 {
+    fn spawn(home: &Path, args: &[&str]) -> Self {
+        let mut child = portos(home).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        let stdin = child.stdin.take();
+        let out = child.stdout.take().unwrap();
+        let (tx, lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(out).lines().map_while(Result::ok) {
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        Self { child: Guard(child), stdin, lines, next: 0 }
+    }
+
+    fn send(&mut self, v: &Value) {
+        let stdin = self.stdin.as_mut().unwrap();
+        writeln!(stdin, "{v}").unwrap();
+        stdin.flush().unwrap();
+    }
+
+    fn call(&mut self, method: &str, params: Value) -> Value {
+        self.next += 1;
+        let id = self.next;
+        self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        loop {
+            let line = self.lines.recv_timeout(Duration::from_secs(20)).expect("response");
+            let v: Value = serde_json::from_str(&line).unwrap();
+            if v["id"] == id {
+                return v;
+            }
+        }
+    }
+}
+
+#[test]
+fn m05_one_shot_without_daemon_uses_a_temporary_runtime() {
+    let th = home_with_lights();
+    let h = th.home.root();
+    let o = run(h, &["devices", "list"]);
+    assert!(o.status.success());
+    assert!(stdout(&o).contains("Living room") && stdout(&o).contains("lights/kitchen"));
+    assert!(stderr(&o).contains("portos daemon"), "hint printed");
+
+    let o = run(h, &["devices", "control", "Kitchen", "power", "turn-off"]);
+    assert!(o.status.success());
+    assert_eq!(stdout(&o).trim(), "Kitchen: completed");
+
+    // State is the plugin's, persisted in its data directory across runs.
+    let o = run(h, &["devices", "show", "lights/kitchen"]);
+    assert_eq!(stdout(&o).trim(), "power = off");
+
+    let o = run(h, &["--no-ephemeral", "devices", "list"]);
+    assert_eq!(o.status.code(), Some(4));
+    assert!(stderr(&o).contains("no Port OS daemon is running"));
+}
+
+#[test]
+fn one_shot_errors_have_documented_exit_codes() {
+    let th = home_with_lights();
+    th.add_mock_instance("more", "");
+    let h = th.home.root();
+    assert_eq!(run(h, &["devices", "control", "Garage", "power", "turn-off"]).status.code(), Some(7));
+    let o = run(h, &["devices", "control", "Kitchen", "power", "turn-off"]);
+    assert_eq!(o.status.code(), Some(7), "ambiguous name");
+    assert!(stderr(&o).contains("more/kitchen") || stderr(&o).contains(":more:kitchen"));
+    assert_eq!(run(h, &["devices", "control", "more/kitchen", "power", "turn-off", "--body", "{"]).status.code(), Some(2));
+    let o = run(h, &["--json", "devices", "control", "more/kitchen", "power", "turn-on"]);
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["outcome"], "completed");
+    assert_eq!(v["route"]["instanceId"], "more");
+}
+
+#[test]
+fn config_commands() {
+    let th = home_with_lights();
+    let h = th.home.root();
+    let o = run(h, &["config", "validate"]);
+    assert!(o.status.success());
+    assert!(stdout(&o).contains("valid (1 instance)"));
+    let o = run(h, &["config", "plan"]);
+    assert_eq!(stdout(&o).trim(), "start    lights");
+    std::fs::write(th.home.instances_dir().join("bad.toml"), "schema_version = 1\n[instance]\nid = \"bad\"\nplugin = \"nope\"\nversion = \"1\"\n").unwrap();
+    let o = run(h, &["--json", "config", "validate"]);
+    assert_eq!(o.status.code(), Some(3));
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["valid"], false);
+    assert_eq!(run(h, &["devices", "list"]).status.code(), Some(3));
+    assert_eq!(run(h, &["config", "apply"]).status.code(), Some(4));
+}
+
+#[test]
+fn init_and_plugin_install() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = dir.path().join("h");
+    let o = run(&h, &["init"]);
+    assert!(o.status.success() && stdout(&o).starts_with("Created"));
+    assert!(stdout(&run(&h, &["init"])).contains("already initialized"));
+    assert!(stdout(&run(&h, &["plugin", "list"])).contains("No plugins installed"));
+
+    // Build a plugin release directory the way a packager would.
+    let src = home_with_lights();
+    let release = src.home.plugin_dir("mock-light", "0.1.0");
+    let o = run(&h, &["plugin", "install", "--from", release.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stdout(&run(&h, &["plugin", "list"])).contains("mock-light"));
+    assert_eq!(run(&h, &["plugin", "install", "--from", release.to_str().unwrap()]).status.code(), Some(1));
+    assert!(run(&h, &["plugin", "install", "--force", "--from", release.to_str().unwrap()]).status.success());
+}
+
+#[test]
+fn m01_m04_m06_daemon_serves_one_shots_and_owns_the_home() {
+    let th = home_with_lights();
+    let h = th.home.root();
+    let mut daemon = start_daemon(h);
+
+    // M04: one-shots use the daemon: no hint, works with --no-ephemeral.
+    let o = run(h, &["--no-ephemeral", "devices", "control", "Living room", "power", "turn-off"]);
+    assert!(o.status.success());
+    assert!(!stderr(&o).contains("hint"));
+    let o = run(h, &["--json", "status"]);
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["daemon"], true);
+    assert_eq!(v["routes"], 2);
+
+    // M06: a second daemon for the same home is refused.
+    let o = run(h, &["daemon"]);
+    assert_eq!(o.status.code(), Some(5));
+
+    // Config changes are picked up without a restart.
+    th.add_mock_instance("more", "[config]\nlights = [{id = \"porch\", name = \"Porch\"}]\n");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !stdout(&run(h, &["--no-ephemeral", "devices", "list"])).contains("Porch") {
+        assert!(Instant::now() < deadline, "config change not applied");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+
+    // M01: graceful stop, lock released.
+    assert!(run(h, &["stop"]).status.success());
+    assert_eq!(wait_exit(&mut daemon.0, Duration::from_secs(20)), Some(0));
+    let o = run(h, &["devices", "show", "lights/living-room"]);
+    assert!(o.status.success(), "home usable after the daemon stopped");
+    assert_eq!(stdout(&o).trim(), "power = off");
+}
+
+#[test]
+fn m06_concurrent_daemons_have_one_owner() {
+    let th = home_with_lights();
+    let h = th.home.root();
+    let mut kids: Vec<Guard> =
+        (0..3).map(|_| Guard(portos(h).arg("daemon").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap())).collect();
+    std::thread::sleep(Duration::from_secs(3));
+    let mut refused = 0;
+    let mut running = 0;
+    for k in &mut kids {
+        match k.0.try_wait().unwrap() {
+            Some(s) => {
+                assert_eq!(s.code(), Some(5));
+                refused += 1;
+            }
+            None => running += 1,
+        }
+    }
+    assert_eq!((running, refused), (1, 2));
+    assert!(run(h, &["stop"]).status.success());
+}
+
+#[test]
+fn m02_m03_app_server_speaks_the_local_api_on_stdio() {
+    let th = home_with_lights();
+    let h = th.home.root();
+    let mut s = Stdio2::spawn(h, &["app-server", "--listen", "stdio://"]);
+    let init = s.call("initialize", json!({"clientInfo": {"name": "test"}}));
+    assert_eq!(init["result"]["protocolVersion"], 1);
+    let routes = s.call("endpoints/list", Value::Null);
+    assert_eq!(routes["result"]["routes"].as_array().unwrap().len(), 2);
+    let d = s.call("message/dispatch", json!({"target": "Kitchen", "message": "power/turn-off"}));
+    assert_eq!(d["result"]["outcome"], "completed");
+    let e = s.call("message/dispatch", json!({"target": "Kitchen", "message": "power/turn-off", "origin": "cloud"}));
+    assert_eq!(e["error"]["code"], -32602);
+    // No IPC listener: the home looks daemon-less but owned.
+    assert_eq!(run(h, &["--no-ephemeral", "status"]).status.code(), Some(4));
+    assert!(s.call("shutdown", Value::Null)["result"].is_object());
+    assert_eq!(wait_exit(&mut s.child.0, Duration::from_secs(20)), Some(0));
+
+    // M03: closing stdin also ends it, and the home is reusable.
+    let mut s = Stdio2::spawn(h, &["app-server"]);
+    s.call("initialize", json!({}));
+    drop(s.stdin.take());
+    assert_eq!(wait_exit(&mut s.child.0, Duration::from_secs(20)), Some(0));
+    assert!(run(h, &["devices", "list"]).status.success());
+}
+
+#[test]
+fn mcp_controls_devices_for_an_mcp_client() {
+    let th = home_with_lights();
+    let h = th.home.root();
+    let mut s = Stdio2::spawn(h, &["mcp"]);
+    let init = s.call("initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}));
+    assert_eq!(init["result"]["serverInfo"]["name"], "portos");
+    s.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+    let tools = s.call("tools/list", json!({}));
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 3);
+    let q = s.call("tools/call", json!({"name": "endpoint_query", "arguments": {"query": "living"}}));
+    let routes = &q["result"]["structuredContent"]["routes"];
+    assert_eq!(routes.as_array().unwrap().len(), 1);
+    let id = routes[0]["localRouteId"].as_str().unwrap().to_owned();
+    let c = s.call("tools/call", json!({"name": "control", "arguments": {"target": id, "message": "power/turn-off"}}));
+    assert_eq!(c["result"]["isError"], false);
+    assert_eq!(c["result"]["structuredContent"]["outcome"], "completed");
+    let show = s.call("tools/call", json!({"name": "endpoint_show", "arguments": {"target": "Living room"}}));
+    assert_eq!(show["result"]["structuredContent"]["attributes"]["power"], "off");
+    drop(s.stdin.take());
+    assert_eq!(wait_exit(&mut s.child.0, Duration::from_secs(20)), Some(0));
+}

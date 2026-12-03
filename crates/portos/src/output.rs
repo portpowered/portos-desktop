@@ -1,0 +1,211 @@
+//! Human and JSON output. JSON output is the local API result as is.
+
+use std::fmt::Write as _;
+use std::path::Path;
+
+use portos_config::{ConfigIssues, Home};
+use serde_json::{Value, json};
+
+#[derive(Clone, Copy)]
+pub struct Out {
+    pub json: bool,
+}
+
+fn s(v: &Value) -> &str {
+    v.as_str().unwrap_or("")
+}
+
+fn table(rows: &[Vec<String>]) -> String {
+    let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let widths: Vec<usize> = (0..cols).map(|c| rows.iter().filter_map(|r| r.get(c)).map(|x| x.chars().count()).max().unwrap_or(0)).collect();
+    let mut out = String::new();
+    for r in rows {
+        let mut line = String::new();
+        for (i, cell) in r.iter().enumerate() {
+            if i + 1 == r.len() {
+                line.push_str(cell);
+            } else {
+                let _ = write!(line, "{cell:<w$}  ", w = widths[i]);
+            }
+        }
+        out.push_str(line.trim_end());
+        out.push('\n');
+    }
+    out
+}
+
+impl Out {
+    fn print_json(self, v: &Value) {
+        println!("{}", serde_json::to_string_pretty(v).unwrap_or_default());
+    }
+
+    pub fn value(self, v: &Value) {
+        self.print_json(v);
+    }
+
+    pub fn init(self, home: &Home, created: bool) {
+        if self.json {
+            self.print_json(&json!({"home": home.root().display().to_string(), "created": created}));
+        } else if created {
+            println!("Created {}", home.config_file().display());
+            println!("Add instances in {}", home.instances_dir().display());
+        } else {
+            println!("{} is already initialized", home.root().display());
+        }
+    }
+
+    pub fn status(self, v: &Value, daemon: bool) {
+        if self.json {
+            let mut v = v.clone();
+            v["daemon"] = json!(daemon);
+            return self.print_json(&v);
+        }
+        println!("Port OS {}", s(&v["version"]));
+        println!("home:          {}", s(&v["home"]));
+        println!("installation:  {}", s(&v["installationId"]));
+        if daemon {
+            println!("daemon:        running (up {}s)", v["uptimeSeconds"]);
+        } else {
+            println!("daemon:        not running");
+        }
+        println!("instances:     {} configured, {} ready", v["instances"]["configured"], v["instances"]["ready"]);
+        if daemon {
+            println!("devices:       {}", v["routes"]);
+        }
+        let cloud = if v["cloud"]["linked"] == true { "linked" } else { "not linked" };
+        println!("cloud:         {cloud}");
+    }
+
+    pub fn instances(self, v: &Value) {
+        if self.json {
+            return self.print_json(v);
+        }
+        let list = v["instances"].as_array().cloned().unwrap_or_default();
+        if list.is_empty() {
+            println!("No instances configured.");
+            return;
+        }
+        let mut rows = vec![vec!["INSTANCE".into(), "PLUGIN".into(), "STATUS".into(), "DEVICES".into(), "ERROR".into()]];
+        for i in &list {
+            rows.push(vec![
+                s(&i["id"]).into(),
+                format!("{} {}", s(&i["plugin"]), s(&i["version"])),
+                s(&i["status"]).into(),
+                i["routes"].to_string(),
+                s(&i["lastError"]).into(),
+            ]);
+        }
+        print!("{}", table(&rows));
+    }
+
+    pub fn devices(self, v: &Value) {
+        if self.json {
+            return self.print_json(v);
+        }
+        let list = v["routes"].as_array().cloned().unwrap_or_default();
+        if list.is_empty() {
+            println!("No devices found.");
+            return;
+        }
+        let mut rows = vec![vec!["NAME".into(), "ID".into(), "INTERFACES".into(), "AVAILABILITY".into()]];
+        for r in &list {
+            let ifaces: Vec<String> = r["interfaces"]
+                .as_array()
+                .map(|a| a.iter().map(|i| s(&i["name"]).rsplit('/').next().unwrap_or("").to_owned()).collect())
+                .unwrap_or_default();
+            rows.push(vec![
+                s(&r["displayName"]).into(),
+                format!("{}/{}", s(&r["instanceId"]), s(&r["nativeId"])),
+                ifaces.join(","),
+                s(&r["availability"]).into(),
+            ]);
+        }
+        print!("{}", table(&rows));
+    }
+
+    pub fn attributes(self, v: &Value) {
+        if self.json {
+            return self.print_json(v);
+        }
+        if let Some(m) = v["attributes"].as_object() {
+            for (k, val) in m {
+                println!("{k} = {}", val.as_str().map_or_else(|| val.to_string(), str::to_owned));
+            }
+        }
+    }
+
+    pub fn dispatch(self, v: &Value) {
+        if self.json {
+            return self.print_json(v);
+        }
+        println!("{}: {}", s(&v["route"]["displayName"]), s(&v["outcome"]));
+        if let Some(body) = v["response"].get("body").filter(|b| b.as_object().is_some_and(|m| !m.is_empty())) {
+            println!("{}", serde_json::to_string_pretty(body).unwrap_or_default());
+        }
+    }
+
+    pub fn valid(self, instances: &[String]) {
+        if self.json {
+            self.print_json(&json!({"valid": true, "instances": instances}));
+        } else {
+            println!("Configuration is valid ({} instance{}).", instances.len(), if instances.len() == 1 { "" } else { "s" });
+        }
+    }
+
+    pub fn invalid(self, issues: &ConfigIssues) {
+        if self.json {
+            let list: Vec<Value> = issues.0.iter().map(|i| json!({"file": i.file.display().to_string(), "message": i.message})).collect();
+            self.print_json(&json!({"valid": false, "issues": list}));
+        } else {
+            eprintln!("Configuration is invalid:");
+            for i in &issues.0 {
+                eprintln!("  {}: {}", i.file.display(), i.message);
+            }
+        }
+    }
+
+    /// A plan (`actions`) or an apply report (`results`).
+    pub fn plan_or_report(self, v: &Value) {
+        if self.json {
+            return self.print_json(v);
+        }
+        let items = v["actions"].as_array().or_else(|| v["results"].as_array()).cloned().unwrap_or_default();
+        if items.is_empty() {
+            println!("No instances configured.");
+        }
+        for a in &items {
+            let mut line = format!("{:<8} {}", s(&a["action"]), s(&a["instance"]));
+            if let Some(r) = a["reason"].as_str() {
+                let _ = write!(line, " ({r})");
+            }
+            if a["ok"] == false {
+                let _ = write!(line, "  FAILED: {}", s(&a["error"]));
+            }
+            println!("{line}");
+        }
+    }
+
+    pub fn plugins(self, list: &[Value]) {
+        if self.json {
+            return self.print_json(&json!({"plugins": list}));
+        }
+        if list.is_empty() {
+            println!("No plugins installed.");
+            return;
+        }
+        let mut rows = vec![vec!["PLUGIN".into(), "VERSION".into(), "NAME".into(), "SIGNED".into()]];
+        for p in list {
+            let name = p["error"].as_str().map_or_else(|| s(&p["name"]).to_owned(), |e| format!("INVALID: {e}"));
+            rows.push(vec![s(&p["id"]).into(), s(&p["version"]).into(), name, if p["signed"] == true { "yes" } else { "no" }.into()]);
+        }
+        print!("{}", table(&rows));
+    }
+
+    pub fn installed(self, id: &str, version: &str, dir: &Path) {
+        if self.json {
+            self.print_json(&json!({"id": id, "version": version, "path": dir.display().to_string()}));
+        } else {
+            println!("Installed {id} {version} in {}", dir.display());
+        }
+    }
+}

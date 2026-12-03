@@ -18,6 +18,9 @@ use serde_json::{Map, Value, json};
 #[derive(Default)]
 pub struct MockLight {
     state: Mutex<Option<Started>>,
+    /// In-process workers simulate a crash by dropping the connection
+    /// instead of exiting the (test) process.
+    in_process: bool,
 }
 
 struct Started {
@@ -35,6 +38,11 @@ fn power_ns() -> String {
 }
 
 impl MockLight {
+    #[must_use]
+    pub fn in_process() -> Self {
+        Self { state: Mutex::new(None), in_process: true }
+    }
+
     fn with<T>(&self, f: impl FnOnce(&mut Started) -> Result<T, RpcError>) -> Result<T, RpcError> {
         let mut guard = self.state.lock().map_err(|_| RpcError::internal("state poisoned"))?;
         let started = guard.as_mut().ok_or_else(|| RpcError::new(error_codes::UNAVAILABLE, "not started"))?;
@@ -98,7 +106,12 @@ impl Plugin for MockLight {
         }
         if exit {
             // Simulate a crash after the side effect may have happened.
-            std::process::exit(3);
+            if !self.in_process {
+                std::process::exit(3);
+            }
+            let ctx = self.with(|s| Ok(s.ctx.clone()))?;
+            ctx.abort().await;
+            std::future::pending::<()>().await;
         }
         let header = &params.message.header;
         if header.namespace != power_ns() {

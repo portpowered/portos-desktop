@@ -239,10 +239,9 @@ impl Peer {
     }
 
     fn fail_pending(&self) {
-        let drained: Vec<_> = self.lock_pending().drain().collect();
-        for (_, tx) in drained {
-            let _ = tx.send(Err(RpcError::new(error_codes::UNAVAILABLE, "peer closed")));
-        }
+        // Dropping the senders makes each waiter see `CallError::Closed`,
+        // which callers can map to OUTCOME_UNKNOWN.
+        drop(self.lock_pending().drain().collect::<Vec<_>>());
     }
 
     async fn send_response(&self, id: Option<&Id>, result: &Result<Value, RpcError>) {

@@ -1,0 +1,122 @@
+//! Long-running modes: `daemon`, `app-server` and `mcp`.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use portos_config::Home;
+use portos_jsonrpc::{Limits, Peer};
+use portos_local_mcp::{McpServer, backend};
+use portos_runtime::{HomeLock, LocalApi, LockError, Runtime, RuntimeDeps, ipc, watch_config};
+use tokio_util::sync::CancellationToken;
+
+use crate::client::{Client, Need};
+use crate::exit::{self, Failure};
+
+/// Takes ownership of a home for a long-running mode.
+fn own(home: &Home) -> Result<(HomeLock, Arc<Runtime>), Failure> {
+    home.init()?;
+    let lock = HomeLock::try_acquire(home).map_err(|e| match e {
+        LockError::Busy(h) => Failure::new(exit::HOME_BUSY, format!("a Port OS runtime is already running for {h}; use `portos status` to reach it")),
+        e @ LockError::Io { .. } => Failure::new(exit::FAILURE, e.to_string()),
+    })?;
+    let runtime = Runtime::open(home.clone(), RuntimeDeps::production(home)).map_err(|e| Failure::new(exit::FAILURE, e.to_string()))?;
+    Ok((lock, runtime))
+}
+
+/// Starts configured instances. Invalid configuration is logged, not fatal:
+/// the runtime keeps serving and applies the next valid change.
+async fn start(runtime: &Runtime) {
+    match runtime.reconcile(None).await {
+        Ok(report) => {
+            for step in report.results.iter().filter(|s| !s.ok) {
+                tracing::warn!(instance = step.action.instance(), error = step.error.as_deref().unwrap_or(""), "instance did not start");
+            }
+        }
+        Err(issues) => tracing::error!("configuration is invalid; no instances started until it is fixed:\n{issues}"),
+    }
+}
+
+/// Ctrl-C, or SIGTERM on Unix.
+async fn terminate_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut term) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = term.recv() => {}
+            }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
+}
+
+pub async fn daemon(home: Home, service: bool) -> Result<(), Failure> {
+    if service && cfg!(windows) {
+        return Err(Failure::new(
+            exit::FAILURE,
+            "running under the Windows Service Control Manager arrives with the installer (M4); run `portos daemon` in a terminal for now",
+        ));
+    }
+    let (lock, runtime) = own(&home)?;
+    let stop = CancellationToken::new();
+    // Listen first, so clients can connect while instances start.
+    let server = ipc::serve(&home, LocalApi::new(runtime.clone(), stop.clone()), stop.clone())
+        .map_err(|e| Failure::new(exit::HOME_BUSY, format!("cannot listen on {}: {e}", ipc::endpoint(&home))))?;
+    start(&runtime).await;
+    let watcher = watch_config(runtime.clone(), Duration::from_secs(1), stop.clone());
+    tracing::info!(home = %home.root().display(), endpoint = %ipc::endpoint(&home), "portos daemon ready; press Ctrl-C to stop");
+    tokio::select! {
+        () = terminate_signal() => tracing::info!("stopping"),
+        () = stop.cancelled() => tracing::info!("stop requested"),
+    }
+    stop.cancel();
+    let _ = server.await;
+    let _ = watcher.await;
+    runtime.shutdown().await;
+    drop(lock);
+    tracing::info!("stopped");
+    Ok(())
+}
+
+pub async fn app_server(home: Home, listen: &str) -> Result<(), Failure> {
+    if listen != "stdio://" {
+        return Err(Failure::new(exit::USAGE, format!("unsupported --listen {listen:?}: this build supports stdio:// only")));
+    }
+    let (lock, runtime) = own(&home)?;
+    let stop = CancellationToken::new();
+    start(&runtime).await;
+    let peer = Peer::spawn(tokio::io::stdin(), tokio::io::stdout(), "server", Arc::new(LocalApi::new(runtime.clone(), stop.clone())), Limits::default());
+    tokio::select! {
+        () = peer.closed() => {}
+        () = stop.cancelled() => {
+            // Let the `shutdown` response reach the parent before closing.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        () = terminate_signal() => {}
+    }
+    peer.close().await;
+    runtime.shutdown().await;
+    drop(lock);
+    Ok(())
+}
+
+pub async fn mcp(home: Home, no_ephemeral: bool) -> Result<(), Failure> {
+    home.init()?;
+    let client = Arc::new(Client::connect(&home, no_ephemeral, Need::All).await?);
+    tracing::info!(daemon = client.is_daemon(), "portos mcp serving on stdio");
+    let c = client.clone();
+    let server = McpServer::new(backend(move |method, params| {
+        let c = c.clone();
+        async move { c.call(&method, params).await }
+    }));
+    let peer = server.serve(tokio::io::stdin(), tokio::io::stdout());
+    tokio::select! {
+        () = peer.closed() => {}
+        () = terminate_signal() => {}
+    }
+    peer.close().await;
+    client.close().await;
+    Ok(())
+}

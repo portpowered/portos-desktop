@@ -1,0 +1,175 @@
+//! The local API (architecture plan §9), transport-independent.
+//!
+//! The same handler serves the daemon's IPC listener, the embedded
+//! app-server on stdio, and one-shot ephemeral runs.
+
+use std::sync::Arc;
+
+use portos_domain::{Message, MessageRef};
+use portos_jsonrpc::{BoxFuture, Handler, Peer, RpcError, error_codes};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
+
+use crate::runtime::{Origin, Runtime};
+
+/// Version of the local API method set, negotiated by `initialize`.
+pub const LOCAL_API_VERSION: u32 = 1;
+
+/// Local API handler bound to one runtime.
+#[derive(Clone)]
+pub struct LocalApi {
+    runtime: Arc<Runtime>,
+    /// Cancelled by `shutdown` (app-server) or `daemon/stop` (IPC).
+    stop: CancellationToken,
+}
+
+impl LocalApi {
+    #[must_use]
+    pub fn new(runtime: Arc<Runtime>, stop: CancellationToken) -> Self {
+        Self { runtime, stop }
+    }
+
+    /// Calls one method directly (one-shot commands, tests).
+    pub async fn call(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        let rt = &self.runtime;
+        match method {
+            "initialize" => Ok(json!({
+                "protocolVersion": LOCAL_API_VERSION,
+                "serverInfo": {"name": "portos", "version": env!("CARGO_PKG_VERSION")},
+                "installationId": rt.installation_id(),
+            })),
+            "initialized" => Ok(Value::Null),
+            "daemon/status" => Ok(rt.status().await),
+            "daemon/health" => Ok(json!({"status": "ok"})),
+            "daemon/stop" | "shutdown" => {
+                self.stop.cancel();
+                Ok(json!({}))
+            }
+            "config/validate" => Ok(match rt.validate() {
+                Ok(d) => json!({"valid": true, "instances": d.instances.keys().collect::<Vec<_>>()}),
+                Err(issues) => json!({"valid": false, "issues": issues_json(&issues)}),
+            }),
+            "config/plan" => rt.plan().await.map(|p| json!(p)).map_err(config_error),
+            "config/apply" | "config/reload" => rt.reconcile(None).await.map(|r| json!(r)).map_err(config_error),
+            "instances/list" => Ok(json!({"instances": rt.instances().await})),
+            "routes/list" | "endpoints/list" => Ok(json!({"routes": rt.routes().await})),
+            "endpoints/query" => {
+                let q: QueryParams = parse(params)?;
+                let routes: Vec<_> = rt.routes().await.into_iter().filter(|r| q.matches(r)).collect();
+                Ok(json!({"routes": routes}))
+            }
+            "endpoints/get" => {
+                let p: TargetParams = parse(params)?;
+                Ok(json!({"route": rt.resolve(&p.target).await?}))
+            }
+            "attributes/query" => {
+                let p: TargetParams = parse(params)?;
+                let (route, attributes) = rt.query_attributes(&p.target).await?;
+                Ok(json!({"route": route.local_route_id, "attributes": attributes}))
+            }
+            "message/dispatch" => {
+                let p: DispatchRequest = parse(params)?;
+                let (mref, body) = p.message.resolve(p.body)?;
+                let origin = match p.origin.as_deref() {
+                    None | Some("local") => Origin::Local,
+                    // A local client may restrict itself to MCP policy; it can
+                    // never claim the cloud origin.
+                    Some("mcp") => Origin::Mcp,
+                    Some(o) => return Err(RpcError::invalid_params(format!("origin must be \"local\" or \"mcp\", not {o:?}"))),
+                };
+                Ok(json!(rt.dispatch(&p.target, mref, body, origin, p.timeout_ms).await?))
+            }
+            "cloud/status" => Ok(json!({"linked": false, "state": "unlinked"})),
+            "cloud/link" | "cloud/unlink" => Err(RpcError::new(
+                error_codes::UNSUPPORTED,
+                "the Port OS Cloud device client arrives in M3 (`portos cloud link` uses the device-code flow)",
+            )),
+            other => Err(RpcError::method_not_found(other)),
+        }
+    }
+}
+
+impl Handler for LocalApi {
+    fn request(&self, _peer: Peer, method: String, params: Value) -> BoxFuture<Result<Value, RpcError>> {
+        let api = self.clone();
+        Box::pin(async move { api.call(&method, params).await })
+    }
+}
+
+fn parse<T: for<'de> Deserialize<'de>>(params: Value) -> Result<T, RpcError> {
+    let params = if params.is_null() { json!({}) } else { params };
+    serde_json::from_value(params).map_err(|e| RpcError::invalid_params(e.to_string()))
+}
+
+fn issues_json(issues: &portos_config::ConfigIssues) -> Value {
+    json!(issues.0.iter().map(|i| json!({"file": i.file.display().to_string(), "message": i.message})).collect::<Vec<_>>())
+}
+
+fn config_error(issues: portos_config::ConfigIssues) -> RpcError {
+    RpcError::new(error_codes::INVALID_CONFIG, "configuration is invalid; nothing was changed").with_data("issues", issues_json(&issues))
+}
+
+#[derive(Deserialize)]
+struct TargetParams {
+    target: String,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct QueryParams {
+    /// Case-insensitive substring of the display name, route ID or instance.
+    query: Option<String>,
+    /// Interface name, short (`power`) or full namespace.
+    interface: Option<String>,
+}
+
+impl QueryParams {
+    fn matches(&self, r: &portos_domain::Route) -> bool {
+        let text_ok = self.query.as_ref().is_none_or(|q| {
+            let q = q.to_lowercase();
+            [&r.display_name, &r.local_route_id, &r.instance_id].iter().any(|s| s.to_lowercase().contains(&q))
+        });
+        let iface_ok = self.interface.as_ref().is_none_or(|i| {
+            r.interfaces.iter().any(|x| x.name == *i || x.name.rsplit('/').next() == Some(i.as_str()))
+        });
+        text_ok && iface_ok
+    }
+}
+
+/// `message` is either `"power/turn-off"` or a full canonical message.
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub(crate) enum MessageInput {
+    Ref(String),
+    Full(Message),
+}
+
+impl MessageInput {
+    pub(crate) fn resolve(self, body: Option<Value>) -> Result<(MessageRef, Value), RpcError> {
+        match self {
+            MessageInput::Ref(s) => {
+                let r = MessageRef::parse(&s).map_err(|e| RpcError::invalid_params(e.to_string()))?;
+                Ok((r, body.unwrap_or_else(|| json!({}))))
+            }
+            MessageInput::Full(m) => Ok((
+                MessageRef { namespace: m.header.namespace, name: m.header.name, version: Some(m.header.version) },
+                if m.body.is_null() { body.unwrap_or_else(|| json!({})) } else { m.body },
+            )),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DispatchRequest {
+    target: String,
+    message: MessageInput,
+    #[serde(default)]
+    body: Option<Value>,
+    #[serde(default)]
+    timeout_ms: Option<u64>,
+    /// `"local"` (default) or `"mcp"`.
+    #[serde(default)]
+    origin: Option<String>,
+}
