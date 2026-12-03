@@ -1,0 +1,23 @@
+[package]
+name = "portos-computer-use"
+description = "The bundled computer-use plugin: session policy, observation binding and the native backend seam."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "portos-computer-use-worker"
+path = "src/bin/worker.rs"
+
+[dependencies]
+portos-domain.workspace = true
+portos-jsonrpc.workspace = true
+portos-plugin-sdk.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

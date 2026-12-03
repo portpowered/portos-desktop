@@ -1,0 +1,164 @@
+//! Policy tests (contract §5): the production engine with the fake backend.
+
+use serde_json::{Value, json};
+
+use super::*;
+use crate::fake::{FIXTURE_APP, OTHER_APP};
+
+fn engine(cfg: Value) -> (Engine<FakeBackend>, FakeBackend) {
+    let fake = FakeBackend::default();
+    (Engine::new(fake.clone(), Settings::from_config(&cfg)), fake)
+}
+
+fn allowed() -> Value {
+    json!({"backend": "fake", "allowed_apps": [FIXTURE_APP]})
+}
+
+fn reason(e: &RpcError) -> &str {
+    e.data.as_ref().and_then(|d| d["reason"].as_str()).unwrap_or("")
+}
+
+async fn session(e: &Engine<FakeBackend>) -> String {
+    e.computer_use("start-session", &json!({})).await.unwrap()["sessionId"].as_str().unwrap().to_owned()
+}
+
+fn target() -> Value {
+    json!({"appId": FIXTURE_APP, "windowId": "win-1"})
+}
+
+async fn observe(e: &Engine<FakeBackend>, sid: &str) -> Value {
+    e.computer_use("observe", &json!({"sessionId": sid, "target": target()})).await.unwrap()
+}
+
+#[tokio::test]
+async fn observe_click_observe_loop() {
+    let (e, fake) = engine(allowed());
+    let sid = session(&e).await;
+    let apps = e.computer_use("list-applications", &json!({"sessionId": sid})).await.unwrap();
+    assert_eq!(apps["applications"].as_array().unwrap().len(), 1, "only allowed apps are listed");
+
+    let o1 = observe(&e, &sid).await;
+    assert_eq!(o1["geometry"]["pixelWidth"], 160);
+    assert_eq!(o1["image"]["mimeType"], "image/png");
+    let button = o1["elements"].as_array().unwrap().iter().find(|el| el["name"] == "Increment").unwrap()["elementId"].clone();
+
+    // Semantic press, then a coordinate click on the same button.
+    let r = e.computer_use("click", &json!({"sessionId": sid, "observationId": o1["observationId"], "target": target(), "elementId": button})).await.unwrap();
+    assert_eq!(r["status"], "executed");
+    let pos = json!({"x": 20, "y": 20});
+    e.computer_use("click", &json!({"sessionId": sid, "observationId": o1["observationId"], "target": target(), "position": pos})).await.unwrap();
+    assert_eq!(fake.with_state(|s| s.counter), 2);
+
+    // Type into the field.
+    let field = json!({"x": 20, "y": 60});
+    e.computer_use("click", &json!({"sessionId": sid, "observationId": o1["observationId"], "target": target(), "position": field})).await.unwrap();
+    e.computer_use("type-text", &json!({"sessionId": sid, "observationId": o1["observationId"], "target": target(), "text": "hi!"})).await.unwrap();
+    e.computer_use("press-key", &json!({"sessionId": sid, "observationId": o1["observationId"], "target": target(), "keys": ["Backspace"]})).await.unwrap();
+    assert_eq!(fake.with_state(|s| s.text.clone()), "hi");
+
+    // The next observation shows the new state (different image).
+    let o2 = observe(&e, &sid).await;
+    assert_ne!(o1["image"]["data"], o2["image"]["data"]);
+    assert!(o2["elements"][1]["name"].as_str().unwrap().contains("hi"));
+}
+
+#[tokio::test]
+async fn stale_observations_are_rejected_and_nothing_is_applied() {
+    let (e, fake) = engine(allowed());
+    let sid = session(&e).await;
+    let o = observe(&e, &sid).await;
+    fake.move_window();
+    let err = e
+        .computer_use("click", &json!({"sessionId": sid, "observationId": o["observationId"], "target": target(), "position": {"x": 20, "y": 20}}))
+        .await
+        .unwrap_err();
+    assert_eq!(reason(&err), "STALE_OBSERVATION");
+    assert_eq!(fake.with_state(|s| s.counter), 0);
+    let err = e.computer_use("click", &json!({"sessionId": sid, "observationId": "obs-nope", "target": target(), "position": {"x": 1, "y": 1}})).await.unwrap_err();
+    assert_eq!(reason(&err), "STALE_OBSERVATION");
+    // A fresh observation works again.
+    let o = observe(&e, &sid).await;
+    e.computer_use("click", &json!({"sessionId": sid, "observationId": o["observationId"], "target": target(), "position": {"x": 20, "y": 20}})).await.unwrap();
+    assert_eq!(fake.with_state(|s| s.counter), 1);
+}
+
+#[tokio::test]
+async fn targets_outside_the_allowlist_are_denied() {
+    let (e, _) = engine(allowed());
+    let sid = session(&e).await;
+    let other = json!({"appId": OTHER_APP, "windowId": "win-2"});
+    let err = e.computer_use("observe", &json!({"sessionId": sid, "target": other})).await.unwrap_err();
+    assert_eq!(reason(&err), "TARGET_NOT_ALLOWED");
+    let err = e.computer_use("start-session", &json!({"allowedApps": [OTHER_APP]})).await.unwrap_err();
+    assert_eq!(reason(&err), "TARGET_NOT_ALLOWED");
+    let (none, _) = engine(json!({"backend": "fake"}));
+    let err = none.computer_use("start-session", &json!({})).await.unwrap_err();
+    assert_eq!(reason(&err), "CONSENT_REQUIRED");
+}
+
+#[tokio::test]
+async fn bad_input_is_rejected_before_reaching_the_backend() {
+    let (e, fake) = engine(allowed());
+    let sid = session(&e).await;
+    let o = observe(&e, &sid).await;
+    let base = |extra: Value| {
+        let mut v = json!({"sessionId": sid, "observationId": o["observationId"], "target": target()});
+        v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        v
+    };
+    for (name, extra) in [
+        ("click", json!({"position": {"x": 500, "y": 5}})),
+        ("click", json!({"position": {"x": 5, "y": 5, "space": "screen"}})),
+        ("click", json!({"position": {"x": 5, "y": 5}, "clickCount": 9})),
+        ("click", json!({})),
+        ("type-text", json!({"text": ""})),
+        ("press-key", json!({"keys": []})),
+        ("press-key", json!({"keys": ["rm -rf"]})),
+    ] {
+        let err = e.computer_use(name, &base(extra.clone())).await.unwrap_err();
+        assert_eq!(err.code, error_codes::INVALID_PARAMS, "{name} {extra}");
+    }
+    assert!(fake.with_state(|s| s.effects.is_empty()));
+}
+
+#[tokio::test]
+async fn sessions_end_expire_and_are_bounded() {
+    let (e, fake) = engine(json!({"backend": "fake", "allowed_apps": [FIXTURE_APP], "session_ttl_seconds": 1}));
+    let sid = session(&e).await;
+    e.computer_use("end-session", &json!({"sessionId": sid})).await.unwrap();
+    assert!(fake.with_state(|s| s.effects.contains(&"release".to_owned())));
+    let err = e.computer_use("observe", &json!({"sessionId": sid, "target": target()})).await.unwrap_err();
+    assert_eq!(reason(&err), "SESSION_EXPIRED");
+
+    let sid = session(&e).await;
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let err = e.computer_use("observe", &json!({"sessionId": sid, "target": target()})).await.unwrap_err();
+    assert_eq!(reason(&err), "SESSION_EXPIRED");
+
+    for _ in 0..MAX_SESSIONS {
+        session(&e).await;
+    }
+    let err = e.computer_use("start-session", &json!({})).await.unwrap_err();
+    assert_eq!(err.code, error_codes::OVERLOADED);
+}
+
+#[tokio::test]
+async fn display_snapshot_is_off_by_default_and_base64_only() {
+    let (e, _) = engine(allowed());
+    assert_eq!(reason(&e.get_snapshot(&json!({})).await.unwrap_err()), "PERMISSION_DENIED");
+    let (e, _) = engine(json!({"backend": "fake", "allow_display_capture": true}));
+    let r = e.get_snapshot(&json!({"responseFormat": "BASE64"})).await.unwrap();
+    assert!(r["image"]["data"].as_str().unwrap().starts_with("iVBORw0KGgo"), "PNG in base64");
+    assert!(r["timeOfSample"].as_str().unwrap().ends_with('Z'));
+    let err = e.get_snapshot(&json!({"responseFormat": "URL"})).await.unwrap_err();
+    assert_eq!(err.code, error_codes::UNSUPPORTED);
+}
+
+#[test]
+fn attributes_reflect_backend_and_sessions() {
+    let (e, _) = engine(allowed());
+    let a = e.attributes();
+    assert_eq!(a["session-state"], "idle");
+    assert_eq!(a["backend"], "fake");
+    assert!(a["supported-operations"].as_array().unwrap().iter().any(|o| o == "observe"));
+}

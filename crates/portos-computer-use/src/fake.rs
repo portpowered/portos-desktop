@@ -1,0 +1,187 @@
+//! Deterministic fake backend (computer-use contract §5): a fixture app
+//! with a counter button and a text field, plus a second app that tests
+//! keep out of the allowlist. It records side effects and renders its state
+//! into the captured image; policy still runs in the plugin.
+
+use std::sync::{Arc, Mutex};
+
+use crate::backend::{
+    AppRef, BackendCapabilities, BackendError, BackendErrorKind, BackendResult, ComputerBackend, Element, Input, NativeObservation, Rect,
+    ValidatedAction, WindowRef,
+};
+use crate::encode::png_rgb;
+
+pub const FIXTURE_APP: &str = "fixture-app";
+pub const OTHER_APP: &str = "other-app";
+const W: u32 = 160;
+const H: u32 = 100;
+const BUTTON: Rect = Rect { x: 10, y: 10, width: 60, height: 30 };
+const FIELD: Rect = Rect { x: 10, y: 50, width: 140, height: 30 };
+
+#[derive(Debug, Default)]
+pub struct FakeState {
+    pub counter: u32,
+    pub text: String,
+    pub focused_field: bool,
+    pub epoch: u64,
+    /// Every injected input, for assertions.
+    pub effects: Vec<String>,
+}
+
+/// Cloning shares state, so a test can keep a handle to inspect it.
+#[derive(Clone, Default)]
+pub struct FakeBackend {
+    state: Arc<Mutex<FakeState>>,
+}
+
+impl FakeBackend {
+    pub fn with_state<T>(&self, f: impl FnOnce(&mut FakeState) -> T) -> T {
+        let mut g = match self.state.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        f(&mut g)
+    }
+
+    /// Simulates the window moving: earlier coordinates become stale.
+    pub fn move_window(&self) {
+        self.with_state(|s| s.epoch += 1);
+    }
+
+    fn window(app_id: &str, epoch: u64) -> WindowRef {
+        let (id, title) = if app_id == FIXTURE_APP { ("win-1", "Counter") } else { ("win-2", "Other") };
+        WindowRef { window_id: id.into(), app_id: app_id.into(), title: title.into(), epoch }
+    }
+
+    fn render(s: &FakeState) -> Vec<u8> {
+        let mut px = vec![255u8; (W * H * 3) as usize];
+        let mut fill = |r: Rect, c: [u8; 3]| {
+            for y in r.y..(r.y + r.height).min(H) {
+                for x in r.x..(r.x + r.width).min(W) {
+                    let i = ((y * W + x) * 3) as usize;
+                    px[i..i + 3].copy_from_slice(&c);
+                }
+            }
+        };
+        fill(BUTTON, [40, 90, 200]);
+        fill(FIELD, if s.focused_field { [200, 200, 120] } else { [210, 210, 210] });
+        // State made visible: a bar per click and per typed character.
+        fill(Rect { x: 80, y: 10, width: (s.counter * 4).min(70), height: 30 }, [40, 160, 60]);
+        let typed = u32::try_from(s.text.chars().count()).unwrap_or(u32::MAX);
+        fill(Rect { x: 12, y: 60, width: (typed * 4).min(136), height: 10 }, [20, 20, 20]);
+        px
+    }
+}
+
+fn not_found(what: &str) -> BackendError {
+    BackendError::new(BackendErrorKind::NotFound, format!("{what} not found"))
+}
+
+impl ComputerBackend for FakeBackend {
+    fn capabilities(&self) -> BackendCapabilities {
+        BackendCapabilities {
+            kind: "fake",
+            operations: vec![
+                "start-session",
+                "end-session",
+                "list-applications",
+                "list-windows",
+                "observe",
+                "click",
+                "type-text",
+                "press-key",
+            ],
+            screen_capture_permission: true,
+            input_control_permission: true,
+        }
+    }
+
+    async fn applications(&self) -> BackendResult<Vec<AppRef>> {
+        Ok(vec![
+            AppRef { app_id: FIXTURE_APP.into(), name: "Fixture App".into() },
+            AppRef { app_id: OTHER_APP.into(), name: "Other App".into() },
+        ])
+    }
+
+    async fn windows(&self, app_id: &str) -> BackendResult<Vec<WindowRef>> {
+        if app_id != FIXTURE_APP && app_id != OTHER_APP {
+            return Err(not_found("application"));
+        }
+        let epoch = self.with_state(|s| s.epoch);
+        Ok(vec![Self::window(app_id, epoch)])
+    }
+
+    async fn observe(&self, window_id: &str) -> BackendResult<NativeObservation> {
+        let app = match window_id {
+            "win-1" => FIXTURE_APP,
+            "win-2" => OTHER_APP,
+            _ => return Err(not_found("window")),
+        };
+        Ok(self.with_state(|s| NativeObservation {
+            window: Some(Self::window(app, s.epoch)),
+            width: W,
+            height: H,
+            png: png_rgb(W, H, &Self::render(s)),
+            elements: vec![
+                Element {
+                    element_id: format!("e{}-increment", s.epoch),
+                    role: "button".into(),
+                    name: "Increment".into(),
+                    actions: vec!["press".into()],
+                    bounds: BUTTON,
+                },
+                Element {
+                    element_id: format!("e{}-name", s.epoch),
+                    role: "text-field".into(),
+                    name: format!("Name: {}", s.text),
+                    actions: vec!["focus".into()],
+                    bounds: FIELD,
+                },
+            ],
+        }))
+    }
+
+    async fn capture_display(&self) -> BackendResult<NativeObservation> {
+        Ok(self.with_state(|s| NativeObservation { window: None, width: W, height: H, png: png_rgb(W, H, &Self::render(s)), elements: vec![] }))
+    }
+
+    async fn act(&self, action: ValidatedAction) -> BackendResult<()> {
+        self.with_state(|s| {
+            if action.window.epoch != s.epoch {
+                return Err(BackendError::new(BackendErrorKind::Failed, "window changed before input was applied"));
+            }
+            s.effects.push(format!("{:?}", action.input));
+            match action.input {
+                Input::Click { x, y, count, .. } => {
+                    if BUTTON.contains(x, y) {
+                        s.counter += u32::from(count);
+                        s.focused_field = false;
+                    } else {
+                        s.focused_field = FIELD.contains(x, y);
+                    }
+                }
+                Input::ElementAction { element_id, action } => match (element_id.ends_with("-increment"), action.as_str()) {
+                    (true, "press") => s.counter += 1,
+                    (false, "focus") if element_id.ends_with("-name") => s.focused_field = true,
+                    _ => return Err(BackendError::new(BackendErrorKind::Unsupported, format!("{action} on {element_id}"))),
+                },
+                Input::TypeText(t) => {
+                    if s.focused_field {
+                        s.text.push_str(&t);
+                    }
+                }
+                Input::PressKeys(keys) => {
+                    if s.focused_field && keys.iter().any(|k| k.eq_ignore_ascii_case("backspace")) {
+                        s.text.pop();
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
+    async fn release_input(&self) -> BackendResult<()> {
+        self.with_state(|s| s.effects.push("release".into()));
+        Ok(())
+    }
+}

@@ -1,0 +1,12 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "backend": {"type": "string", "enum": ["native", "fake"]},
+    "name": {"type": "string"},
+    "allowed_apps": {"type": "array", "items": {"type": "string"}},
+    "allow_display_capture": {"type": "boolean"},
+    "session_ttl_seconds": {"type": "integer", "minimum": 1},
+    "observation_ttl_seconds": {"type": "integer", "minimum": 1}
+  }
+}

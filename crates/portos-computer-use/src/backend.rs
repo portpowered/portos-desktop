@@ -1,0 +1,126 @@
+//! The native backend seam (computer-use contract §5).
+//!
+//! Policy (sessions, allowlists, observation binding, stale detection,
+//! media limits, per-session serial input) lives in the plugin and is the
+//! same for every backend. A backend only enumerates, captures and injects.
+
+use std::future::Future;
+
+/// A pixel rectangle in capture coordinates (zero-based, origin top-left).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rect {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Rect {
+    #[must_use]
+    pub fn contains(&self, x: u32, y: u32) -> bool {
+        x >= self.x && y >= self.y && x < self.x + self.width && y < self.y + self.height
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppRef {
+    /// Stable identity: bundle or package ID, or verified executable identity.
+    pub app_id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowRef {
+    /// Opaque, ephemeral ID; never an OS handle accepted from callers.
+    pub window_id: String,
+    pub app_id: String,
+    pub title: String,
+    /// Changes whenever geometry or display configuration changes, which
+    /// invalidates coordinates from earlier observations.
+    pub epoch: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Element {
+    pub element_id: String,
+    pub role: String,
+    pub name: String,
+    pub actions: Vec<String>,
+    pub bounds: Rect,
+}
+
+/// One capture of a window (or of the display for `snapshot`).
+#[derive(Debug, Clone)]
+pub struct NativeObservation {
+    pub window: Option<WindowRef>,
+    pub width: u32,
+    pub height: u32,
+    pub png: Vec<u8>,
+    pub elements: Vec<Element>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Button {
+    Left,
+    Right,
+    Middle,
+}
+
+/// Input already validated against a live observation by the plugin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Input {
+    Click { x: u32, y: u32, button: Button, count: u8 },
+    ElementAction { element_id: String, action: String },
+    TypeText(String),
+    PressKeys(Vec<String>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidatedAction {
+    pub window: WindowRef,
+    pub input: Input,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackendErrorKind {
+    NotFound,
+    Unsupported,
+    /// The OS has not granted capture or input permission.
+    Permission,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackendError {
+    pub kind: BackendErrorKind,
+    pub message: String,
+}
+
+impl BackendError {
+    pub fn new(kind: BackendErrorKind, message: impl Into<String>) -> Self {
+        Self { kind, message: message.into() }
+    }
+}
+
+pub type BackendResult<T> = Result<T, BackendError>;
+
+/// What a backend can do on this OS. Only these operations are advertised.
+#[derive(Debug, Clone)]
+pub struct BackendCapabilities {
+    pub kind: &'static str,
+    pub operations: Vec<&'static str>,
+    pub screen_capture_permission: bool,
+    pub input_control_permission: bool,
+}
+
+pub trait ComputerBackend: Send + Sync + 'static {
+    fn capabilities(&self) -> BackendCapabilities;
+    fn applications(&self) -> impl Future<Output = BackendResult<Vec<AppRef>>> + Send;
+    fn windows(&self, app_id: &str) -> impl Future<Output = BackendResult<Vec<WindowRef>>> + Send;
+    fn observe(&self, window_id: &str) -> impl Future<Output = BackendResult<NativeObservation>> + Send;
+    /// Captures the whole display (`snapshot/get-snapshot`).
+    fn capture_display(&self) -> impl Future<Output = BackendResult<NativeObservation>> + Send;
+    fn act(&self, action: ValidatedAction) -> impl Future<Output = BackendResult<()>> + Send;
+    /// Releases held keys and buttons (session end, error, revoke).
+    fn release_input(&self) -> impl Future<Output = BackendResult<()>> + Send;
+}

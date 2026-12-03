@@ -1,0 +1,500 @@
+//! The bundled computer-use plugin (architecture plan Phase A,
+//! computer-use contract §3–5).
+//!
+//! Implements `snapshot` 1.0 (`get-snapshot`) and the proposed
+//! `computer-use` 1.0 interface: sessions with an app allowlist and expiry,
+//! `observe` producing an observation bound to a window and its geometry
+//! epoch, and input (`click`, `type-text`, `press-key`) that is revalidated
+//! against the live window immediately before it is applied. A stale target
+//! is a typed error that requires a fresh observation; input is never
+//! retried.
+//!
+//! The OS work sits behind [`ComputerBackend`]. This build ships the
+//! deterministic [`FakeBackend`]; native backends land in M2.
+//!
+//! Not yet: media through host-allocated files (images are inline and
+//! capped below the 1 MiB frame limit), URL media, drag/scroll/move,
+//! accessibility set-value.
+
+pub mod backend;
+pub mod encode;
+pub mod fake;
+
+use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant, SystemTime};
+
+use portos_domain::protocol::{AttributesQueryParams, DispatchParams, DispatchResult, InstanceStartParams, Outcome, RoutesEnumerateResult};
+use portos_domain::{Availability, CAPABILITY_PREFIX, InterfaceRef, Message, MessageHeader, WorkerRoute};
+use portos_jsonrpc::{RpcError, error_codes};
+use portos_plugin_sdk::{Context, Plugin};
+use serde_json::{Map, Value, json};
+
+pub use crate::backend::ComputerBackend;
+use crate::backend::{BackendError, BackendErrorKind, Button, Element, Input, ValidatedAction, WindowRef};
+pub use crate::fake::FakeBackend;
+
+pub const ROUTE_ID: &str = "computer";
+const MAX_SESSIONS: usize = 4;
+const MAX_OBSERVATIONS_PER_SESSION: usize = 16;
+/// Inline base64 ceiling, below the plugin protocol's 1 MiB frame.
+const MAX_INLINE_MEDIA: usize = 512 * 1024;
+const MAX_TEXT: usize = 10_000;
+
+fn ns(interface: &str) -> String {
+    format!("{CAPABILITY_PREFIX}{interface}")
+}
+
+/// A typed failure with the contract's reason in `data.reason`.
+fn fail(code: i64, reason: &str, message: impl Into<String>) -> RpcError {
+    RpcError::new(code, message).with_data("reason", json!(reason))
+}
+
+fn stale(message: &str) -> RpcError {
+    fail(error_codes::CONFLICT, "STALE_OBSERVATION", format!("{message}; observe again"))
+}
+
+fn backend_error(e: BackendError) -> RpcError {
+    match e.kind {
+        BackendErrorKind::NotFound => stale(&e.message),
+        BackendErrorKind::Unsupported => fail(error_codes::UNSUPPORTED, "UNSUPPORTED_OPERATION", e.message),
+        BackendErrorKind::Permission => fail(error_codes::DENIED, "PERMISSION_DENIED", e.message),
+        BackendErrorKind::Failed => fail(error_codes::OUTCOME_UNKNOWN, "OUTCOME_UNKNOWN", e.message),
+    }
+}
+
+fn str_field<'a>(body: &'a Value, key: &str) -> Result<&'a str, RpcError> {
+    body.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or_else(|| RpcError::invalid_params(format!("{key} is required")))
+}
+
+/// Instance `[config]`.
+#[derive(Debug, Clone)]
+pub struct Settings {
+    pub backend: String,
+    pub name: String,
+    pub allowed_apps: BTreeSet<String>,
+    pub allow_display_capture: bool,
+    pub session_ttl: Duration,
+    pub observation_ttl: Duration,
+}
+
+impl Settings {
+    pub fn from_config(cfg: &Value) -> Self {
+        let secs = |k: &str, d: u64| Duration::from_secs(cfg.get(k).and_then(Value::as_u64).unwrap_or(d));
+        Self {
+            backend: cfg.get("backend").and_then(Value::as_str).unwrap_or("native").to_owned(),
+            name: cfg.get("name").and_then(Value::as_str).unwrap_or("This computer").to_owned(),
+            allowed_apps: cfg
+                .get("allowed_apps")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+                .unwrap_or_default(),
+            allow_display_capture: cfg.get("allow_display_capture").and_then(Value::as_bool) == Some(true),
+            session_ttl: secs("session_ttl_seconds", 300),
+            observation_ttl: secs("observation_ttl_seconds", 60),
+        }
+    }
+}
+
+struct Binding {
+    window: WindowRef,
+    width: u32,
+    height: u32,
+    elements: Vec<Element>,
+    taken: Instant,
+}
+
+struct Session {
+    allowed: BTreeSet<String>,
+    expires: Instant,
+    observations: HashMap<String, Binding>,
+    order: VecDeque<String>,
+}
+
+/// Policy and state, independent of the plugin transport.
+pub struct Engine<B> {
+    backend: B,
+    settings: Settings,
+    sessions: Mutex<HashMap<String, Arc<tokio::sync::Mutex<Session>>>>,
+}
+
+impl<B: ComputerBackend> Engine<B> {
+    pub fn new(backend: B, settings: Settings) -> Self {
+        Self { backend, settings, sessions: Mutex::default() }
+    }
+
+    fn sessions(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<tokio::sync::Mutex<Session>>>> {
+        match self.sessions.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        }
+    }
+
+    /// Locks a live session: one operation at a time per session.
+    async fn session(&self, body: &Value) -> Result<(String, tokio::sync::OwnedMutexGuard<Session>), RpcError> {
+        let id = str_field(body, "sessionId")?.to_owned();
+        let s = self.sessions().get(&id).cloned();
+        let s = s.ok_or_else(|| fail(error_codes::NOT_FOUND, "SESSION_EXPIRED", "no such session; start a new one"))?;
+        let guard = s.lock_owned().await;
+        if Instant::now() >= guard.expires {
+            self.sessions().remove(&id);
+            drop(guard);
+            let _ = self.backend.release_input().await;
+            return Err(fail(error_codes::NOT_FOUND, "SESSION_EXPIRED", "the session expired; start a new one"));
+        }
+        Ok((id, guard))
+    }
+
+    fn target(body: &Value, session: &Session) -> Result<(String, String), RpcError> {
+        let t = body.get("target").ok_or_else(|| RpcError::invalid_params("target is required"))?;
+        let app = str_field(t, "appId")?.to_owned();
+        let window = str_field(t, "windowId")?.to_owned();
+        if !session.allowed.contains(&app) {
+            return Err(fail(error_codes::DENIED, "TARGET_NOT_ALLOWED", format!("{app} is not allowed in this session")));
+        }
+        Ok((app, window))
+    }
+
+    async fn live_window(&self, app: &str, window: &str) -> Result<WindowRef, RpcError> {
+        let windows = self.backend.windows(app).await.map_err(backend_error)?;
+        windows.into_iter().find(|w| w.window_id == window).ok_or_else(|| stale("the window is gone"))
+    }
+
+    /// Attributes for `attributes/query` (contract §4, negotiation).
+    pub fn attributes(&self) -> Map<String, Value> {
+        let caps = self.backend.capabilities();
+        let active = self.sessions().len();
+        let mut m = Map::new();
+        m.insert("interactive-session-available".into(), json!(true));
+        m.insert("session-state".into(), json!(if active > 0 { "active" } else { "idle" }));
+        m.insert("screen-capture-permission".into(), json!(if caps.screen_capture_permission { "granted" } else { "denied" }));
+        m.insert("input-control-permission".into(), json!(if caps.input_control_permission { "granted" } else { "denied" }));
+        m.insert("supported-operations".into(), json!(caps.operations));
+        m.insert("supported-target-modes".into(), json!(["window"]));
+        m.insert("backend".into(), json!(caps.kind));
+        m
+    }
+
+    fn media(png: &[u8], format: Option<&str>) -> Result<Value, RpcError> {
+        match format {
+            None | Some("BASE64") => {}
+            Some("URL") => {
+                return Err(fail(
+                    error_codes::UNSUPPORTED,
+                    "UNSUPPORTED_OPERATION",
+                    "URL media needs the Port OS media transport (M3); request responseFormat BASE64",
+                ));
+            }
+            Some(other) => return Err(RpcError::invalid_params(format!("unknown responseFormat {other:?}"))),
+        }
+        let data = encode::base64(png);
+        if data.len() > MAX_INLINE_MEDIA {
+            return Err(fail(error_codes::UNSUPPORTED, "MEDIA_TOO_LARGE", format!("image is {} bytes; the inline limit is {MAX_INLINE_MEDIA}", data.len())));
+        }
+        Ok(json!({"mimeType": "image/png", "byteLength": png.len(), "data": data}))
+    }
+
+    /// `snapshot/get-snapshot`: the whole display, only when allowed.
+    pub async fn get_snapshot(&self, body: &Value) -> Result<Value, RpcError> {
+        if !self.settings.allow_display_capture {
+            return Err(fail(
+                error_codes::DENIED,
+                "PERMISSION_DENIED",
+                "full-display capture is off; set allow_display_capture = true in this instance, or use a computer-use session",
+            ));
+        }
+        let cap = self.backend.capture_display().await.map_err(backend_error)?;
+        let image = Self::media(&cap.png, body.get("responseFormat").and_then(Value::as_str))?;
+        Ok(json!({"image": image, "timeOfSample": encode::rfc3339(SystemTime::now())}))
+    }
+
+    /// One `computer-use` message.
+    pub async fn computer_use(&self, name: &str, body: &Value) -> Result<Value, RpcError> {
+        if !self.backend.capabilities().operations.contains(&name) {
+            return Err(fail(error_codes::UNSUPPORTED, "UNSUPPORTED_OPERATION", format!("computer-use/{name} is not supported by this backend")));
+        }
+        match name {
+            "start-session" => self.start_session(body),
+            "end-session" => {
+                let id = str_field(body, "sessionId")?;
+                let removed = self.sessions().remove(id).is_some();
+                self.backend.release_input().await.map_err(backend_error)?;
+                Ok(json!({"sessionId": id, "ended": removed}))
+            }
+            "list-applications" => {
+                let (_, s) = self.session(body).await?;
+                let apps = self.backend.applications().await.map_err(backend_error)?;
+                let list: Vec<Value> =
+                    apps.into_iter().filter(|a| s.allowed.contains(&a.app_id)).map(|a| json!({"appId": a.app_id, "name": a.name})).collect();
+                Ok(json!({"applications": list}))
+            }
+            "list-windows" => {
+                let (_, s) = self.session(body).await?;
+                let app = str_field(body, "appId")?;
+                if !s.allowed.contains(app) {
+                    return Err(fail(error_codes::DENIED, "TARGET_NOT_ALLOWED", format!("{app} is not allowed in this session")));
+                }
+                let windows = self.backend.windows(app).await.map_err(backend_error)?;
+                let list: Vec<Value> =
+                    windows.into_iter().map(|w| json!({"windowId": w.window_id, "appId": w.app_id, "title": w.title})).collect();
+                Ok(json!({"windows": list}))
+            }
+            "observe" => self.observe(body).await,
+            "click" | "type-text" | "press-key" => self.act(name, body).await,
+            other => Err(fail(error_codes::UNSUPPORTED, "UNSUPPORTED_OPERATION", format!("computer-use/{other}"))),
+        }
+    }
+
+    fn start_session(&self, body: &Value) -> Result<Value, RpcError> {
+        let configured = &self.settings.allowed_apps;
+        let allowed: BTreeSet<String> = match body.get("allowedApps").and_then(Value::as_array) {
+            Some(req) => {
+                let req: BTreeSet<String> = req.iter().filter_map(Value::as_str).map(str::to_owned).collect();
+                if let Some(bad) = req.iter().find(|a| !configured.contains(*a)) {
+                    return Err(fail(error_codes::DENIED, "TARGET_NOT_ALLOWED", format!("{bad} is not in this computer's allowed_apps")));
+                }
+                req
+            }
+            None => configured.clone(),
+        };
+        if allowed.is_empty() {
+            return Err(fail(error_codes::DENIED, "CONSENT_REQUIRED", "no applications are allowed; add them to allowed_apps in the instance config"));
+        }
+        let ttl = body.get("ttlSeconds").and_then(Value::as_u64).map_or(self.settings.session_ttl, |s| Duration::from_secs(s).min(self.settings.session_ttl));
+        let mut sessions = self.sessions();
+        if sessions.len() >= MAX_SESSIONS {
+            return Err(fail(error_codes::OVERLOADED, "OVERLOADED", "too many computer-use sessions; end one first"));
+        }
+        let id = format!("sess-{}", uuid_like());
+        let list: Vec<&String> = allowed.iter().collect();
+        let out = json!({"sessionId": id, "expiresInSeconds": ttl.as_secs(), "allowedApps": list});
+        sessions.insert(
+            id,
+            Arc::new(tokio::sync::Mutex::new(Session {
+                allowed,
+                expires: Instant::now() + ttl,
+                observations: HashMap::new(),
+                order: VecDeque::new(),
+            })),
+        );
+        Ok(out)
+    }
+
+    async fn observe(&self, body: &Value) -> Result<Value, RpcError> {
+        let (sid, mut s) = self.session(body).await?;
+        let (app, window) = Self::target(body, &s)?;
+        self.live_window(&app, &window).await?;
+        let include: Vec<&str> = body
+            .get("include")
+            .and_then(Value::as_array)
+            .map_or_else(|| vec!["image", "accessibility-tree"], |a| a.iter().filter_map(Value::as_str).collect());
+        let obs = self.backend.observe(&window).await.map_err(backend_error)?;
+        let bound = obs.window.clone().ok_or_else(|| RpcError::internal("backend returned no window for a window observation"))?;
+        let observation_id = format!("obs-{}", uuid_like());
+        let mut out = json!({
+            "sessionId": sid,
+            "observationId": observation_id,
+            "target": {"appId": app, "windowId": window},
+            "timeOfSample": encode::rfc3339(SystemTime::now()),
+            "geometry": {"pixelWidth": obs.width, "pixelHeight": obs.height, "coordinateSpace": "capture-pixels"},
+            "expiresInSeconds": self.settings.observation_ttl.as_secs(),
+        });
+        if include.contains(&"accessibility-tree") {
+            out["elements"] = json!(
+                obs.elements
+                    .iter()
+                    .map(|e| json!({
+                        "elementId": e.element_id, "role": e.role, "name": e.name, "actions": e.actions,
+                        "bounds": {"x": e.bounds.x, "y": e.bounds.y, "width": e.bounds.width, "height": e.bounds.height},
+                    }))
+                    .collect::<Vec<_>>()
+            );
+        }
+        if include.contains(&"image") {
+            out["image"] = Self::media(&obs.png, body.get("responseFormat").and_then(Value::as_str))?;
+        }
+        s.observations.insert(
+            observation_id.clone(),
+            Binding { window: bound, width: obs.width, height: obs.height, elements: obs.elements, taken: Instant::now() },
+        );
+        s.order.push_back(observation_id);
+        while s.order.len() > MAX_OBSERVATIONS_PER_SESSION {
+            if let Some(old) = s.order.pop_front() {
+                s.observations.remove(&old);
+            }
+        }
+        Ok(out)
+    }
+
+    async fn act(&self, name: &str, body: &Value) -> Result<Value, RpcError> {
+        let (sid, s) = self.session(body).await?;
+        let (app, window) = Self::target(body, &s)?;
+        let obs_id = str_field(body, "observationId")?;
+        let b = s.observations.get(obs_id).ok_or_else(|| stale("unknown observation"))?;
+        if b.taken.elapsed() > self.settings.observation_ttl {
+            return Err(stale("the observation expired"));
+        }
+        if b.window.window_id != window || b.window.app_id != app {
+            return Err(RpcError::invalid_params("the observation is for a different target"));
+        }
+        let input = match name {
+            "click" => click_input(body, b)?,
+            "type-text" => {
+                let text = str_field(body, "text")?;
+                if text.chars().count() > MAX_TEXT {
+                    return Err(RpcError::invalid_params(format!("text is longer than {MAX_TEXT} characters")));
+                }
+                Input::TypeText(text.to_owned())
+            }
+            _ => {
+                let keys: Vec<String> = body.get("keys").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default();
+                let ok = |k: &String| !k.is_empty() && k.len() <= 24 && k.chars().all(|c| c.is_ascii_alphanumeric() || "+-_".contains(c));
+                if keys.is_empty() || keys.len() > 8 || !keys.iter().all(ok) {
+                    return Err(RpcError::invalid_params("keys must be 1-8 key names, e.g. [\"ctrl+a\"] or [\"Backspace\"]"));
+                }
+                Input::PressKeys(keys)
+            }
+        };
+        // Revalidate against the live window immediately before acting.
+        let live = self.live_window(&app, &window).await?;
+        if live.epoch != b.window.epoch {
+            return Err(stale("the window moved or changed since the observation"));
+        }
+        if let Err(e) = self.backend.act(ValidatedAction { window: live, input }).await {
+            let _ = self.backend.release_input().await;
+            return Err(backend_error(e));
+        }
+        Ok(json!({"sessionId": sid, "observationId": obs_id, "status": "executed"}))
+    }
+}
+
+fn click_input(body: &Value, b: &Binding) -> Result<Input, RpcError> {
+    let button = match body.get("button").and_then(Value::as_str).unwrap_or("left") {
+        "left" => Button::Left,
+        "right" => Button::Right,
+        "middle" => Button::Middle,
+        other => return Err(RpcError::invalid_params(format!("unknown button {other:?}"))),
+    };
+    let count = u8::try_from(body.get("clickCount").and_then(Value::as_u64).unwrap_or(1)).ok().filter(|c| (1..=3).contains(c));
+    let count = count.ok_or_else(|| RpcError::invalid_params("clickCount must be 1, 2 or 3"))?;
+    if let Some(id) = body.get("elementId").and_then(Value::as_str) {
+        let el = b.elements.iter().find(|e| e.element_id == id).ok_or_else(|| stale("the element is not in this observation"))?;
+        // Prefer semantic invocation when the element supports it.
+        if button == Button::Left && count == 1 && el.actions.iter().any(|a| a == "press") {
+            return Ok(Input::ElementAction { element_id: id.to_owned(), action: "press".into() });
+        }
+        let r = el.bounds;
+        return Ok(Input::Click { x: r.x + r.width / 2, y: r.y + r.height / 2, button, count });
+    }
+    let p = body.get("position").ok_or_else(|| RpcError::invalid_params("elementId or position is required"))?;
+    if p.get("space").and_then(Value::as_str).is_some_and(|s| s != "capture-pixels") {
+        return Err(RpcError::invalid_params("position.space must be \"capture-pixels\""));
+    }
+    let coord = |k: &str| p.get(k).and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok());
+    match (coord("x"), coord("y")) {
+        (Some(x), Some(y)) if x < b.width && y < b.height => Ok(Input::Click { x, y, button, count }),
+        _ => Err(RpcError::invalid_params(format!("position must be inside the {}x{} capture", b.width, b.height))),
+    }
+}
+
+/// Opaque, unguessable-enough IDs without another dependency.
+fn uuid_like() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = RandomState::new().build_hasher();
+    h.write_u128(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos());
+    let a = h.finish();
+    let mut h = RandomState::new().build_hasher();
+    h.write_u64(a);
+    format!("{a:016x}{:016x}", h.finish())
+}
+
+/// The plugin: one route, `computer`, with `snapshot` and `computer-use`.
+pub struct ComputerUsePlugin<B> {
+    backend: B,
+    engine: RwLock<Option<(Arc<Engine<B>>, String)>>,
+}
+
+impl<B: ComputerBackend + Clone> ComputerUsePlugin<B> {
+    pub fn new(backend: B) -> Self {
+        Self { backend, engine: RwLock::new(None) }
+    }
+
+    fn engine(&self) -> Result<(Arc<Engine<B>>, String), RpcError> {
+        let g = match self.engine.read() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        g.clone().ok_or_else(|| RpcError::new(error_codes::UNAVAILABLE, "not started"))
+    }
+}
+
+impl<B: ComputerBackend + Clone> Plugin for ComputerUsePlugin<B> {
+    async fn start(&self, _ctx: Context, params: InstanceStartParams) -> Result<(), RpcError> {
+        let settings = Settings::from_config(&params.config);
+        let available = self.backend.capabilities().kind;
+        if settings.backend != available {
+            return Err(RpcError::new(
+                error_codes::UNSUPPORTED,
+                format!(
+                    "backend {:?} is not available in this build (available: {available:?}); native {} support lands in M2",
+                    settings.backend,
+                    std::env::consts::OS
+                ),
+            ));
+        }
+        let name = settings.name.clone();
+        let engine = Arc::new(Engine::new(self.backend.clone(), settings));
+        if let Ok(mut g) = self.engine.write() {
+            *g = Some((engine, name));
+        }
+        Ok(())
+    }
+
+    async fn routes(&self) -> Result<RoutesEnumerateResult, RpcError> {
+        let (engine, name) = self.engine()?;
+        Ok(RoutesEnumerateResult {
+            revision: 1,
+            routes: vec![WorkerRoute {
+                native_id: ROUTE_ID.into(),
+                display_name: name,
+                interfaces: vec![
+                    InterfaceRef { name: ns("snapshot"), version: "1.0".into() },
+                    InterfaceRef { name: ns("computer-use"), version: "1.0".into() },
+                ],
+                availability: Availability::Ready,
+                attributes: engine.attributes(),
+            }],
+        })
+    }
+
+    async fn dispatch(&self, params: DispatchParams) -> Result<DispatchResult, RpcError> {
+        let (engine, _) = self.engine()?;
+        if params.local_route_id != ROUTE_ID {
+            return Err(RpcError::new(error_codes::NOT_FOUND, format!("no route {:?}", params.local_route_id)));
+        }
+        let h = &params.message.header;
+        let body = &params.message.body;
+        let (response_name, out) = if h.namespace == ns("snapshot") && h.name == "get-snapshot" {
+            ("get-snapshot-response".to_owned(), engine.get_snapshot(body).await?)
+        } else if h.namespace == ns("computer-use") {
+            (format!("{}-response", h.name), engine.computer_use(&h.name, body).await?)
+        } else {
+            return Err(RpcError::new(error_codes::UNSUPPORTED, format!("unsupported message {}/{}", h.namespace, h.name)));
+        };
+        Ok(DispatchResult {
+            outcome: Outcome::Completed,
+            response: Some(Message {
+                header: MessageHeader { namespace: h.namespace.clone(), name: response_name, version: h.version.clone() },
+                body: out,
+            }),
+        })
+    }
+
+    async fn query_attributes(&self, _params: AttributesQueryParams) -> Result<Map<String, Value>, RpcError> {
+        Ok(self.engine()?.0.attributes())
+    }
+}
+
+#[cfg(test)]
+mod tests;
