@@ -39,7 +39,16 @@ To start an instance, the runtime:
 
 To stop one, it sends `instance/stop` and `shutdown`, closes the worker's stdin, and waits up to `execution.shutdown_timeout_ms` (10 seconds by default) before killing it. The runtime stops every worker this way when it shuts down.
 
-`portos instances list` and `portos status` show each instance's state: `starting`, `ready`, `degraded` (with the reason), `backoff`, `stopping`, `stopped`, `disabled` (`enabled = false`) or `manual` (`lifecycle.mode = "manual"`, never started automatically).
+`portos instances list` and `portos status` show each instance's state: `starting`, `ready`, `degraded` (with the reason), `backoff`, `stopping`, `stopped`, `disabled` (`enabled = false`), `manual` (`lifecycle.mode = "manual"`, never started automatically) or `idle` (an `on-demand` instance that is not running, below).
+
+### On-demand instances
+
+An instance with `lifecycle.mode = "on-demand"` runs only while it is used, for a plugin that is cheap to start and costly to keep running:
+
+- The runtime keeps the instance's routes in `state/routes/<instance>.json`, so its devices stay listed, with their last known values, while it is `idle`. The first time, or after its configuration changes, it starts the instance once to learn them.
+- A command or `devices show` for one of its devices starts it, then runs. The first command waits for the start.
+- After 5 minutes without a command, the runtime stops it again (checked every 30 seconds). A command that is running is never cut off.
+- A one-shot command starts it like any other instance it needs.
 
 Every 30 seconds the runtime asks each running worker for its health (`instance/health`). A plugin that answers `degraded`, such as the Hue plugin when it cannot reach its bridge, or a worker that does not answer within 5 seconds, shows as `degraded` with the reason, and as `ready` again once it answers `ok`. A health check only changes what is shown: the worker keeps running and still gets commands, and it is never restarted for it.
 
@@ -129,5 +138,5 @@ Large images, such as screenshots, do not travel inline. A worker asks for a fil
 
 ## Not there yet
 
-- `lifecycle.mode = "on-demand"` starts the instance with the runtime, like `always`; `user-session` arrives with the installed service (M4).
+- `lifecycle.mode = "user-session"` arrives with the installed service (M4); until then it starts with the runtime, like `always`. The idle time of `on-demand` instances cannot be changed.
 - The runtime does not send `plugin/describe` or `config/validate`; settings are checked against the plugin's JSON Schema by the runtime.

@@ -788,6 +788,55 @@ async fn a_published_event_needs_a_shared_instance_and_a_connection() {
     e.rt.shutdown().await;
 }
 
+/// `lifecycle.mode = "on-demand"` (architecture plan §6): started once to
+/// learn its routes, stopped when idle with its routes still listed, started
+/// again by a command, and not started by a reconcile while its cached
+/// routes match its configuration.
+#[tokio::test]
+async fn an_on_demand_instance_runs_only_while_it_is_used() {
+    let e = env();
+    e.th.add_mock_instance("lights", "[lifecycle]\nmode = \"on-demand\"\n");
+    let status = |rt: Arc<Runtime>| async move { rt.instances().await[0].status };
+    assert!(e.rt.reconcile(None).await.unwrap().all_ok());
+    assert_eq!((status(e.rt.clone()).await, e.spawner.spawns()), (InstanceStatus::Ready, 1));
+
+    e.rt.stop_idle(Duration::ZERO).await;
+    assert_eq!(status(e.rt.clone()).await, InstanceStatus::Idle);
+    let routes = e.rt.routes().await;
+    assert_eq!(routes.len(), 2, "{routes:?}");
+    assert!(routes.iter().all(|r| r.availability == Availability::Ready), "{routes:?}");
+    // A reconcile lists it from the cache instead of starting it.
+    let report = e.rt.reconcile(None).await.unwrap();
+    assert!(report.results.iter().all(|r| !r.action.is_change()), "{report:?}");
+    assert_eq!((status(e.rt.clone()).await, e.spawner.spawns()), (InstanceStatus::Idle, 1));
+
+    // A command starts it and runs.
+    let report = e.rt.dispatch("lights/kitchen", off(), json!({}), Origin::Local, None).await.unwrap();
+    assert_eq!(report.outcome, Outcome::Completed);
+    assert_eq!((status(e.rt.clone()).await, e.spawner.spawns()), (InstanceStatus::Ready, 2));
+    // It is not idle right after a command.
+    e.rt.stop_idle(Duration::from_secs(60)).await;
+    assert_eq!(status(e.rt.clone()).await, InstanceStatus::Ready);
+    e.rt.stop_idle(Duration::ZERO).await;
+    assert_eq!(status(e.rt.clone()).await, InstanceStatus::Idle);
+    // A query wakes it too, and the last values were kept.
+    let (_, attrs) = e.rt.query_attributes("lights/kitchen").await.unwrap();
+    assert_eq!(attrs["power"], "off");
+    assert_eq!(e.spawner.spawns(), 3);
+
+    // Another configuration means other routes: it is started to learn them.
+    e.rt.stop_idle(Duration::ZERO).await;
+    e.th.add_mock_instance("lights", "[lifecycle]\nmode = \"on-demand\"\n[config]\ndispatch_delay_ms = 0\n");
+    assert!(e.rt.reconcile(None).await.unwrap().all_ok());
+    assert_eq!((status(e.rt.clone()).await, e.spawner.spawns()), (InstanceStatus::Ready, 4));
+    // And once it is `always`, an idle stop leaves it alone.
+    e.th.add_mock_instance("lights", "");
+    assert!(e.rt.reconcile(None).await.unwrap().all_ok());
+    e.rt.stop_idle(Duration::ZERO).await;
+    assert_eq!(status(e.rt.clone()).await, InstanceStatus::Ready);
+    e.rt.shutdown().await;
+}
+
 /// Pins the mock worker's digest in its manifest; returns the worker path.
 fn pin_worker_digest(th: &TestHome) -> std::path::PathBuf {
     let pdir = th.home.plugin_dir("mock-light", "0.1.0");

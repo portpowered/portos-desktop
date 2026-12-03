@@ -61,7 +61,9 @@ impl Plan {
 /// Computes the actions that converge `observed` onto `desired`.
 ///
 /// `only`, when given, limits starts to those instances (used by one-shot
-/// ephemeral runs); stops for removed instances are still planned.
+/// ephemeral runs); stops for removed instances are still planned. Without
+/// it, an `on-demand` instance is never started here: the runtime starts it
+/// for a command.
 #[must_use]
 pub fn plan(desired: &DesiredState, observed: &BTreeMap<String, ObservedInstance>, only: Option<&BTreeSet<String>>) -> Plan {
     let mut stops = Vec::new();
@@ -84,7 +86,9 @@ pub fn plan(desired: &DesiredState, observed: &BTreeMap<String, ObservedInstance
                 others.push(Action::Replace { instance: id.clone() });
             }
             (Some(_), true) => others.push(Action::Keep { instance: id.clone() }),
-            (None, true) if wanted => others.push(Action::Start { instance: id.clone() }),
+            (None, true) if wanted && (only.is_some() || inst.spec.lifecycle.mode != LifecycleMode::OnDemand) => {
+                others.push(Action::Start { instance: id.clone() });
+            }
             (None, _) => {}
         }
     }

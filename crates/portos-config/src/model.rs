@@ -236,7 +236,8 @@ pub enum LifecycleMode {
     /// Started with the runtime and kept running (stateful integrations).
     #[default]
     Always,
-    /// Started on first dispatch (follow-on; treated as `always` in M1).
+    /// Started for a command and stopped after a while without one; its
+    /// routes are listed from a cache meanwhile.
     OnDemand,
     /// Bound to the authorized interactive user session.
     UserSession,

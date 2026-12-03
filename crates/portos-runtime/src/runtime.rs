@@ -37,6 +37,9 @@ pub enum InstanceStatus {
     Stopped,
     Disabled,
     Manual,
+    /// `on-demand`, not running: its routes are listed from the cache and a
+    /// command starts it.
+    Idle,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -117,6 +120,10 @@ struct Record {
     started_at: Option<Instant>,
     /// The status is `Degraded` because of a health check, not an exit.
     unhealthy: bool,
+    /// Last command or query, for the idle stop of `on-demand` instances.
+    last_used: Instant,
+    /// Commands and queries in flight on the worker.
+    active: u32,
 }
 
 /// The runtime: instance supervision, registry and dispatch.
@@ -147,6 +154,8 @@ const MAX_RESTARTS: u32 = 10;
 /// How often a running worker is asked for its health.
 const HEALTH_INTERVAL: Duration = Duration::from_secs(30);
 const DEFAULT_DISPATCH_TIMEOUT_MS: u64 = 30_000;
+/// How long an `on-demand` instance runs without a command.
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
 impl Runtime {
     /// Opens the runtime for a home. Does not start any instance; call
@@ -282,6 +291,9 @@ impl Runtime {
                     if removed && let Some(media) = &self.deps.media {
                         media.forget_instance(instance);
                     }
+                    if removed {
+                        let _ = std::fs::remove_file(self.route_cache(instance));
+                    }
                     Ok(())
                 }
                 Action::Keep { instance } => {
@@ -291,8 +303,30 @@ impl Runtime {
             };
             results.push(StepResult { action, ok: outcome.is_ok(), error: outcome.err() });
         }
-        // Forget stopped instances whose configuration was removed.
-        self.records.write().await.retain(|id, r| desired.instances.contains_key(id) || r.worker.is_some());
+        // An `on-demand` instance that is not running is listed from its
+        // route cache, or, with none for this revision, started once to
+        // learn its routes and stopped again when idle.
+        let observed = self.observed().await;
+        for (id, inst) in desired.instances.iter().filter(|(_, i)| on_demand(i)) {
+            if observed.get(id).is_some_and(|o| o.running) {
+                continue;
+            }
+            if let Some(routes) = self.cached_routes(id, &inst.revision) {
+                self.records.write().await.insert(id.clone(), Record::idle(inst.clone(), routes));
+            } else if only.is_none_or(|set| set.contains(id)) {
+                let outcome = self.start_instance(inst.clone(), true).await;
+                results.push(StepResult { action: Action::Start { instance: id.clone() }, ok: outcome.is_ok(), error: outcome.err() });
+            }
+        }
+        // Forget stopped instances whose configuration was removed, and idle
+        // ones that are no longer `on-demand` as they were.
+        self.records.write().await.retain(|id, r| {
+            r.worker.is_some()
+                || desired
+                    .instances
+                    .get(id)
+                    .is_some_and(|d| r.status != InstanceStatus::Idle || (on_demand(d) && d.revision == r.desired.revision))
+        });
         *self.last_desired.write().await = Some(desired);
         Ok(ReconcileReport { results })
     }
@@ -380,6 +414,8 @@ impl Runtime {
                     restarts,
                     started_at: None,
                     unhealthy: false,
+                    last_used: Instant::now(),
+                    active: 0,
                 },
             );
         }
@@ -433,7 +469,11 @@ impl Runtime {
                 record.worker = Some(Arc::new(worker));
                 record.status = InstanceStatus::Ready;
                 record.started_at = Some(Instant::now());
+                record.last_used = Instant::now();
                 tracing::info!(instance = %id, %generation, routes = record.routes.len(), "instance ready");
+                if on_demand(&record.desired) {
+                    self.save_routes(&id, &record.desired.revision, &record.routes);
+                }
                 Ok(())
             }
             Err(e) => {
@@ -522,7 +562,7 @@ impl Runtime {
                     native_id: wr.native_id.clone(),
                     display_name: wr.display_name.clone(),
                     interfaces: wr.interfaces.clone(),
-                    availability: if alive { wr.availability } else { Availability::Unavailable },
+                    availability: if alive || r.status == InstanceStatus::Idle { wr.availability } else { Availability::Unavailable },
                     attributes: wr.attributes.clone(),
                 });
             }
@@ -555,15 +595,116 @@ impl Runtime {
         Err(RpcError::new(error_codes::NOT_FOUND, format!("no device or route matches {target:?}")))
     }
 
-    async fn worker_for(&self, route: &Route) -> Result<(Arc<Worker>, bool, bool), RpcError> {
+    /// Whether the route's plugin controls the desktop, and whether its
+    /// instance is shared, for policy.
+    async fn policy_flags(&self, route: &Route) -> Result<(bool, bool), RpcError> {
         let records = self.records.read().await;
         let r = records.get(&route.instance_id).ok_or_else(|| RpcError::new(error_codes::NOT_FOUND, "instance not running"))?;
+        Ok((r.desired.plugin.manifest.permissions.desktop, r.desired.spec.cloud.publish))
+    }
+
+    /// The route's running worker, counted as in use until
+    /// [`release`](Self::release), so an idle stop never cuts a command off.
+    async fn acquire(&self, route: &Route) -> Result<Arc<Worker>, RpcError> {
+        let mut records = self.records.write().await;
+        let r = records.get_mut(&route.instance_id).ok_or_else(|| RpcError::new(error_codes::NOT_FOUND, "instance not running"))?;
         let worker = r
             .worker
             .clone()
             .filter(|w| w.is_alive())
             .ok_or_else(|| RpcError::new(error_codes::UNAVAILABLE, format!("instance {} is {:?}", route.instance_id, r.status)))?;
-        Ok((worker, r.desired.plugin.manifest.permissions.desktop, r.desired.spec.cloud.publish))
+        r.active += 1;
+        r.last_used = Instant::now();
+        Ok(worker)
+    }
+
+    async fn release(&self, instance_id: &str) {
+        if let Some(r) = self.records.write().await.get_mut(instance_id) {
+            r.active = r.active.saturating_sub(1);
+            r.last_used = Instant::now();
+        }
+    }
+
+    /// Starts an idle `on-demand` instance for a command.
+    async fn wake(&self, instance_id: &str) -> Result<(), RpcError> {
+        let idle = |records: &BTreeMap<String, Record>| {
+            records.get(instance_id).filter(|r| r.status == InstanceStatus::Idle).map(|r| r.desired.clone())
+        };
+        if idle(&*self.records.read().await).is_none() {
+            return Ok(());
+        }
+        let _serial = self.reconcile_lock.lock().await;
+        if self.shutting_down.load(Ordering::SeqCst) {
+            return Err(RpcError::new(error_codes::UNAVAILABLE, "Port OS is shutting down"));
+        }
+        // Another command may have started it while this one waited.
+        let Some(desired) = idle(&*self.records.read().await) else { return Ok(()) };
+        tracing::info!(instance = %instance_id, "starting on-demand instance for a command");
+        self.start_instance(desired, true)
+            .await
+            .map_err(|e| RpcError::new(error_codes::UNAVAILABLE, format!("instance {instance_id} could not start: {e}")))
+    }
+
+    /// Stops `on-demand` instances that have had no command for
+    /// `older_than`; their routes stay listed from the cache. Called every
+    /// health interval with [`IDLE_TIMEOUT`].
+    pub async fn stop_idle(&self, older_than: Duration) {
+        let _serial = self.reconcile_lock.lock().await;
+        let stopping: Vec<(String, Arc<Worker>)> = {
+            let mut records = self.records.write().await;
+            records
+                .iter_mut()
+                .filter(|(_, r)| {
+                    on_demand(&r.desired)
+                        && r.active == 0
+                        && r.last_used.elapsed() >= older_than
+                        && matches!(r.status, InstanceStatus::Ready | InstanceStatus::Degraded)
+                })
+                .filter_map(|(id, r)| {
+                    let worker = r.worker.take()?;
+                    r.status = InstanceStatus::Stopping;
+                    Some((id.clone(), worker))
+                })
+                .collect()
+        };
+        for (id, worker) in stopping {
+            tracing::info!(instance = %id, "stopping idle on-demand instance");
+            worker.stop().await;
+            let mut records = self.records.write().await;
+            if let Some(r) = records.get_mut(&id).filter(|r| r.status == InstanceStatus::Stopping) {
+                r.status = InstanceStatus::Idle;
+                r.generation = None;
+                r.restarts = 0;
+                r.unhealthy = false;
+                r.last_error = None;
+                self.save_routes(&id, &r.desired.revision, &r.routes);
+            }
+        }
+    }
+
+    fn route_cache(&self, instance_id: &str) -> std::path::PathBuf {
+        self.home.state_dir().join("routes").join(format!("{instance_id}.json"))
+    }
+
+    /// Keeps an `on-demand` instance's routes for while it is not running.
+    /// A failure only costs a start to learn them again.
+    fn save_routes(&self, instance_id: &str, revision: &str, routes: &[WorkerRoute]) {
+        let path = self.route_cache(instance_id);
+        let body = json!({ "revision": revision, "routes": routes }).to_string();
+        let saved =
+            path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| portos_config::atomic_write(&path, body.as_bytes()));
+        if let Err(e) = saved {
+            tracing::warn!(instance = %instance_id, error = %e, "cannot save the route cache");
+        }
+    }
+
+    fn cached_routes(&self, instance_id: &str, revision: &str) -> Option<Vec<WorkerRoute>> {
+        let text = std::fs::read_to_string(self.route_cache(instance_id)).ok()?;
+        let mut cache: Value = serde_json::from_str(&text).ok()?;
+        if cache["revision"] != revision {
+            return None;
+        }
+        serde_json::from_value(cache["routes"].take()).ok().map(|routes| valid_routes(instance_id, routes))
     }
 
     /// Dispatches one canonical message to one route.
@@ -586,8 +727,9 @@ impl Runtime {
         // F31), so it goes to the route's current worker, or fails without
         // having reached any.
         let route = self.resolve(&route.local_route_id).await?;
-        let (worker, desktop, published) = self.worker_for(&route).await?;
+        let (desktop, published) = self.policy_flags(&route).await?;
         self.check_policy(&route, desktop, published, origin).await?;
+        self.wake(&route.instance_id).await?;
         let iface = route.interface(&message.namespace).ok_or_else(|| {
             RpcError::new(error_codes::UNSUPPORTED, format!("{} does not implement {}", route.display_name, message.namespace))
         })?;
@@ -601,7 +743,10 @@ impl Runtime {
             message,
         };
         tracing::info!(route = %route.local_route_id, %dispatch_id, ?origin, "dispatch");
-        let result = worker.dispatch(params).await?;
+        let worker = self.acquire(&route).await?;
+        let result = worker.dispatch(params).await;
+        self.release(&route.instance_id).await;
+        let result = result?;
         Ok(DispatchReport { dispatch_id, route, outcome: result.outcome, response: result.response })
     }
 
@@ -632,9 +777,11 @@ impl Runtime {
     /// Current attribute values, straight from the worker.
     pub async fn query_attributes(&self, target: &str) -> Result<(Route, Map<String, Value>), RpcError> {
         let route = self.resolve(target).await?;
-        let (worker, ..) = self.worker_for(&route).await?;
-        let attrs = worker.query_attributes(&route.native_id, Vec::new()).await?;
-        Ok((route, attrs))
+        self.wake(&route.instance_id).await?;
+        let worker = self.acquire(&route).await?;
+        let attrs = worker.query_attributes(&route.native_id, Vec::new()).await;
+        self.release(&route.instance_id).await;
+        Ok((route, attrs?))
     }
 
     /// Summary for `daemon/status` and `portos status`.
@@ -694,6 +841,9 @@ impl Runtime {
                             let mut records = self.records.write().await;
                             if let Some(r) = records.get_mut(&instance_id).filter(|r| r.generation.as_deref() == Some(&generation_id)) {
                                 r.routes = valid_routes(&instance_id, inv.routes);
+                                if on_demand(&r.desired) {
+                                    self.save_routes(&instance_id, &r.desired.revision, &r.routes);
+                                }
                             }
                         }
                         Err(e) => tracing::warn!(instance = %instance_id, error = %e, "re-enumeration failed"),
@@ -834,6 +984,28 @@ fn restart_delay(restarts: u32, jitter: u16) -> Duration {
     half + half.mul_f64(f64::from(jitter) / f64::from(u16::MAX))
 }
 
+impl Record {
+    fn idle(desired: DesiredInstance, routes: Vec<WorkerRoute>) -> Record {
+        Record {
+            desired,
+            status: InstanceStatus::Idle,
+            generation: None,
+            worker: None,
+            routes,
+            last_error: None,
+            restarts: 0,
+            started_at: None,
+            unhealthy: false,
+            last_used: Instant::now(),
+            active: 0,
+        }
+    }
+}
+
+fn on_demand(inst: &DesiredInstance) -> bool {
+    inst.spec.instance.enabled && inst.spec.lifecycle.mode == LifecycleMode::OnDemand
+}
+
 fn info(
     inst: &DesiredInstance,
     status: InstanceStatus,
@@ -925,6 +1097,7 @@ async fn health_loop(weak: Weak<Runtime>) {
             break;
         }
         rt.check_health().await;
+        rt.stop_idle(IDLE_TIMEOUT).await;
     }
 }
 

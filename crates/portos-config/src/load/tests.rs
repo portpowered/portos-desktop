@@ -293,6 +293,7 @@ fn planner_converges() {
     write_instance(&f, "c.toml", &instance("new", ""));
     write_instance(&f, "d.toml", &instance("off", "enabled = false\n"));
     write_instance(&f, "e.toml", &instance("manual", "[lifecycle]\nmode = \"manual\"\n"));
+    write_instance(&f, "g.toml", &instance("lazy", "[lifecycle]\nmode = \"on-demand\"\n"));
     let desired = load_snapshot(&f.home).unwrap();
     let keep_rev = desired.instances["keep"].revision.clone();
     let obs = observed(&[
@@ -318,4 +319,8 @@ fn planner_converges() {
     let only: BTreeSet<String> = ["keep".to_owned()].into();
     let p = plan(&desired, &BTreeMap::new(), Some(&only));
     assert_eq!(p.actions, vec![Action::Start { instance: "keep".into() }]);
+    // An on-demand instance starts only for a one-shot run that needs it.
+    let only: BTreeSet<String> = ["lazy".to_owned()].into();
+    let p = plan(&desired, &BTreeMap::new(), Some(&only));
+    assert_eq!(p.actions, vec![Action::Start { instance: "lazy".into() }]);
 }
