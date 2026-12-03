@@ -21,7 +21,7 @@ import os
 import sys
 import threading
 import traceback
-from typing import Any, Awaitable, Callable, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 __all__ = [
     "CAPABILITY_PREFIX",
@@ -313,6 +313,8 @@ class _Worker:
         self.stopped = False
         self.inbox: "asyncio.Queue[Optional[bytes]]" = asyncio.Queue()
         self.tasks: "set[asyncio.Task[None]]" = set()
+        # Requests still being handled, by ID, for request/cancel.
+        self.running: "Dict[str, Tuple[Any, asyncio.Task[None]]]" = {}
 
     def _read_stdin(self, loop: asyncio.AbstractEventLoop) -> None:
         # Raw reads on fd 0, not sys.stdin.buffer: a daemon thread blocked
@@ -364,15 +366,33 @@ class _Worker:
             elif "method" in frame and "id" in frame:
                 task = asyncio.ensure_future(self._request(frame))
                 self.tasks.add(task)
-                task.add_done_callback(self.tasks.discard)
+                key = str(frame["id"])
+                self.running[key] = (frame["id"], task)
+                task.add_done_callback(lambda t, key=key: self._done(key, t))
+            elif frame.get("method") == "request/cancel":
+                self._cancel(frame.get("params"))
             elif "method" in frame:
-                pass  # Host notifications (e.g. request/cancel) need no reply.
+                pass  # Other host notifications need no reply.
             else:
                 self.conn.resolve(frame)
         self.conn.fail_pending()
         await self._stop()
         for task in list(self.tasks):
             task.cancel()
+
+    def _done(self, key: str, task: "asyncio.Task[None]") -> None:
+        self.tasks.discard(task)
+        if self.running.get(key, (None, None))[1] is task:
+            del self.running[key]
+
+    def _cancel(self, params: Any) -> None:
+        """request/cancel: the host gave up on a request. Its handler is
+        cancelled (cooperatively: nothing it did is undone) and the request
+        answered with TIMEOUT."""
+        key = str(params.get("id")) if isinstance(params, dict) else None
+        entry = self.running.pop(key, None) if key is not None else None
+        if entry is not None and entry[1].cancel():
+            self.conn.send({"jsonrpc": "2.0", "id": entry[0], "error": RpcError(TIMEOUT, "cancelled by the caller").to_json()})
 
     async def _stop(self) -> None:
         if self.instance_id is not None and not self.stopped:

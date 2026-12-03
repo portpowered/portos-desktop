@@ -49,6 +49,13 @@ pub struct Limits {
     /// write its requests and then close its end. Outgoing calls still
     /// fail at end of input, since no response can arrive after it.
     pub answer_before_close: bool,
+    /// The notification, with params `{id}`, that cancels a request. When
+    /// set, an outgoing request that times out is cancelled with it (best
+    /// effort), and an incoming one it names stops: its handler's future is
+    /// dropped and the request is answered with `TIMEOUT`. Cancelling is
+    /// cooperative: nothing the handler already did is undone. `None` (the
+    /// default) sends none and treats it as any other notification.
+    pub cancel_method: Option<&'static str>,
 }
 
 impl Default for Limits {
@@ -59,6 +66,7 @@ impl Default for Limits {
             max_outgoing_inflight: 32,
             outbound_queue: 256,
             answer_before_close: false,
+            cancel_method: None,
         }
     }
 }
@@ -130,6 +138,10 @@ struct Inner {
     shutdown: CancellationToken,
     writer: Mutex<Option<JoinHandle<()>>>,
     reader: Mutex<Option<JoinHandle<()>>>,
+    cancel_method: Option<&'static str>,
+    /// Incoming requests still being handled, by ID, when requests can be
+    /// cancelled.
+    incoming: Mutex<HashMap<String, CancellationToken>>,
 }
 
 /// A cheap, cloneable handle to a running JSON-RPC peer.
@@ -161,6 +173,8 @@ impl Peer {
             shutdown: shutdown.clone(),
             writer: Mutex::new(None),
             reader: Mutex::new(None),
+            cancel_method: limits.cancel_method,
+            incoming: Mutex::new(HashMap::new()),
         });
         let peer = Peer { inner };
         let writer_task = tokio::spawn(write_loop(writer, out_rx, shutdown));
@@ -206,6 +220,10 @@ impl Peer {
         if outcome.is_err() {
             self.lock_pending().remove(&key);
         }
+        if let (Err(CallError::Timeout), Some(cancel)) = (&outcome, self.inner.cancel_method) {
+            // Best effort: never wait for room in the queue.
+            let _ = self.inner.out_tx.try_send(encode_notification(cancel, &serde_json::json!({"id": key})));
+        }
         outcome?.map_err(CallError::Rpc)
     }
 
@@ -245,6 +263,13 @@ impl Peer {
 
     fn lock_pending(&self) -> std::sync::MutexGuard<'_, HashMap<String, oneshot::Sender<Result<Value, RpcError>>>> {
         match self.inner.pending.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    fn lock_incoming(&self) -> std::sync::MutexGuard<'_, HashMap<String, CancellationToken>> {
+        match self.inner.incoming.lock() {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
         }
@@ -361,14 +386,32 @@ async fn dispatch_frame(peer: &Peer, handler: &Arc<dyn Handler>, slots: &Arc<Sem
             };
             let fut = handler.request(peer.clone(), method, params);
             let peer = peer.clone();
+            let cancel = CancellationToken::new();
+            if peer.inner.cancel_method.is_some() {
+                peer.lock_incoming().insert(id.key(), cancel.clone());
+            }
             tokio::spawn(async move {
                 let result = tokio::select! {
                     r = fut => r,
+                    () = cancel.cancelled() => Err(RpcError::new(error_codes::TIMEOUT, "cancelled by the caller")),
                     () = peer.inner.shutdown.cancelled() => return,
                 };
+                if peer.inner.cancel_method.is_some() {
+                    peer.lock_incoming().remove(&id.key());
+                }
                 peer.send_response(Some(&id), &result).await;
                 drop(permit);
             });
+        }
+        Incoming::Notification { method, params } if peer.inner.cancel_method == Some(method.as_str()) => {
+            let key = match &params["id"] {
+                Value::String(s) => Some(s.clone()),
+                Value::Number(n) => Some(n.to_string()),
+                _ => None,
+            };
+            if let Some(cancel) = key.and_then(|k| peer.lock_incoming().remove(&k)) {
+                cancel.cancel();
+            }
         }
         Incoming::Notification { method, params } => {
             let Ok(permit) = slots.clone().try_acquire_owned() else {

@@ -116,6 +116,22 @@ class ProtocolTests(unittest.TestCase):
         self.assertIsNone(w.call("shutdown")["result"])
         self.assertEqual(w.proc.wait(10), 0)
 
+    def test_a_cancelled_request_is_answered_and_the_worker_goes_on(self):
+        w = Worker(self)
+        w.start({"dispatch_delay_ms": 60000})
+        w.send_raw(json.dumps({"jsonrpc": "2.0", "id": "host:7", "method": "message/dispatch", "params": dispatch("turn-off")}).encode() + b"\n")
+        w.send_raw(json.dumps({"jsonrpc": "2.0", "method": "request/cancel", "params": {"id": "host:7"}}).encode() + b"\n")
+        frame = w.read()
+        self.assertEqual(frame["id"], "host:7", frame)
+        self.assertEqual(frame["error"]["code"], -32004, frame)
+        # Unknown IDs and malformed cancels are ignored.
+        w.send_raw(b'{"jsonrpc": "2.0", "method": "request/cancel", "params": {"id": "nope"}}\n')
+        w.send_raw(b'{"jsonrpc": "2.0", "method": "request/cancel", "params": 3}\n')
+        attrs = w.call("attributes/query", {"instanceId": "lights", "nativeId": "living-room"})
+        self.assertIn("result", attrs)
+        self.assertIsNone(w.call("shutdown")["result"])
+        self.assertEqual(w.proc.wait(10), 0)
+
     def test_requests_before_initialize_and_incompatible_protocol(self):
         w = Worker(self)
         self.assertEqual(w.call("routes/enumerate", {"instanceId": "lights"})["error"]["data"]["type"], "UNAVAILABLE")

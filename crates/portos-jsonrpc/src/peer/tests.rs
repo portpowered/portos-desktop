@@ -44,6 +44,61 @@ fn pair(limits: Limits) -> (Peer, Peer) {
     (host, worker)
 }
 
+/// Requests that time out are cancelled, and a cancelled handler stops.
+#[tokio::test]
+async fn a_timed_out_request_is_cancelled_on_the_other_side() {
+    struct Slow(Arc<std::sync::atomic::AtomicBool>);
+    /// Sets the flag when the handler's future is dropped (it never
+    /// finishes on its own within the test).
+    struct Dropped(Arc<std::sync::atomic::AtomicBool>);
+    impl Drop for Dropped {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    impl Handler for Slow {
+        fn request(&self, _peer: Peer, _method: String, _params: Value) -> BoxFuture<Result<Value, RpcError>> {
+            let guard = Dropped(self.0.clone());
+            Box::pin(async move {
+                let _guard = guard;
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                Ok(Value::Null)
+            })
+        }
+    }
+    let limits = Limits { cancel_method: Some("request/cancel"), ..Limits::default() };
+    let (a, b) = tokio::io::duplex(64 * 1024);
+    let (ar, aw) = tokio::io::split(a);
+    let (br, bw) = tokio::io::split(b);
+    let host = Peer::spawn(ar, aw, "host", Arc::new(TestHandler), limits);
+    let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let _worker = Peer::spawn(br, bw, "worker", Arc::new(Slow(dropped.clone())), limits);
+    let err = host.request("slow", Value::Null, Some(Duration::from_millis(50))).await.unwrap_err();
+    assert_eq!(err, CallError::Timeout);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !dropped.load(std::sync::atomic::Ordering::SeqCst) {
+        assert!(tokio::time::Instant::now() < deadline, "the worker's handler was not cancelled");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // The peers still work.
+    assert!(host.request("slow", Value::Null, Some(Duration::from_millis(10))).await.is_err());
+}
+
+/// Without `cancel_method`, `request/cancel` is an ordinary notification.
+#[tokio::test]
+async fn cancelling_is_off_by_default() {
+    let (host, _worker) = pair(Limits::default());
+    let call = tokio::spawn({
+        let host = host.clone();
+        async move { host.request("echo", json!({"sleepMs": 100}), None).await }
+    });
+    // A cancel for whatever ID it got changes nothing.
+    for n in 1..=3 {
+        host.notify("request/cancel", json!({"id": format!("host:{n}")})).await.unwrap();
+    }
+    assert_eq!(call.await.unwrap().unwrap(), json!({"sleepMs": 100}));
+}
+
 #[tokio::test]
 async fn round_trip_and_typed_error() {
     let (host, _worker) = pair(Limits::default());

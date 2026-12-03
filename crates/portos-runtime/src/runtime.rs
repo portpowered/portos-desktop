@@ -628,6 +628,7 @@ impl Runtime {
             data_dir: data_dir.clone(),
             limits: Limits {
                 max_outgoing_inflight: usize::try_from(manifest.execution.max_concurrent_requests.max(1)).unwrap_or(8),
+                cancel_method: Some(portos_domain::protocol::methods::REQUEST_CANCEL),
                 ..Limits::default()
             },
             startup_timeout: Duration::from_millis(manifest.execution.startup_timeout_ms),

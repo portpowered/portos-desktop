@@ -166,9 +166,19 @@ The result is `{accepted: true}`. Port OS Cloud receives it as a message in the 
 
 Errors: `DENIED` with reason `NOT_SHARED` when the instance is not shared (`[cloud] publish`); `UNAVAILABLE` with reason `NOT_CONNECTED` when the runtime holds no cloud connection (a one-shot command, or the device client is off or unlinked); `OVERLOADED` with reason `OUTBOX_FULL` when too many events wait; `NOT_FOUND` for an unknown route; `INVALID_PARAMS` for a name that is not `interface/event`; `DENIED` for another instance's ID. In each case the event was not kept, and the worker decides whether it still matters.
 
-### `request/progress`, `request/cancel`
+### `request/cancel`
 
-Either direction, notifications. Reserved; neither side sends them yet.
+Either direction, notification: the sender gave up on a request it sent and no longer wants its result.
+
+| Params field | Type | Meaning |
+|---|---|---|
+| `id` | string or number | The `id` of the request to cancel. |
+
+The host sends it when a request to the worker times out, such as a `message/dispatch` past its `timeoutMs`. Both SDKs stop the handler (the Rust SDK drops its future; the Python SDK cancels its task) and answer the request with `TIMEOUT` ("cancelled by the caller"); the host ignores that late answer. A cancel for an ID that is not being handled, such as one that already finished, is ignored. Cancelling is cooperative: whatever the handler already did stays done, which is why the host reports a timed-out side-effecting request as `OUTCOME_UNKNOWN`. A worker built without an SDK may ignore it.
+
+### `request/progress`
+
+Either direction, notification. Reserved; neither side sends it yet.
 
 ### `secret/get`
 

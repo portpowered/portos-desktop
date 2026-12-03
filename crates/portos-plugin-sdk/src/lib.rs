@@ -269,7 +269,9 @@ where
     W: AsyncWrite + Unpin + Send + 'static,
 {
     let handler = SdkHandler { plugin: Arc::new(plugin), version: version.to_owned(), state: Arc::default() };
-    Peer::spawn(reader, writer, "worker", Arc::new(handler), Limits::default())
+    // A request the host gave up on is cancelled: its future is dropped.
+    let limits = Limits { cancel_method: Some(methods::REQUEST_CANCEL), ..Limits::default() };
+    Peer::spawn(reader, writer, "worker", Arc::new(handler), limits)
 }
 
 /// Serves a plugin on stdin/stdout until the host closes the stream or asks
