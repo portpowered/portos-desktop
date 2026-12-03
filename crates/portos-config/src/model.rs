@@ -260,7 +260,16 @@ pub struct LifecycleSection {
     pub mode: LifecycleMode,
     #[serde(default)]
     pub restart: RestartPolicy,
+    /// How long an `on-demand` instance runs without a command; unset is
+    /// [`DEFAULT_IDLE_TIMEOUT_SECONDS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_timeout_seconds: Option<u64>,
 }
+
+/// How long an `on-demand` instance runs without a command by default.
+pub const DEFAULT_IDLE_TIMEOUT_SECONDS: u64 = 300;
+/// The longest `lifecycle.idle_timeout_seconds` (a day).
+pub const MAX_IDLE_TIMEOUT_SECONDS: u64 = 86_400;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

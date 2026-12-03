@@ -47,7 +47,7 @@ An instance with `lifecycle.mode = "on-demand"` runs only while it is used, for 
 
 - The runtime keeps the instance's routes in `state/routes/<instance>.json`, so its devices stay listed, with their last known values, while it is `idle`. The first time, or after its configuration changes, it starts the instance once to learn them.
 - A command or `devices show` for one of its devices starts it, then runs. The first command waits for the start.
-- After 5 minutes without a command, the runtime stops it again (checked every 30 seconds). A command that is running is never cut off.
+- After 5 minutes without a command, or `lifecycle.idle_timeout_seconds`, the runtime stops it again (checked every 30 seconds). A command that is running is never cut off.
 - A one-shot command starts it like any other instance it needs.
 
 Every 30 seconds the runtime asks each running worker for its health (`instance/health`). A plugin that answers `degraded`, such as the Hue plugin when it cannot reach its bridge, or a worker that does not answer within 5 seconds, shows as `degraded` with the reason, and as `ready` again once it answers `ok`. A health check only changes what is shown: the worker keeps running and still gets commands, and it is never restarted for it.
@@ -148,5 +148,5 @@ Large images, such as screenshots, do not travel inline. A worker asks for a fil
 
 ## Not there yet
 
-- `lifecycle.mode = "user-session"` arrives with the installed service (M4); until then it starts with the runtime, like `always`. The idle time of `on-demand` instances cannot be changed.
+- `lifecycle.mode = "user-session"` arrives with the installed service (M4); until then it starts with the runtime, like `always`.
 - The runtime does not send `plugin/describe` or `config/validate`; settings are checked against the plugin's JSON Schema by the runtime.

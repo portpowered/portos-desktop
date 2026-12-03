@@ -311,6 +311,15 @@ fn load_instance(home: &Home, file: &Path, trust: &Trust, system_python: bool, i
         issues.push(file, format!("invalid plugin version {:?}", spec.instance.version));
         ok = false;
     }
+    if let Some(idle) = spec.lifecycle.idle_timeout_seconds {
+        if spec.lifecycle.mode != crate::model::LifecycleMode::OnDemand {
+            issues.push(file, "lifecycle.idle_timeout_seconds applies only to mode = \"on-demand\"");
+            ok = false;
+        } else if !(1..=crate::model::MAX_IDLE_TIMEOUT_SECONDS).contains(&idle) {
+            issues.push(file, format!("lifecycle.idle_timeout_seconds must be from 1 to {}", crate::model::MAX_IDLE_TIMEOUT_SECONDS));
+            ok = false;
+        }
+    }
     if !ok {
         return None;
     }
@@ -474,14 +483,16 @@ fn is_safe_component(s: &str) -> bool {
     s != "." && s != ".." && !s.contains(['/', '\\', ':']) && s.chars().all(|c| !c.is_control())
 }
 
-/// What the worker is started with. `[cloud]` is policy the runtime
-/// applies, not something the worker sees, so sharing an instance or
-/// stopping does not replace its worker.
+/// What the worker is started with. `[cloud]` and the idle time of an
+/// `on-demand` instance are policy the runtime applies, not something the
+/// worker sees, so changing them does not replace its worker.
 fn revision(spec: &InstanceFile, manifest: &PluginManifest, config: &Value) -> String {
+    let mut lifecycle = spec.lifecycle;
+    lifecycle.idle_timeout_seconds = None;
     // serde_json maps are ordered (BTreeMap), so this encoding is canonical.
     let canonical = json!({
         "instance": spec.instance,
-        "lifecycle": spec.lifecycle,
+        "lifecycle": lifecycle,
         "config": config,
         "manifest": manifest,
     });

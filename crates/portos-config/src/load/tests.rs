@@ -91,9 +91,11 @@ fn reports_every_problem() {
     write_instance(&f, "6.toml", &instance("z", "[lifecycle]\nmode = \"sometimes\"\n"));
     write_instance(&f, "7.toml", "schema_version = 1\n[instance]\nid = \"q\"\nplugin = \"missing\"\nversion = \"1.0.0\"\n");
     write_instance(&f, "8.toml", "schema_version = 1\n[instance]\nid = \"v\"\nplugin = \"mock-light\"\nversion = \"..\"\n");
+    write_instance(&f, "9.toml", &instance("w", "[lifecycle]\nidle_timeout_seconds = 60\n"));
+    write_instance(&f, "10.toml", &instance("u", "[lifecycle]\nmode = \"on-demand\"\nidle_timeout_seconds = 0\n"));
     let issues = load_snapshot(&f.home).unwrap_err();
     let text = issues.to_string();
-    assert_eq!(issues.0.len(), 7, "{text}");
+    assert_eq!(issues.0.len(), 9, "{text}");
     for needle in [
         "duplicate instance id \"dup\"",
         "invalid instance id",
@@ -102,6 +104,8 @@ fn reports_every_problem() {
         "unknown variant `sometimes`",
         "not installed",
         "invalid plugin version",
+        "idle_timeout_seconds applies only to mode = \"on-demand\"",
+        "idle_timeout_seconds must be from 1 to 86400",
     ] {
         assert!(text.contains(needle), "missing {needle:?} in:\n{text}");
     }

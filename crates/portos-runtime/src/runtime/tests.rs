@@ -809,7 +809,7 @@ async fn an_on_demand_instance_runs_only_while_it_is_used() {
     assert!(e.rt.reconcile(None).await.unwrap().all_ok());
     assert_eq!((status(e.rt.clone()).await, e.spawner.spawns()), (InstanceStatus::Ready, 1));
 
-    e.rt.stop_idle(Duration::ZERO).await;
+    e.rt.stop_idle(Some(Duration::ZERO)).await;
     assert_eq!(status(e.rt.clone()).await, InstanceStatus::Idle);
     let routes = e.rt.routes().await;
     assert_eq!(routes.len(), 2, "{routes:?}");
@@ -824,9 +824,9 @@ async fn an_on_demand_instance_runs_only_while_it_is_used() {
     assert_eq!(report.outcome, Outcome::Completed);
     assert_eq!((status(e.rt.clone()).await, e.spawner.spawns()), (InstanceStatus::Ready, 2));
     // It is not idle right after a command.
-    e.rt.stop_idle(Duration::from_secs(60)).await;
+    e.rt.stop_idle(Some(Duration::from_secs(60))).await;
     assert_eq!(status(e.rt.clone()).await, InstanceStatus::Ready);
-    e.rt.stop_idle(Duration::ZERO).await;
+    e.rt.stop_idle(Some(Duration::ZERO)).await;
     assert_eq!(status(e.rt.clone()).await, InstanceStatus::Idle);
     // A query wakes it too, and the last values were kept.
     let (_, attrs) = e.rt.query_attributes("lights/kitchen").await.unwrap();
@@ -834,15 +834,47 @@ async fn an_on_demand_instance_runs_only_while_it_is_used() {
     assert_eq!(e.spawner.spawns(), 3);
 
     // Another configuration means other routes: it is started to learn them.
-    e.rt.stop_idle(Duration::ZERO).await;
+    e.rt.stop_idle(Some(Duration::ZERO)).await;
     e.th.add_mock_instance("lights", "[lifecycle]\nmode = \"on-demand\"\n[config]\ndispatch_delay_ms = 0\n");
     assert!(e.rt.reconcile(None).await.unwrap().all_ok());
     assert_eq!((status(e.rt.clone()).await, e.spawner.spawns()), (InstanceStatus::Ready, 4));
     // And once it is `always`, an idle stop leaves it alone.
     e.th.add_mock_instance("lights", "");
     assert!(e.rt.reconcile(None).await.unwrap().all_ok());
-    e.rt.stop_idle(Duration::ZERO).await;
+    e.rt.stop_idle(Some(Duration::ZERO)).await;
     assert_eq!(status(e.rt.clone()).await, InstanceStatus::Ready);
+    e.rt.shutdown().await;
+}
+
+/// `lifecycle.idle_timeout_seconds` sets how long an `on-demand` instance
+/// runs without a command, and changing it does not replace the worker.
+#[tokio::test]
+async fn an_on_demand_instance_stops_after_its_own_idle_time() {
+    let e = env();
+    e.th.add_mock_instance("lights", "[lifecycle]\nmode = \"on-demand\"\nidle_timeout_seconds = 3600\n");
+    assert!(e.rt.reconcile(None).await.unwrap().all_ok());
+    let status = |rt: Arc<Runtime>| async move { rt.instances().await[0].status };
+    let unused_for = |secs: u64| {
+        let rt = e.rt.clone();
+        async move {
+            let mut records = rt.records.write().await;
+            let r = records.get_mut("lights").unwrap();
+            r.last_used = Instant::now().checked_sub(Duration::from_secs(secs)).unwrap();
+        }
+    };
+    unused_for(IDLE_TIMEOUT.as_secs() + 1).await;
+    e.rt.stop_idle(None).await;
+    assert_eq!(status(e.rt.clone()).await, InstanceStatus::Ready, "an hour, not the default");
+
+    e.th.add_mock_instance("lights", "[lifecycle]\nmode = \"on-demand\"\nidle_timeout_seconds = 60\n");
+    let report = e.rt.reconcile(None).await.unwrap();
+    assert!(report.results.iter().all(|r| !r.action.is_change()), "the worker is kept: {report:?}");
+    unused_for(30).await;
+    e.rt.stop_idle(None).await;
+    assert_eq!(status(e.rt.clone()).await, InstanceStatus::Ready);
+    unused_for(61).await;
+    e.rt.stop_idle(None).await;
+    assert_eq!((status(e.rt.clone()).await, e.spawner.spawns()), (InstanceStatus::Idle, 1));
     e.rt.shutdown().await;
 }
 

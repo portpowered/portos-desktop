@@ -49,7 +49,10 @@ fn every_portos_toml_key_is_documented() {
 
 #[test]
 fn every_instance_key_and_lifecycle_value_is_documented() {
-    let instance: InstanceFile = toml::from_str("schema_version = 1\n[instance]\nid = \"a\"\nplugin = \"p\"\nversion = \"1\"\n").unwrap();
+    let instance: InstanceFile = toml::from_str(
+        "schema_version = 1\n[instance]\nid = \"a\"\nplugin = \"p\"\nversion = \"1\"\n[lifecycle]\nidle_timeout_seconds = 60\n",
+    )
+    .unwrap();
     assert_documented("instance", &documented_keys(&instance));
     let doc = reference();
     for mode in [LifecycleMode::Always, LifecycleMode::OnDemand, LifecycleMode::UserSession, LifecycleMode::Manual] {

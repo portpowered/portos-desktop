@@ -157,8 +157,9 @@ const MAX_RESTARTS: u32 = 10;
 /// How often a running worker is asked for its health.
 const HEALTH_INTERVAL: Duration = Duration::from_secs(30);
 const DEFAULT_DISPATCH_TIMEOUT_MS: u64 = 30_000;
-/// How long an `on-demand` instance runs without a command.
-pub const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+/// How long an `on-demand` instance runs without a command, unless its
+/// `lifecycle.idle_timeout_seconds` says otherwise.
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(portos_config::model::DEFAULT_IDLE_TIMEOUT_SECONDS);
 
 /// The revision of every configured instance.
 fn revisions(desired: &DesiredState) -> BTreeMap<String, String> {
@@ -753,10 +754,11 @@ impl Runtime {
             .map_err(|e| RpcError::new(error_codes::UNAVAILABLE, format!("instance {instance_id} could not start: {e}")))
     }
 
-    /// Stops `on-demand` instances that have had no command for
-    /// `older_than`; their routes stay listed from the cache. Called every
-    /// health interval with [`IDLE_TIMEOUT`].
-    pub async fn stop_idle(&self, older_than: Duration) {
+    /// Stops `on-demand` instances that have had no command for their idle
+    /// time (`lifecycle.idle_timeout_seconds`, or [`IDLE_TIMEOUT`]), or for
+    /// `older_than` when given; their routes stay listed from the cache.
+    /// Called every health interval.
+    pub async fn stop_idle(&self, older_than: Option<Duration>) {
         let _serial = self.reconcile_lock.lock().await;
         let stopping: Vec<(String, Arc<Worker>)> = {
             let mut records = self.records.write().await;
@@ -765,7 +767,7 @@ impl Runtime {
                 .filter(|(_, r)| {
                     on_demand(&r.desired)
                         && r.active == 0
-                        && r.last_used.elapsed() >= older_than
+                        && r.last_used.elapsed() >= older_than.unwrap_or_else(|| idle_timeout(&r.desired))
                         && matches!(r.status, InstanceStatus::Ready | InstanceStatus::Degraded)
                 })
                 .filter_map(|(id, r)| {
@@ -1147,6 +1149,10 @@ impl Record {
     }
 }
 
+fn idle_timeout(inst: &DesiredInstance) -> Duration {
+    inst.spec.lifecycle.idle_timeout_seconds.map_or(IDLE_TIMEOUT, Duration::from_secs)
+}
+
 fn on_demand(inst: &DesiredInstance) -> bool {
     inst.spec.instance.enabled && inst.spec.lifecycle.mode == LifecycleMode::OnDemand
 }
@@ -1242,7 +1248,7 @@ async fn health_loop(weak: Weak<Runtime>) {
             break;
         }
         rt.check_health().await;
-        rt.stop_idle(IDLE_TIMEOUT).await;
+        rt.stop_idle(None).await;
     }
 }
 
