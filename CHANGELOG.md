@@ -37,6 +37,7 @@ Development builds only. Nothing has been released yet.
 - **Release workflow.** A `v*` tag builds and tests the archive on each target, writes an evidence manifest that fails on any skipped or failed gate, and creates a draft pre-release with these notes (`scripts/release.py`, `.github/workflows/release.yml`). Nothing is published without a person.
 - **Guides and explainers.** Installing the CLI archive, upgrading, troubleshooting, embedding `portos app-server` (with a tested minimal host), local MCP with Codex and Claude Code, five how-it-works explainers in `docs/how-it-works/`, and the release runbook in `docs/development/RELEASING.md`.
 - **References.** [CLI](docs/reference/cli.md), [configuration](docs/reference/config.md), [errors](docs/reference/errors.md), the [local API](docs/reference/local-api.md) and the [plugin protocol](docs/reference/plugin-protocol.md), each checked against the code in CI. The guides' tagged walkthroughs and every configuration example are run or validated in CI.
+- **Health checks.** The runtime asks each running plugin worker for its health every 30 seconds (`instance/health`) and shows a plugin's own problem report, or a worker that stops answering, as a `degraded` instance with the reason. The Hue plugin reports a bridge it cannot poll.
 - **Plugin restarts** wait a random part of each backoff step, so plugins that crash together do not restart together, and stop after ten quick crashes in a row. The instance then stays `degraded` until `portos config apply`.
 
 ### Security and privacy

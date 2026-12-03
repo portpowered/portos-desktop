@@ -76,7 +76,7 @@ Host → worker, request, params `{instanceId}`. Stop the instance's work. It mu
 
 ### `instance/health`
 
-Host → worker, request, params `{instanceId}`, with a 5-second timeout. Reserved: the SDKs answer it, but the host does not send it yet.
+Host → worker, request, params `{instanceId}`, with a 5-second timeout. The host sends it to every running worker every 30 seconds. `degraded`, or no answer within the timeout, shows the instance as `degraded` with the detail; a later `ok` shows it `ready` again. The worker keeps running and still gets commands. A worker that answers with an error, such as `METHOD_NOT_FOUND`, is left as it is. The SDKs answer `ok` unless the plugin overrides `health`.
 
 | Result field | Type | Meaning |
 |---|---|---|

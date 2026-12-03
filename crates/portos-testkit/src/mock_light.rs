@@ -3,7 +3,9 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use portos_domain::protocol::{AttributesQueryParams, DispatchParams, DispatchResult, InstanceStartParams, RoutesEnumerateResult};
+use portos_domain::protocol::{
+    AttributesQueryParams, DispatchParams, DispatchResult, HealthResult, HealthStatus, InstanceStartParams, RoutesEnumerateResult,
+};
 use portos_domain::{Availability, CAPABILITY_PREFIX, InterfaceRef, WorkerRoute};
 use portos_plugin_sdk::{Context, Plugin, RpcError, completed, error_codes};
 use serde_json::{Map, Value, json};
@@ -14,7 +16,8 @@ use serde_json::{Map, Value, json};
 ///
 /// Config: `lights = [{id, name}]` (default: living-room, kitchen),
 /// `fail_start`, `exit_on_dispatch` (simulates a crash mid-command),
-/// `dispatch_delay_ms`.
+/// `dispatch_delay_ms`. While a file `unhealthy` exists in the data
+/// directory, `instance/health` reports `degraded` with its text.
 #[derive(Default)]
 pub struct MockLight {
     state: Mutex<Option<Started>>,
@@ -131,6 +134,14 @@ impl Plugin for MockLight {
         })?;
         ctx.publish_attributes(&params.local_route_id, revision, attrs(on)).await;
         Ok(completed())
+    }
+
+    async fn health(&self) -> HealthResult {
+        let detail = self.with(|s| Ok(std::fs::read_to_string(s.state_file.with_file_name("unhealthy")).ok())).ok().flatten();
+        match detail {
+            Some(detail) => HealthResult { status: HealthStatus::Degraded, detail: Some(detail) },
+            None => HealthResult { status: HealthStatus::Ok, detail: None },
+        }
     }
 
     async fn query_attributes(&self, params: AttributesQueryParams) -> Result<Map<String, Value>, RpcError> {

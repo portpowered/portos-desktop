@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use portos_config::model::{LifecycleMode, PortosConfig, RestartPolicy};
 use portos_config::{Action, ConfigIssues, DesiredInstance, DesiredState, Home, ObservedInstance, Plan, load_snapshot, plan};
-use portos_domain::protocol::{DispatchParams, InstanceStartParams, Outcome};
+use portos_domain::protocol::{DispatchParams, HealthResult, HealthStatus, InstanceStartParams, Outcome};
 use portos_domain::{Availability, Message, MessageRef, Route, WorkerRoute, local_route_id};
 use portos_jsonrpc::{Limits, RpcError, error_codes};
 use portos_plugin_host::{Worker, WorkerEvent, WorkerSpec};
@@ -115,6 +115,8 @@ struct Record {
     last_error: Option<String>,
     restarts: u32,
     started_at: Option<Instant>,
+    /// The status is `Degraded` because of a health check, not an exit.
+    unhealthy: bool,
 }
 
 /// The runtime: instance supervision, registry and dispatch.
@@ -142,6 +144,8 @@ const HEALTHY_RESET: Duration = Duration::from_secs(60);
 /// breaker of architecture plan §6). Applying the configuration again
 /// starts it afresh.
 const MAX_RESTARTS: u32 = 10;
+/// How often a running worker is asked for its health.
+const HEALTH_INTERVAL: Duration = Duration::from_secs(30);
 const DEFAULT_DISPATCH_TIMEOUT_MS: u64 = 30_000;
 
 impl Runtime {
@@ -168,6 +172,7 @@ impl Runtime {
             weak: weak.clone(),
         });
         tokio::spawn(event_loop(Arc::downgrade(&rt), events_rx));
+        tokio::spawn(health_loop(Arc::downgrade(&rt)));
         Ok(rt)
     }
 
@@ -321,6 +326,7 @@ impl Runtime {
                     last_error: None,
                     restarts,
                     started_at: None,
+                    unhealthy: false,
                 },
             );
         }
@@ -646,6 +652,62 @@ impl Runtime {
         }
     }
 
+    /// Asks every running worker for its health (`instance/health`, plugin
+    /// protocol) and shows the answer as the instance's status: a plugin
+    /// that reports `degraded`, or a worker that does not answer within 5
+    /// seconds, makes the instance `degraded` with the reason, and an `ok`
+    /// makes it `ready` again. Commands still go to a degraded worker that
+    /// is running; only its status changes. A plugin that does not
+    /// implement the method is left alone.
+    pub async fn check_health(&self) {
+        let workers: Vec<(String, String, Arc<Worker>)> = {
+            let records = self.records.read().await;
+            records
+                .iter()
+                .filter(|(_, r)| r.status == InstanceStatus::Ready || (r.status == InstanceStatus::Degraded && r.unhealthy))
+                .filter_map(|(id, r)| Some((id.clone(), r.generation.clone()?, r.worker.clone().filter(|w| w.is_alive())?)))
+                .collect()
+        };
+        let mut checks = tokio::task::JoinSet::new();
+        for (id, generation, worker) in workers {
+            checks.spawn(async move { (id, generation, worker.health().await) });
+        }
+        while let Some(Ok((id, generation, result))) = checks.join_next().await {
+            let mut records = self.records.write().await;
+            let Some(r) = records.get_mut(&id).filter(|r| r.generation.as_deref() == Some(&generation) && r.worker.is_some()) else {
+                continue;
+            };
+            if !(r.status == InstanceStatus::Ready || (r.status == InstanceStatus::Degraded && r.unhealthy)) {
+                continue;
+            }
+            let problem = match result {
+                Ok(HealthResult { status: HealthStatus::Ok, .. }) => None,
+                Ok(HealthResult { status: HealthStatus::Degraded, detail }) => {
+                    Some(format!("the plugin reports a problem: {}", detail.as_deref().map_or("no detail given", str::trim)))
+                }
+                Err(e) if e.code == error_codes::TIMEOUT => Some("the worker did not answer a health check within 5 seconds".to_owned()),
+                Err(_) => continue,
+            };
+            match problem {
+                Some(problem) => {
+                    if r.last_error.as_deref() != Some(&problem) {
+                        tracing::warn!(instance = %id, %problem, "instance is degraded");
+                    }
+                    r.status = InstanceStatus::Degraded;
+                    r.unhealthy = true;
+                    r.last_error = Some(problem);
+                }
+                None if r.unhealthy => {
+                    tracing::info!(instance = %id, "instance is healthy again");
+                    r.status = InstanceStatus::Ready;
+                    r.unhealthy = false;
+                    r.last_error = None;
+                }
+                None => {}
+            }
+        }
+    }
+
     async fn on_exit(&self, id: &str, generation: &str) {
         let delay = {
             let mut records = self.records.write().await;
@@ -658,6 +720,7 @@ impl Runtime {
             }
             r.worker = None;
             r.status = InstanceStatus::Degraded;
+            r.unhealthy = false;
             r.last_error = Some("worker exited unexpectedly".to_owned());
             for route in &mut r.routes {
                 route.availability = Availability::Unavailable;
@@ -797,6 +860,19 @@ async fn event_loop(weak: Weak<Runtime>, mut rx: mpsc::Receiver<WorkerEvent>) {
     while let Some(event) = rx.recv().await {
         let Some(rt) = weak.upgrade() else { break };
         rt.on_event(event).await;
+    }
+}
+
+async fn health_loop(weak: Weak<Runtime>) {
+    let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + HEALTH_INTERVAL, HEALTH_INTERVAL);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tick.tick().await;
+        let Some(rt) = weak.upgrade() else { break };
+        if rt.shutting_down.load(Ordering::SeqCst) {
+            break;
+        }
+        rt.check_health().await;
     }
 }
 

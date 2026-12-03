@@ -247,6 +247,19 @@ class HueTests(unittest.TestCase):
         self.assertEqual(self.error_type(reply), "UNAVAILABLE")
         self.assertEqual(reply["error"]["data"]["reason"], "BRIDGE_UNREACHABLE")
 
+    def test_health_is_degraded_while_the_bridge_cannot_be_polled(self):
+        w = self.started(poll_interval_ms=50)
+        self.assertEqual(w.call("instance/health", {"instanceId": "hue"})["result"], {"status": "ok"})
+        self.bridge.stop()
+        deadline = time.monotonic() + 10
+        while True:
+            health = w.call("instance/health", {"instanceId": "hue"})["result"]
+            if health["status"] == "degraded" or time.monotonic() > deadline:
+                break
+            time.sleep(0.02)
+        self.assertEqual(health["status"], "degraded", health)
+        self.assertIn("bridge", health["detail"].lower())
+
     def test_start_failures_are_typed(self):
         missing = Worker(self, secret=None).start({"bridge_host": self.bridge.host})
         self.assertEqual(self.error_type(missing), "INVALID_CONFIG")

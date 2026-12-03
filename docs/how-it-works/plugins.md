@@ -41,6 +41,8 @@ To stop one, it sends `instance/stop` and `shutdown`, closes the worker's stdin,
 
 `portos instances list` and `portos status` show each instance's state: `starting`, `ready`, `degraded` (with the reason), `backoff`, `stopping`, `stopped`, `disabled` (`enabled = false`) or `manual` (`lifecycle.mode = "manual"`, never started automatically).
 
+Every 30 seconds the runtime asks each running worker for its health (`instance/health`). A plugin that answers `degraded`, such as the Hue plugin when it cannot reach its bridge, or a worker that does not answer within 5 seconds, shows as `degraded` with the reason, and as `ready` again once it answers `ok`. A health check only changes what is shown: the worker keeps running and still gets commands, and it is never restarted for it.
+
 ## Talking to a worker
 
 The runtime and a worker speak JSON-RPC 2.0 over the worker's stdin and stdout, one JSON object per line. Both sides can send requests at the same time, so a worker can ask for a secret while a command is running. Stdout carries only the protocol; each line the worker writes to stderr goes into the runtime's log under the target `portos::worker`, tagged with the instance.
@@ -128,5 +130,5 @@ Large images, such as screenshots, do not travel inline. A worker asks for a fil
 ## Not there yet
 
 - `lifecycle.mode = "on-demand"` starts the instance with the runtime, like `always`; `user-session` arrives with the installed service (M4).
-- The runtime does not send `instance/health`, `plugin/describe` or `config/validate`; settings are checked against the plugin's JSON Schema by the runtime.
+- The runtime does not send `plugin/describe` or `config/validate`; settings are checked against the plugin's JSON Schema by the runtime.
 - `message/publish` is refused with `UNSUPPORTED` until the durable event outbox exists.

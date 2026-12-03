@@ -79,7 +79,10 @@ A command that was running on the worker when it stopped fails with [`OUTCOME_UN
 
 To find the cause, read the daemon's log: the worker's own stderr output is there, under `portos::worker`. To stop the restarts while you investigate, set `enabled = false` under `[instance]` in the instance's file, or `restart = "never"` under `[lifecycle]`; see the [configuration reference](../reference/config.md#configinstancesdfiletoml).
 
-An instance shown as `degraded` did not start, or stopped and is not restarted. The error column says why:
+An instance shown as `degraded` did not start, stopped and is not restarted, or is running but failed its last health check. The error column says why:
+
+- `the plugin reports a problem: ...` comes from the plugin itself, for example the Hue plugin when it cannot reach the bridge. The plugin keeps running; check the device or the network, and the instance returns to `ready` within about 30 seconds of the plugin recovering;
+- `the worker did not answer a health check within 5 seconds`: the worker may be stuck. Run `portos config apply` after fixing the cause, or restart the daemon;
 
 - the plugin may need a secret that is not set: `portos doctor` names each missing secret and the `portos secrets set` command that stores it;
 - the plugin's files changed after it was installed: reinstall the plugin, then run `portos config apply`. Port OS never starts a worker from changed files.

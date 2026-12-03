@@ -128,6 +128,7 @@ class Hue(Instance):
         self.fetched_at = 0.0
         self.revision = 1
         self.poller: Optional["asyncio.Task[None]"] = None
+        self.poll_error: Optional[str] = None  # why the last poll failed
 
     async def start(self, ctx, config):
         self.ctx = ctx
@@ -150,6 +151,13 @@ class Hue(Instance):
         interval = config.get("poll_interval_ms", 10000) / 1000
         if interval > 0:
             self.poller = asyncio.ensure_future(self.poll(interval))
+
+    async def health(self):
+        """Degraded while polling the bridge fails, so `portos instances
+        list` shows why the lights stopped updating."""
+        if self.poll_error is not None:
+            return {"status": "degraded", "detail": self.poll_error}
+        return {"status": "ok"}
 
     async def stop(self):
         if self.poller is not None:
@@ -187,8 +195,11 @@ class Hue(Instance):
             try:
                 changed = await self.refresh()
             except RpcError as e:
-                print(f"philips-hue: poll failed: {e.message}", file=sys.stderr)
+                if self.poll_error != e.message:
+                    print(f"philips-hue: poll failed: {e.message}", file=sys.stderr)
+                self.poll_error = e.message
                 continue
+            self.poll_error = None
             if changed:
                 self.routes_revision += 1
                 await self.ctx.routes_changed(self.routes_revision)

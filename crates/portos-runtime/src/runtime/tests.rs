@@ -189,6 +189,39 @@ async fn a_crash_loop_stops_restarting_until_the_configuration_is_applied() {
     e.rt.shutdown().await;
 }
 
+/// `instance/health`: a plugin's own report makes its instance degraded
+/// with the reason, while commands still reach it, and an `ok` makes it
+/// ready again. A plugin that reports nothing stays ready.
+#[tokio::test]
+async fn a_plugin_that_reports_a_problem_is_degraded_until_it_reports_ok() {
+    let e = env();
+    e.th.add_mock_instance("lights", "").add_mock_instance("other", "");
+    assert!(e.rt.reconcile(None).await.unwrap().all_ok());
+    let status = |id: &'static str| {
+        let rt = e.rt.clone();
+        async move { rt.instances().await.into_iter().find(|i| i.id == id).unwrap() }
+    };
+    e.rt.check_health().await;
+    assert_eq!(status("lights").await.status, InstanceStatus::Ready);
+
+    let marker = e.th.home.instance_data_dir("lights").join("unhealthy");
+    std::fs::write(&marker, "the bridge does not answer").unwrap();
+    e.rt.check_health().await;
+    let lights = status("lights").await;
+    assert_eq!(lights.status, InstanceStatus::Degraded);
+    assert_eq!(lights.last_error.as_deref(), Some("the plugin reports a problem: the bridge does not answer"));
+    assert_eq!(status("other").await.status, InstanceStatus::Ready);
+    let report = e.rt.dispatch("lights/kitchen", off(), json!({}), Origin::Local, None).await.unwrap();
+    assert_eq!(report.outcome, Outcome::Completed, "a degraded worker that runs still takes commands");
+
+    std::fs::remove_file(&marker).unwrap();
+    e.rt.check_health().await;
+    let lights = status("lights").await;
+    assert_eq!((lights.status, lights.last_error), (InstanceStatus::Ready, None));
+    assert_eq!(e.spawner.spawns(), 2, "a health check never restarts a worker");
+    e.rt.shutdown().await;
+}
+
 #[tokio::test]
 async fn names_must_be_unambiguous() {
     let e = env();
