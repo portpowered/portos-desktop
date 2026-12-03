@@ -55,6 +55,11 @@ impl Default for Limits {
 /// Failure of an outgoing call.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum CallError {
+    /// The peer closed before the request was written: the remote side
+    /// never saw it, so it is safe to retry elsewhere.
+    #[error("peer closed before the request was sent")]
+    NotSent,
+    /// The peer closed after the request was written.
     #[error("peer closed")]
     Closed,
     #[error("request timed out")]
@@ -70,11 +75,12 @@ impl CallError {
     ///
     /// A closed peer or a timeout after the request was written means the
     /// remote side may have acted, so callers that sent a side-effecting
-    /// request should prefer [`CallError::into_outcome_error`].
+    /// request should prefer [`CallError::into_outcome_error`]. A request
+    /// that was never sent ([`CallError::NotSent`]) is `UNAVAILABLE`.
     #[must_use]
     pub fn into_rpc_error(self) -> RpcError {
         match self {
-            CallError::Closed => RpcError::new(error_codes::UNAVAILABLE, "peer closed"),
+            CallError::NotSent | CallError::Closed => RpcError::new(error_codes::UNAVAILABLE, self.to_string()),
             CallError::Timeout => RpcError::new(error_codes::TIMEOUT, "request timed out"),
             CallError::Overloaded => RpcError::new(error_codes::OVERLOADED, "too many outstanding requests"),
             CallError::Rpc(e) => e,
@@ -147,7 +153,7 @@ impl Peer {
     /// Sends a request and waits for its terminal response.
     pub async fn request(&self, method: &str, params: Value, timeout: Option<Duration>) -> Result<Value, CallError> {
         if self.is_closed() {
-            return Err(CallError::Closed);
+            return Err(CallError::NotSent);
         }
         let _slot = self.inner.outgoing_slots.try_acquire().map_err(|_| CallError::Overloaded)?;
         let n = self.inner.next_id.fetch_add(1, Ordering::Relaxed) + 1;
@@ -158,7 +164,7 @@ impl Peer {
         let line = encode_request(&id, method, &params);
         if self.inner.out_tx.send(line).await.is_err() {
             self.lock_pending().remove(&key);
-            return Err(CallError::Closed);
+            return Err(CallError::NotSent);
         }
         let wait = async {
             tokio::select! {
@@ -182,9 +188,9 @@ impl Peer {
     /// Sends a notification (no reply).
     pub async fn notify(&self, method: &str, params: Value) -> Result<(), CallError> {
         if self.is_closed() {
-            return Err(CallError::Closed);
+            return Err(CallError::NotSent);
         }
-        self.inner.out_tx.send(encode_notification(method, &params)).await.map_err(|_| CallError::Closed)
+        self.inner.out_tx.send(encode_notification(method, &params)).await.map_err(|_| CallError::NotSent)
     }
 
     #[must_use]

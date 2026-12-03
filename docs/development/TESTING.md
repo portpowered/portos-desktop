@@ -54,7 +54,7 @@ Rows of the [test plan](../test-plan.md) that have tests so far. *Partly* means 
 | F05 | `config_changes_replace_disable_and_remove`, `f05_reenabled_instance_keeps_route_ids_and_data` | |
 | F06 | `planner_converges`, `config_watcher_applies_changes` | |
 | F09 | `f09_upgrades_keep_data_and_fail_explicitly` | Partly: no data migrations or signed-update verification until M6 |
-| F16 | `crash_mid_command_is_outcome_unknown`, `crash_is_outcome_unknown_then_restarts_with_backoff` | Partly: the unknown outcome; cloud replay identity with M3 |
+| F16 | `remote_close_fails_pending_calls`, `crash_mid_command_is_outcome_unknown`, `crash_is_outcome_unknown_then_restarts_with_backoff` | Partly: the unknown outcome; cloud replay identity with M3 |
 | F18 | `responses_correlate_out_of_order` | |
 | F19 | `reverse_request_does_not_deadlock` | |
 | F20 | `rejects_oversized_frame`, `rejects_invalid_utf8`, `raw_protocol_errors_get_replies_and_oversized_frame_closes` | |
@@ -66,6 +66,7 @@ Rows of the [test plan](../test-plan.md) that have tests so far. *Partly* means 
 | F27 | `stale_observations_are_rejected_and_nothing_is_applied`, `targets_outside_the_allowlist_are_denied` | Fake backend |
 | F28 | `initialize_tolerates_unknown_fields`, `initialize_negotiates_a_supported_version` | |
 | F29 | `f29_a_corrupt_installation_id_is_an_error_not_a_new_identity`, `f29_a_corrupt_identity_is_reported_and_kept` | Partly: the installation identity; full disk and the state database with M3 |
+| F31 | `f31_a_queued_command_never_reaches_a_replaced_worker`, `remote_close_fails_pending_calls` | Partly: local commands; cloud route inventory with M3 |
 | F32 | `rejects_escaping_executable_and_bad_digest`, `any_change_to_the_package_breaks_the_signature`, `signed_plugins_load_only_from_trusted_keys` | Partly: archives and lock files with M6 |
 | M01, M04, M06 | `m01_m04_m06_daemon_serves_one_shots_and_owns_the_home`, `m06_concurrent_daemons_have_one_owner` | |
 | M02, M03 | `m02_m03_app_server_speaks_the_local_api_on_stdio` | |

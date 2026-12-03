@@ -456,3 +456,54 @@ async fn f22_a_slow_worker_does_not_block_others() {
     let err = tokio::time::timeout(Duration::from_secs(10), slow).await.expect("the slow command ends").unwrap().unwrap_err();
     assert_eq!(err.kind(), Some("OUTCOME_UNKNOWN"), "{err}");
 }
+
+/// F31: a command queued behind another on the same route is checked again
+/// when its turn comes. If the instance was replaced or the route removed
+/// meanwhile, it never goes to the old worker: it runs on the new one or
+/// fails with a retry-safe error, while the command that was in flight is
+/// `OUTCOME_UNKNOWN`.
+#[tokio::test]
+async fn f31_a_queued_command_never_reaches_a_replaced_worker() {
+    let e = env();
+    for change in [
+        "[config]
+dispatch_delay_ms = 0
+",
+        "enabled = false
+",
+    ] {
+        e.th.add_mock_instance(
+            "lights",
+            "[config]
+dispatch_delay_ms = 60000
+",
+        );
+        e.rt.reconcile(None).await.unwrap();
+        let route = e.rt.resolve("kitchen").await.unwrap().local_route_id;
+        let send = || {
+            let rt = e.rt.clone();
+            tokio::spawn(async move { rt.dispatch("kitchen", off(), json!({}), Origin::Local, None).await })
+        };
+        let (first, second) = (send(), send());
+        // Both commands hold the route's lane: one is in the worker, one waits.
+        let lane = e.rt.lane(&route);
+        eventually("both commands on the lane", || {
+            let n = Arc::strong_count(&lane);
+            async move { n == 4 }
+        })
+        .await;
+        drop(lane);
+
+        e.th.add_mock_instance("lights", change);
+        e.rt.reconcile(None).await.unwrap();
+        let kinds: Vec<Option<String>> = [first.await.unwrap(), second.await.unwrap()]
+            .into_iter()
+            .map(|r| r.err().map(|e| e.kind().unwrap_or("untyped").to_owned()))
+            .collect();
+        let unknown = kinds.iter().filter(|k| k.as_deref() == Some("OUTCOME_UNKNOWN")).count();
+        assert_eq!(unknown, 1, "{change:?}: {kinds:?}");
+        let queued = kinds.iter().find(|k| k.as_deref() != Some("OUTCOME_UNKNOWN")).unwrap();
+        assert!(matches!(queued.as_deref(), None | Some("UNAVAILABLE" | "NOT_FOUND")), "{change:?}: {kinds:?}");
+    }
+    e.rt.shutdown().await;
+}

@@ -431,14 +431,19 @@ impl Runtime {
         timeout_ms: Option<u64>,
     ) -> Result<DispatchReport, RpcError> {
         let route = self.resolve(target).await?;
+        let lane = self.lane(&route.local_route_id);
+        let _serial = lane.lock().await;
+        // Resolved again once it is this command's turn: while it waited, the
+        // instance may have been replaced or the route removed (test plan
+        // F31), so it goes to the route's current worker, or fails without
+        // having reached any.
+        let route = self.resolve(&route.local_route_id).await?;
         let (worker, desktop, published) = self.worker_for(&route).await?;
         self.check_policy(&route, desktop, published, origin).await?;
         let iface = route.interface(&message.namespace).ok_or_else(|| {
             RpcError::new(error_codes::UNSUPPORTED, format!("{} does not implement {}", route.display_name, message.namespace))
         })?;
         let message = message.into_message(&iface.version, body);
-        let lane = self.lane(&route.local_route_id);
-        let _serial = lane.lock().await;
         let dispatch_id = self.deps.ids.next("dispatch");
         let params = DispatchParams {
             instance_id: route.instance_id.clone(),

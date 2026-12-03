@@ -90,7 +90,11 @@ async fn remote_close_fails_pending_calls() {
     let r = tokio::time::timeout(Duration::from_secs(5), call).await.unwrap().unwrap();
     assert!(matches!(r, Err(CallError::Closed | CallError::Rpc(_))), "{r:?}");
     tokio::time::timeout(Duration::from_secs(5), host.closed()).await.unwrap();
-    assert!(matches!(host.request("echo", Value::Null, None).await, Err(CallError::Closed)));
+    // Never written, so retry-safe: UNAVAILABLE even for a side-effecting call.
+    let err = host.request("echo", Value::Null, None).await.unwrap_err();
+    assert_eq!(err, CallError::NotSent);
+    assert_eq!(err.into_outcome_error().code, error_codes::UNAVAILABLE);
+    assert_eq!(CallError::Closed.into_outcome_error().code, error_codes::OUTCOME_UNKNOWN);
 }
 
 #[tokio::test]
