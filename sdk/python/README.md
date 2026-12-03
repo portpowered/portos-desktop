@@ -32,6 +32,8 @@ if __name__ == "__main__":
 
 A handler returns `None` when the action completed, or a response message. Raise `RpcError(code, message)` with a code such as `NOT_FOUND` or `UNSUPPORTED` for a typed failure. Print diagnostics to stderr; stdout is reserved for the protocol.
 
+Optional: override `validate_config(config)` to refuse settings the schema cannot (raise `RpcError(INVALID_CONFIG, ...)`; it runs before `start`), and `health()` to report a problem. From a message handler, `await ctx.progress("message", fraction)` reports how a slow command is going. The [plugin protocol reference](../../docs/reference/plugin-protocol.md) has every method.
+
 ## Packaging
 
 Put the script and `plugin.toml` in the release directory, with `portos_sdk/` copied beside the script:

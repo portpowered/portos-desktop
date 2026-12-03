@@ -4,6 +4,8 @@
 Config: ``lights = [{id, name}]`` (default: living-room, kitchen),
 ``fail_start``, ``exit_on_dispatch`` (simulates a crash mid-command),
 ``dispatch_delay_ms``. Power state persists in the instance data directory.
+``config/validate`` refuses two lights with one ID; a delayed command
+reports ``request/progress`` before it waits.
 """
 
 import asyncio
@@ -14,6 +16,13 @@ from portos_sdk import INVALID_CONFIG, NOT_FOUND, Instance, RpcError, message, r
 
 
 class MockLight(Instance):
+    async def validate_config(self, config):
+        seen = set()
+        for light in config.get("lights", []):
+            if light["id"] in seen:
+                raise RpcError(INVALID_CONFIG, f"two lights have the ID {light['id']!r}")
+            seen.add(light["id"])
+
     async def start(self, ctx, config):
         if config.get("fail_start"):
             raise RpcError(INVALID_CONFIG, "fail_start requested by test config")
@@ -54,6 +63,7 @@ class MockLight(Instance):
 
     async def set_power(self, native_id, on):
         if self.delay:
+            await self.ctx.progress("waiting", 0.0)
             await asyncio.sleep(self.delay)
         if self.exit_on_dispatch:
             os._exit(3)

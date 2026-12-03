@@ -10,15 +10,20 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use portos_domain::protocol::{
-    AttributesChanged, AttributesQueryParams, DispatchParams, DispatchResult, HealthResult, HealthStatus, InitializeParams,
-    InitializeResult, InstanceRef, InstanceStartParams, MediaCommitParams, MediaCreateParams, MediaCreateResult, MediaObject,
-    PROTOCOL_VERSION, RoutesChanged, RoutesEnumerateResult, SecretGetParams, methods,
+    AttributesChanged, AttributesQueryParams, ConfigValidateParams, DispatchParams, DispatchResult, HealthResult, HealthStatus,
+    InitializeParams, InitializeResult, InstanceRef, InstanceStartParams, MediaCommitParams, MediaCreateParams, MediaCreateResult,
+    MediaObject, PROTOCOL_VERSION, RequestProgress, RoutesChanged, RoutesEnumerateResult, SecretGetParams, methods,
 };
 use portos_jsonrpc::{BoxFuture, CallError, Handler, Limits, Peer};
 pub use portos_jsonrpc::{RpcError, error_codes};
 use serde_json::{Map, Value, json};
 use sha2::Digest as _;
 use tokio::io::{AsyncRead, AsyncWrite};
+
+tokio::task_local! {
+    /// The `dispatchId` of the `message/dispatch` being handled.
+    static DISPATCH_ID: String;
+}
 
 /// Host-facing services available to a started instance.
 #[derive(Clone)]
@@ -40,6 +45,25 @@ impl Context {
         let change = AttributesChanged { instance_id: self.instance_id.clone(), native_id: native_id.to_owned(), revision, attributes };
         if let Ok(v) = serde_json::to_value(change) {
             let _ = self.peer.notify(methods::ATTRIBUTES_CHANGED, v).await;
+        }
+    }
+
+    /// Tells the host how the request being handled is going
+    /// (`request/progress`): a short `message`, and how much is done as a
+    /// `fraction` from 0 to 1. Best effort, and only from the task that
+    /// handles the request (such as within [`Plugin::dispatch`]); elsewhere
+    /// it does nothing. It changes no deadline.
+    pub async fn progress(&self, message: Option<&str>, fraction: Option<f64>) {
+        let Some(id) = portos_jsonrpc::current_request_id() else { return };
+        let progress = RequestProgress {
+            instance_id: self.instance_id.clone(),
+            id: json!(id),
+            dispatch_id: DISPATCH_ID.try_with(Clone::clone).ok(),
+            message: message.map(str::to_owned),
+            fraction,
+        };
+        if let Ok(v) = serde_json::to_value(progress) {
+            let _ = self.peer.notify(methods::REQUEST_PROGRESS, v).await;
         }
     }
 
@@ -119,6 +143,14 @@ impl Context {
 
 /// Operations a plugin implements. One worker serves one instance.
 pub trait Plugin: Send + Sync + 'static {
+    /// Checks settings beyond what the plugin's `config.schema.json` can
+    /// say, before `start` (`config/validate`). It must not change
+    /// anything. Return `INVALID_CONFIG` to refuse them; the default
+    /// accepts all.
+    fn validate_config(&self, _config: &Value) -> impl Future<Output = Result<(), RpcError>> + Send {
+        async { Ok(()) }
+    }
+
     /// Prepares the instance. Must finish only once routes can be enumerated
     /// (or the instance reports a typed degraded condition).
     fn start(&self, ctx: Context, params: InstanceStartParams) -> impl Future<Output = Result<(), RpcError>> + Send;
@@ -221,7 +253,12 @@ impl<P: Plugin> Handler for SdkHandler<P> {
                         max_concurrent_requests: None,
                     })
                 }
-                methods::PLUGIN_DESCRIBE => Ok(json!({ "pluginVersion": version })),
+                methods::PLUGIN_DESCRIBE => Ok(json!({ "pluginVersion": version, "sdk": "rust", "sdkVersion": env!("CARGO_PKG_VERSION") })),
+                methods::CONFIG_VALIDATE => {
+                    let p: ConfigValidateParams = parse(params)?;
+                    plugin.validate_config(&p.config).await?;
+                    Ok(json!({}))
+                }
                 methods::INSTANCE_START => {
                     let p: InstanceStartParams = parse(params)?;
                     {
@@ -245,7 +282,10 @@ impl<P: Plugin> Handler for SdkHandler<P> {
                 methods::INSTANCE_HEALTH => to_value(&plugin.health().await),
                 methods::ROUTES_ENUMERATE => to_value(&plugin.routes().await?),
                 methods::ATTRIBUTES_QUERY => Ok(json!({ "attributes": plugin.query_attributes(parse(params)?).await? })),
-                methods::MESSAGE_DISPATCH => to_value(&plugin.dispatch(parse(params)?).await?),
+                methods::MESSAGE_DISPATCH => {
+                    let p: DispatchParams = parse(params)?;
+                    to_value(&DISPATCH_ID.scope(p.dispatch_id.clone(), plugin.dispatch(p)).await?)
+                }
                 methods::SHUTDOWN => {
                     plugin.stop().await;
                     // Reply first, then close so the host sees a clean EOF.

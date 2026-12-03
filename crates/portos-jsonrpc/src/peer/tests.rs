@@ -84,6 +84,25 @@ async fn a_timed_out_request_is_cancelled_on_the_other_side() {
     assert!(host.request("slow", Value::Null, Some(Duration::from_millis(10))).await.is_err());
 }
 
+/// A handler can tell which request it is answering.
+#[tokio::test]
+async fn a_handler_knows_its_request_id() {
+    struct Ids;
+    impl Handler for Ids {
+        fn request(&self, _peer: Peer, _method: String, _params: Value) -> BoxFuture<Result<Value, RpcError>> {
+            Box::pin(async { Ok(json!(current_request_id())) })
+        }
+    }
+    let (a, b) = tokio::io::duplex(64 * 1024);
+    let (ar, aw) = tokio::io::split(a);
+    let (br, bw) = tokio::io::split(b);
+    let host = Peer::spawn(ar, aw, "host", Arc::new(TestHandler), Limits::default());
+    let _worker = Peer::spawn(br, bw, "worker", Arc::new(Ids), Limits::default());
+    assert_eq!(host.request("x", Value::Null, None).await.unwrap(), json!("host:1"));
+    assert_eq!(host.request("x", Value::Null, None).await.unwrap(), json!("host:2"));
+    assert!(current_request_id().is_none());
+}
+
 /// Without `cancel_method`, `request/cancel` is an ordinary notification.
 #[tokio::test]
 async fn cancelling_is_off_by_default() {

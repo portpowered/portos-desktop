@@ -149,6 +149,84 @@ async fn failed_start_is_degraded_with_reason() {
     assert_eq!(e.spawner.spawns(), 1);
 }
 
+/// `config/validate`: settings the schema accepts but the plugin refuses
+/// are a failed start with the plugin's reason, and nothing is started.
+#[tokio::test]
+async fn a_plugin_can_refuse_settings_the_schema_accepts() {
+    let e = env();
+    e.th.add_mock_instance("twins", "[config]\nlights = [{id = \"a\", name = \"A\"}, {id = \"a\", name = \"B\"}]\n");
+    let r = e.rt.reconcile(None).await.unwrap();
+    assert!(!r.all_ok());
+    let info = &e.rt.instances().await[0];
+    assert_eq!(info.status, InstanceStatus::Degraded);
+    let reason = info.last_error.as_deref().unwrap();
+    assert!(reason.contains("config/validate") && reason.contains("two lights"), "{reason}");
+    assert_eq!(e.rt.routes().await, [] as [portos_domain::Route; 0]);
+    e.rt.shutdown().await;
+}
+
+/// `plugin/describe`: what a running worker says about itself is listed
+/// with its instance, and dropped once it stops.
+#[tokio::test]
+async fn instances_list_what_their_worker_says_about_itself() {
+    let e = env();
+    e.th.add_mock_instance("lights", "");
+    assert!(e.rt.reconcile(None).await.unwrap().all_ok());
+    let info = &e.rt.instances().await[0];
+    let described = info.plugin_description.as_ref().expect("a description");
+    assert_eq!(described["sdk"], "rust", "{described}");
+    assert!(described["pluginVersion"].is_string(), "{described}");
+    let listed = serde_json::to_value(info).unwrap();
+    assert_eq!(listed["pluginDescription"], *described);
+
+    e.th.add_mock_instance("lights", "enabled = false\n");
+    e.rt.reconcile(None).await.unwrap();
+    assert!(e.rt.instances().await[0].plugin_description.is_none());
+    e.rt.shutdown().await;
+}
+
+/// `request/progress` from a worker reaches local event subscribers with
+/// the dispatch it is about; progress from a replaced generation does not.
+#[tokio::test]
+async fn progress_from_a_worker_is_a_local_event() {
+    let e = env();
+    e.th.add_mock_instance("lights", "[config]\ndispatch_delay_ms = 60000\n");
+    assert!(e.rt.reconcile(None).await.unwrap().all_ok());
+    let (mut rx, _) = e.rt.subscribe_events();
+    let rt = e.rt.clone();
+    let slow = tokio::spawn(async move { rt.dispatch("lights/kitchen", off(), json!({}), Origin::Local, Some(60_000)).await });
+    let progress = loop {
+        let event = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.expect("an event in time").unwrap();
+        if event["type"] == "progress" {
+            break event;
+        }
+    };
+    assert_eq!(progress["instance"], "lights", "{progress}");
+    assert_eq!(progress["message"], "waiting", "{progress}");
+    assert_eq!(progress["fraction"], 0.0, "{progress}");
+    assert!(progress["dispatchId"].as_str().unwrap().starts_with("dispatch-"), "{progress}");
+    assert!(progress["request"].is_string(), "{progress}");
+
+    // A stale generation's progress is dropped.
+    e.rt.on_event(WorkerEvent::Progress {
+        instance_id: "lights".into(),
+        generation_id: "gen-old".into(),
+        progress: portos_domain::protocol::RequestProgress {
+            instance_id: "lights".into(),
+            id: json!("host:1"),
+            dispatch_id: None,
+            message: Some("stale".into()),
+            fraction: None,
+        },
+    })
+    .await;
+    tokio::time::timeout(Duration::from_secs(10), e.rt.shutdown()).await.expect("shutdown is bounded");
+    let _ = tokio::time::timeout(Duration::from_secs(10), slow).await.expect("the slow command ends");
+    while let Ok(event) = rx.try_recv() {
+        assert_ne!(event["message"], "stale", "{event}");
+    }
+}
+
 #[tokio::test]
 async fn crash_is_outcome_unknown_then_restarts_with_backoff() {
     let e = env();

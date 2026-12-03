@@ -16,6 +16,18 @@ use crate::message::{Id, Incoming, RpcError, encode_notification, encode_request
 
 pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
 
+tokio::task_local! {
+    static REQUEST_ID: Id;
+}
+
+/// The ID of the incoming request whose handler future is running, for
+/// notifications about it (such as progress). `None` outside a handler,
+/// and in tasks the handler spawns.
+#[must_use]
+pub fn current_request_id() -> Option<Id> {
+    REQUEST_ID.try_with(Clone::clone).ok()
+}
+
 /// Handles requests and notifications arriving from the remote side.
 ///
 /// Every call gets a [`Peer`] so the handler can issue reverse requests.
@@ -384,7 +396,7 @@ async fn dispatch_frame(peer: &Peer, handler: &Arc<dyn Handler>, slots: &Arc<Sem
                 peer.send_response(Some(&id), &Err(err)).await;
                 return;
             };
-            let fut = handler.request(peer.clone(), method, params);
+            let fut = REQUEST_ID.scope(id.clone(), handler.request(peer.clone(), method, params));
             let peer = peer.clone();
             let cancel = CancellationToken::new();
             if peer.inner.cancel_method.is_some() {

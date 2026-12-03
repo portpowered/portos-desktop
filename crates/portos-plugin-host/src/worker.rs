@@ -2,9 +2,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use portos_domain::protocol::{
-    AttributesChanged, AttributesQueryParams, DispatchParams, DispatchResult, HealthResult, InitializeParams, InitializeResult,
-    InstanceRef, InstanceStartParams, MediaCommitParams, MediaCreateParams, MediaCreateResult, MediaObject, MessagePublishParams,
-    PROTOCOL_VERSION, RoutesChanged, RoutesEnumerateResult, SecretGetParams, methods,
+    AttributesChanged, AttributesQueryParams, ConfigValidateParams, DispatchParams, DispatchResult, HealthResult, InitializeParams,
+    InitializeResult, InstanceRef, InstanceStartParams, MediaCommitParams, MediaCreateParams, MediaCreateResult, MediaObject,
+    MessagePublishParams, PROTOCOL_VERSION, RequestProgress, RoutesChanged, RoutesEnumerateResult, SecretGetParams, methods,
 };
 use portos_jsonrpc::{BoxFuture, CallError, Handler, Peer, RpcError, error_codes};
 use serde::Serialize;
@@ -26,6 +26,12 @@ pub enum WorkerEvent {
         instance_id: String,
         generation_id: String,
         change: AttributesChanged,
+    },
+    /// `request/progress`: how a request the host sent is going.
+    Progress {
+        instance_id: String,
+        generation_id: String,
+        progress: RequestProgress,
     },
     /// The worker's protocol stream closed (exit, crash or stop).
     Exited {
@@ -92,12 +98,15 @@ pub struct Worker {
     peer: Peer,
     process: Mutex<WorkerProcess>,
     init: InitializeResult,
+    /// The answer to `plugin/describe`, when the worker gave one.
+    description: Option<Value>,
     spec: WorkerSpec,
 }
 
 impl Worker {
-    /// Spawns a worker, runs `initialize`/`initialized`, `instance/start`
-    /// and the first `routes/enumerate`. On any failure the process is killed.
+    /// Spawns a worker, runs `initialize`/`initialized`, `plugin/describe`,
+    /// `config/validate`, `instance/start` and the first
+    /// `routes/enumerate`. On any failure the process is killed.
     pub async fn start(
         spawner: &dyn Spawner,
         spec: WorkerSpec,
@@ -127,8 +136,16 @@ impl Worker {
         });
         let mut process = io.process;
         match handshake(&peer, &spec, &generation_id, start, services.media.is_some()).await {
-            Ok((init, routes)) => Ok((
-                Worker { instance_id: spec.instance_id.clone(), generation_id, peer, process: Mutex::new(process), init, spec },
+            Ok(Handshake { init, description, routes }) => Ok((
+                Worker {
+                    instance_id: spec.instance_id.clone(),
+                    generation_id,
+                    peer,
+                    process: Mutex::new(process),
+                    init,
+                    description,
+                    spec,
+                },
                 routes,
             )),
             Err(e) => {
@@ -152,6 +169,12 @@ impl Worker {
     #[must_use]
     pub fn plugin_version(&self) -> &str {
         &self.init.plugin_version
+    }
+
+    /// What the worker said about itself (`plugin/describe`), if anything.
+    #[must_use]
+    pub fn description(&self) -> Option<&Value> {
+        self.description.as_ref()
     }
 
     #[must_use]
@@ -219,13 +242,19 @@ impl Worker {
     }
 }
 
+struct Handshake {
+    init: InitializeResult,
+    description: Option<Value>,
+    routes: RoutesEnumerateResult,
+}
+
 async fn handshake(
     peer: &Peer,
     spec: &WorkerSpec,
     generation_id: &str,
     start: InstanceStartParams,
     media: bool,
-) -> Result<(InitializeResult, RoutesEnumerateResult), WorkerError> {
+) -> Result<Handshake, WorkerError> {
     let timeout = spec.startup_timeout;
     let mut caps = Map::new();
     caps.insert("secrets".into(), Value::Bool(!spec.allowed_secrets.is_empty()));
@@ -245,6 +274,22 @@ async fn handshake(
     peer.notify(methods::INITIALIZED, json!({}))
         .await
         .map_err(|e| WorkerError::Handshake { step: "initialized", error: e.into_rpc_error() })?;
+    // Optional for a worker: METHOD_NOT_FOUND means it has nothing to add.
+    let optional = |r: Result<Value, RpcError>| match r {
+        Err(e) if e.code == error_codes::METHOD_NOT_FOUND => Ok(None),
+        other => other.map(Some),
+    };
+    let description = match optional(call(peer, methods::PLUGIN_DESCRIBE, &Value::Null, timeout).await) {
+        Ok(d) => d.filter(Value::is_object),
+        Err(e) => {
+            // Metadata only: a worker that cannot describe itself still runs.
+            tracing::debug!(instance = %spec.instance_id, error = %e, "plugin/describe failed");
+            None
+        }
+    };
+    let validate = ConfigValidateParams { instance_id: start.instance_id.clone(), config: start.config.clone() };
+    optional(call(peer, methods::CONFIG_VALIDATE, &validate, timeout).await)
+        .map_err(|error| WorkerError::Handshake { step: "config/validate", error })?;
     let _: Value = call(peer, methods::INSTANCE_START, &start, timeout)
         .await
         .map_err(|error| WorkerError::Handshake { step: "instance/start", error })?;
@@ -252,7 +297,7 @@ async fn handshake(
         call(peer, methods::ROUTES_ENUMERATE, &InstanceRef { instance_id: spec.instance_id.clone() }, timeout)
             .await
             .map_err(|error| WorkerError::Handshake { step: "routes/enumerate", error })?;
-    Ok((init, routes))
+    Ok(Handshake { init, description, routes })
 }
 
 async fn call<P: Serialize, R: DeserializeOwned>(peer: &Peer, method: &'static str, params: &P, timeout: Duration) -> Result<R, RpcError> {
@@ -264,6 +309,9 @@ async fn call<P: Serialize, R: DeserializeOwned>(peer: &Peer, method: &'static s
 fn decode<R: DeserializeOwned>(method: &str, raw: Value) -> Result<R, RpcError> {
     serde_json::from_value(raw).map_err(|e| RpcError::internal(format!("malformed {method} result from worker: {e}")))
 }
+
+/// The longest `request/progress` message passed on, in bytes.
+const MAX_PROGRESS_MESSAGE: usize = 1000;
 
 /// Handles calls a worker makes to the host.
 struct HostHandler {
@@ -380,6 +428,23 @@ impl Handler for HostHandler {
                     instance_id: change.instance_id.clone(),
                     generation_id: self.generation_id.clone(),
                     change,
+                }),
+            methods::REQUEST_PROGRESS => serde_json::from_value::<RequestProgress>(params)
+                .ok()
+                .filter(|p| self.check_binding(&p.instance_id).is_ok())
+                .map(|mut progress| {
+                    // Bounded, whatever the worker sends.
+                    progress.fraction = progress.fraction.filter(|f| f.is_finite()).map(|f| f.clamp(0.0, 1.0));
+                    if let Some(m) = progress.message.as_mut()
+                        && m.len() > MAX_PROGRESS_MESSAGE
+                    {
+                        let mut end = MAX_PROGRESS_MESSAGE;
+                        while !m.is_char_boundary(end) {
+                            end -= 1;
+                        }
+                        m.truncate(end);
+                    }
+                    WorkerEvent::Progress { instance_id: progress.instance_id.clone(), generation_id: self.generation_id.clone(), progress }
                 }),
             _ => None,
         };

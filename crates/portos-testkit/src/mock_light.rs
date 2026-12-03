@@ -20,6 +20,8 @@ use serde_json::{Map, Value, json};
 /// light publishes with `message/publish` after each command; a refusal
 /// fails the command). While a file `unhealthy` exists in the data
 /// directory, `instance/health` reports `degraded` with its text.
+/// `config/validate` refuses two lights with one ID; a delayed command
+/// reports `request/progress` before it waits.
 #[derive(Default)]
 pub struct MockLight {
     state: Mutex<Option<Started>>,
@@ -57,6 +59,16 @@ impl MockLight {
 }
 
 impl Plugin for MockLight {
+    async fn validate_config(&self, config: &Value) -> Result<(), RpcError> {
+        let mut seen = std::collections::BTreeSet::new();
+        for id in config.get("lights").and_then(Value::as_array).into_iter().flatten().filter_map(|l| l.get("id")?.as_str()) {
+            if !seen.insert(id) {
+                return Err(RpcError::new(error_codes::INVALID_CONFIG, format!("two lights have the ID {id:?}")));
+            }
+        }
+        Ok(())
+    }
+
     async fn start(&self, ctx: Context, params: InstanceStartParams) -> Result<(), RpcError> {
         let cfg = &params.config;
         if cfg.get("fail_start").and_then(Value::as_bool) == Some(true) {
@@ -104,8 +116,9 @@ impl Plugin for MockLight {
     }
 
     async fn dispatch(&self, params: DispatchParams) -> Result<DispatchResult, RpcError> {
-        let (delay, exit) = self.with(|s| Ok((s.delay, s.exit_on_dispatch)))?;
+        let (delay, exit, ctx) = self.with(|s| Ok((s.delay, s.exit_on_dispatch, s.ctx.clone())))?;
         if !delay.is_zero() {
+            ctx.progress(Some("waiting"), Some(0.0)).await;
             tokio::time::sleep(delay).await;
         }
         if exit {

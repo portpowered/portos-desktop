@@ -15,6 +15,7 @@ The SDK uses only the standard library and mirrors the Rust SDK
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import hashlib
 import json
 import os
@@ -69,6 +70,12 @@ _TYPE_NAMES = {
 }
 
 # Methods that act on the started instance and must name it.
+# The request being handled, and its dispatchId for message/dispatch, for
+# Context.progress. Each request runs in its own task, so these are per
+# request.
+_CURRENT_REQUEST: "contextvars.ContextVar[Any]" = contextvars.ContextVar("portos_request", default=None)
+_CURRENT_DISPATCH: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar("portos_dispatch", default=None)
+
 _BOUND_METHODS = {"instance/stop", "instance/health", "routes/enumerate", "attributes/query", "message/dispatch"}
 
 
@@ -202,6 +209,25 @@ class Context:
             {"instanceId": self.instance_id, "nativeId": native_id, "revision": revision, "attributes": attributes},
         )
 
+    async def progress(self, message: Optional[str] = None, fraction: Optional[float] = None) -> None:
+        """Tells the host how the request being handled is going
+        (``request/progress``): a short ``message`` and how much is done as
+        a ``fraction`` from 0 to 1. Best effort, and only from the task that
+        handles the request (such as a message handler); elsewhere it does
+        nothing. It changes no deadline."""
+        request_id = _CURRENT_REQUEST.get()
+        if request_id is None:
+            return
+        params: Dict[str, Any] = {"instanceId": self.instance_id, "id": request_id}
+        dispatch_id = _CURRENT_DISPATCH.get()
+        if dispatch_id is not None:
+            params["dispatchId"] = dispatch_id
+        if message is not None:
+            params["message"] = message
+        if fraction is not None:
+            params["fraction"] = fraction
+        self._conn.notify("request/progress", params)
+
     async def routes_changed(self, revision: int) -> None:
         """Tells the host to enumerate routes again."""
         self._conn.notify("routes/changed", {"instanceId": self.instance_id, "revision": revision})
@@ -230,6 +256,11 @@ class Instance:
     """
 
     routes_revision = 1
+
+    async def validate_config(self, config: Dict[str, Any]) -> None:
+        """Checks settings beyond what ``config.schema.json`` can say, before
+        :meth:`start`. Must not change anything; raise ``RpcError(INVALID_CONFIG,
+        ...)`` to refuse them. The default accepts all."""
 
     async def start(self, ctx: Context, config: Dict[str, Any]) -> None:
         """Prepares the instance. Return only once routes can be enumerated."""
@@ -404,6 +435,10 @@ class _Worker:
 
     async def _request(self, frame: Dict[str, Any]) -> None:
         request_id = frame.get("id")
+        _CURRENT_REQUEST.set(request_id)
+        params = frame.get("params")
+        if frame.get("method") == "message/dispatch" and isinstance(params, dict) and isinstance(params.get("dispatchId"), str):
+            _CURRENT_DISPATCH.set(params["dispatchId"])
         try:
             result = await self._call(str(frame.get("method")), frame.get("params") or {})
             self.conn.send({"jsonrpc": "2.0", "id": request_id, "result": result})
@@ -435,7 +470,10 @@ class _Worker:
             self.host_media = (params.get("hostCapabilities") or {}).get("media") is True
             return {"protocolVersion": PROTOCOL_VERSION, "pluginVersion": self.version}
         if method == "plugin/describe":
-            return {"pluginVersion": self.version}
+            return {"pluginVersion": self.version, "sdk": "python"}
+        if method == "config/validate":
+            await self.instance.validate_config(params.get("config") or {})
+            return {}
         if method == "instance/start":
             instance_id = params["instanceId"]
             if self.instance_id is not None and self.instance_id != instance_id:

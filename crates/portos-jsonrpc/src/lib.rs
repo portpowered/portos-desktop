@@ -22,4 +22,4 @@ mod peer;
 
 pub use frame::{FrameError, read_frame};
 pub use message::{ErrorCode, Id, Incoming, RpcError, error_codes};
-pub use peer::{BoxFuture, CallError, Handler, Limits, NoopHandler, Peer, PeerHandle};
+pub use peer::{BoxFuture, CallError, Handler, Limits, NoopHandler, Peer, PeerHandle, current_request_id};

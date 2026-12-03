@@ -66,6 +66,33 @@ pub struct InstanceRef {
     pub instance_id: String,
 }
 
+/// `config/validate`: settings the host has checked against the plugin's
+/// schema, for the plugin's own checks before `instance/start`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigValidateParams {
+    pub instance_id: String,
+    pub config: Value,
+}
+
+/// `request/progress` from a worker: how a request the host sent it is
+/// going. Best effort; it changes no deadline.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestProgress {
+    pub instance_id: String,
+    /// The JSON-RPC `id` of the request it is about.
+    pub id: Value,
+    /// For a `message/dispatch`, its `dispatchId`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatch_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// How much is done, from 0 to 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fraction: Option<f64>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum HealthStatus {

@@ -116,12 +116,43 @@ class ProtocolTests(unittest.TestCase):
         self.assertIsNone(w.call("shutdown")["result"])
         self.assertEqual(w.proc.wait(10), 0)
 
+    def test_describe_validate_and_progress(self):
+        w = Worker(self)
+        init = w.call("initialize", {"supportedProtocolVersions": [1], "hostVersion": "test", "generationId": "g1"})
+        self.assertEqual(init["result"]["protocolVersion"], 1, init)
+        self.assertEqual(w.call("plugin/describe")["result"], {"pluginVersion": "0.1.0", "sdk": "python"})
+        twins = {"lights": [{"id": "a", "name": "A"}, {"id": "a", "name": "B"}]}
+        refused = w.call("config/validate", {"instanceId": "lights", "config": twins})
+        self.assertEqual(refused["error"]["code"], -32008, refused)
+        self.assertIn("two lights", refused["error"]["message"])
+        self.assertEqual(w.call("config/validate", {"instanceId": "lights", "config": {}})["result"], {})
+        started = w.call(
+            "instance/start",
+            {"instanceId": "lights", "configRevision": "sha256:x", "dataDirectory": str(w.data), "config": {"dispatch_delay_ms": 10}},
+        )
+        self.assertEqual(started["result"], {})
+        w.notifications.clear()
+        self.assertEqual(w.call("message/dispatch", dispatch("turn-off"))["result"], {"outcome": "completed"})
+        progress = [n for n in w.notifications if n.get("method") == "request/progress"]
+        self.assertEqual(
+            progress,
+            [
+                {
+                    "jsonrpc": "2.0",
+                    "method": "request/progress",
+                    "params": {"instanceId": "lights", "id": w.next_id, "dispatchId": "d1", "message": "waiting", "fraction": 0.0},
+                }
+            ],
+        )
+
     def test_a_cancelled_request_is_answered_and_the_worker_goes_on(self):
         w = Worker(self)
         w.start({"dispatch_delay_ms": 60000})
         w.send_raw(json.dumps({"jsonrpc": "2.0", "id": "host:7", "method": "message/dispatch", "params": dispatch("turn-off")}).encode() + b"\n")
         w.send_raw(json.dumps({"jsonrpc": "2.0", "method": "request/cancel", "params": {"id": "host:7"}}).encode() + b"\n")
         frame = w.read()
+        while "id" not in frame:  # request/progress before it waits
+            frame = w.read()
         self.assertEqual(frame["id"], "host:7", frame)
         self.assertEqual(frame["error"]["code"], -32004, frame)
         # Unknown IDs and malformed cancels are ignored.

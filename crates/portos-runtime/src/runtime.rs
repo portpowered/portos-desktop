@@ -55,6 +55,9 @@ pub struct InstanceInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
     pub revision: String,
+    /// What the running worker said about itself (`plugin/describe`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugin_description: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -737,7 +740,9 @@ impl Runtime {
             }
         }
         for (id, r) in records.iter() {
-            out.insert(id.clone(), info(&r.desired, r.status, r.generation.clone(), r.routes.len(), r.last_error.clone()));
+            let mut i = info(&r.desired, r.status, r.generation.clone(), r.routes.len(), r.last_error.clone());
+            i.plugin_description = r.worker.as_ref().and_then(|w| w.description().cloned());
+            out.insert(id.clone(), i);
         }
         out.into_values().collect()
     }
@@ -1097,6 +1102,22 @@ impl Runtime {
                     }
                 }
             }
+            WorkerEvent::Progress { instance_id, generation_id, progress } => {
+                let current = self.records.read().await.get(&instance_id).is_some_and(|r| r.generation.as_deref() == Some(&generation_id));
+                if current {
+                    let mut event = json!({"type": "progress", "instance": instance_id, "request": progress.id});
+                    for (key, value) in [
+                        ("dispatchId", progress.dispatch_id.map(Value::from)),
+                        ("message", progress.message.map(Value::from)),
+                        ("fraction", progress.fraction.map(Value::from)),
+                    ] {
+                        if let Some(value) = value {
+                            event[key] = value;
+                        }
+                    }
+                    self.emit(event);
+                }
+            }
             WorkerEvent::Exited { instance_id, generation_id } => self.on_exit(&instance_id, &generation_id).await,
         }
     }
@@ -1273,6 +1294,7 @@ fn info(
         routes,
         last_error,
         revision: inst.revision.clone(),
+        plugin_description: None,
     }
 }
 

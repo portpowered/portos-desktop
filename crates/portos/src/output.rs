@@ -115,6 +115,11 @@ impl Out {
             "apply" => format!("apply: {} change(s), {} failed", e["changes"], e["failed"]),
             "attributes" => format!("attributes {} {}", s(&e["route"]), e["attributes"]),
             "routes" => format!("routes of {} changed", s(&e["instance"])),
+            "progress" => {
+                let done = e["fraction"].as_f64().map_or_else(String::new, |f| format!(" {:.0}%", f * 100.0));
+                let message = e["message"].as_str().map_or_else(String::new, |m| format!(" {m}"));
+                format!("progress {} {}{done}{message}", s(&e["instance"]), e["dispatchId"].as_str().unwrap_or_else(|| s(&e["request"])))
+            }
             "gap" => format!("gap: {} event(s) missed", e["missed"]),
             other => format!("{other} {e}"),
         };

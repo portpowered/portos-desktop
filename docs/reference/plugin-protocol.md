@@ -18,8 +18,8 @@ The protocol version is `1`. The host refuses a worker that answers `initialize`
 
 1. The host sends `initialize`; the worker answers with its protocol version.
 2. The host sends the `initialized` notification.
-3. The host sends `instance/start` with the instance's settings, then `routes/enumerate`. Both must answer within the manifest's `execution.startup_timeout_ms`.
-4. The instance is running. The host sends `message/dispatch` and `attributes/query`. The worker sends `routes/changed` and `attributes/changed`, and may ask for `secret/get`, `media/create` and `media/commit`.
+3. The host sends `plugin/describe`, then `config/validate` with the instance's settings, then `instance/start`, then `routes/enumerate`. Each must answer within the manifest's `execution.startup_timeout_ms`.
+4. The instance is running. The host sends `message/dispatch` and `attributes/query`. The worker sends `routes/changed`, `attributes/changed` and `request/progress`, and may ask for `secret/get`, `media/create` and `media/commit`.
 5. To stop, the host sends `instance/stop`, then `shutdown`, then closes stdin. A worker that has not exited within `execution.shutdown_timeout_ms` is killed.
 
 A worker that exits while a command is running makes that command `OUTCOME_UNKNOWN`. The host restarts the worker with backoff, never replaying the command.
@@ -51,11 +51,22 @@ Host → worker, notification, no params. Sent after a successful `initialize`.
 
 ### `plugin/describe`
 
-Host → worker, request, no params. Answered by the Rust SDK with the plugin's metadata. The host does not send it yet.
+Host → worker, request, no params. The worker says what it is, as an object of its choosing. The host keeps the answer while the worker runs and lists it as the instance's `pluginDescription` (`instances/list`, `portos instances --json`); it is informational and nothing depends on it. An error, or an answer that is not an object, is ignored. The SDKs answer:
+
+| Result field | Type | Meaning |
+|---|---|---|
+| `pluginVersion` | string | The plugin's version. |
+| `sdk` | string | `rust` or `python`. |
+| `sdkVersion` | string, optional | The Rust SDK's version. |
 
 ### `config/validate`
 
-Host → worker, request. Reserved: settings are checked against the plugin's `config.schema.json` by the host, so the host does not send it.
+Host → worker, request, before `instance/start`. The host has already checked the settings against the plugin's `config.schema.json`; this is for checks a schema cannot make, such as two lights with one ID. It must not change anything. Answer `{}` to accept them, or `INVALID_CONFIG` with the reason to refuse them: the instance is not started, and shows as `degraded` with that reason until its settings change. `METHOD_NOT_FOUND` counts as accepting, so a worker without the method needs nothing. The SDKs call the plugin's `validate_config`, which accepts everything unless the plugin overrides it.
+
+| Params field | Type | Meaning |
+|---|---|---|
+| `instanceId` | string | The instance this worker serves. |
+| `config` | object | The settings `instance/start` will get. |
 
 ### `instance/start`
 
@@ -178,7 +189,17 @@ The host sends it when a request to the worker times out, such as a `message/dis
 
 ### `request/progress`
 
-Either direction, notification. Reserved; neither side sends it yet.
+Worker → host, notification: how a request the host sent is going, such as a slow `message/dispatch`. Best effort: it changes no deadline, and the host may drop it. The host passes it to local event subscribers as a `progress` event (`events/subscribe`, `portos events`). Progress from a replaced worker, for another instance, or that is not well formed is ignored. Messages longer than 1000 bytes are cut; fractions are clamped to 0..1.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `instanceId` | string | The worker's instance. |
+| `id` | string or number | The `id` of the request it is about. |
+| `dispatchId` | string, optional | For `message/dispatch`, its `dispatchId`. |
+| `message` | string, optional | A short description, such as `waiting for the device`. |
+| `fraction` | number, optional | How much is done, from 0 to 1. |
+
+The SDKs send it with `Context::progress` (Rust) and `ctx.progress` (Python), from the code that handles the request; they fill in `id` and `dispatchId`. The host does not send it.
 
 ### `secret/get`
 
