@@ -340,10 +340,11 @@ Find, inspect and control devices
 Usage: portos devices [OPTIONS] <COMMAND>
 
 Commands:
-  list     List devices (routes)
-  show     Read a device's current attributes
-  control  Send a capability message, e.g. `portos devices control "Living room" power turn-off`
-  help     Print this message or the help of the given subcommand(s)
+  list      List devices (routes)
+  show      Read a device's current attributes
+  control   Send a capability message, e.g. `portos devices control "Living room" power turn-off`
+  commands  Show the daemon's recent commands and how each went, or one of them
+  help      Print this message or the help of the given subcommand(s)
 
 Options:
       --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
@@ -404,6 +405,23 @@ Options:
       --timeout-ms <TIMEOUT_MS>  Dispatch timeout in milliseconds
       --json                     Print machine-readable JSON
   -h, --help                     Print help
+```
+
+## `portos devices commands`
+
+```text
+Show the daemon's recent commands and how each went, or one of them
+
+Usage: portos devices commands [OPTIONS] [DISPATCH_ID]
+
+Arguments:
+  [DISPATCH_ID]  A command's dispatch ID, as `devices control --json` prints it
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
 ```
 
 ## `portos plugin`

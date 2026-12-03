@@ -137,6 +137,7 @@ The full `--help` text of every command is in the [CLI reference](../reference/c
 | `portos devices list [--query Q] [--interface I]` | Devices (routes). `--query` matches a name or ID substring; `--interface` filters, e.g. `power`. |
 | `portos devices show <TARGET>` | A device's current attributes. |
 | `portos devices control <TARGET> <CAPABILITY> <MESSAGE> [--body JSON] [--timeout-ms N]` | Sends a capability message, e.g. `portos devices control "Living room" power turn-off`. |
+| `portos devices commands [<DISPATCH_ID>]` | The daemon's last 256 commands, newest first, or the one with that dispatch ID (`devices control --json` prints it): its device, message, state (`running`, `completed`, `accepted`, `failed` or `outcomeUnknown`), error and the plugin's progress. Needs a running daemon (exit code 4 without one); an unknown ID exits 7. |
 | `portos plugin list` | Installed plugin releases. |
 | `portos plugin install --from <DIR> [--force]` | Installs a release; `--force` replaces the same version. |
 | `portos plugin remove <id> <version>` | Removes an installed release. Refused (exit code 7) while any instance file names it, even one not applied yet or not valid; remove those instances or move them to another version first. A file it cannot read is exit code 3. The last known good configuration may still name the release until the next apply. |

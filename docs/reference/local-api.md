@@ -42,6 +42,7 @@ This page is written by hand. A drift test (`crates/portos/tests/docs.rs`) fails
 | `endpoints/get` | `{target}` | `{route}` |
 | `attributes/query` | `{target}` | `{route, attributes}` |
 | `message/dispatch` | `{target, message: "power/turn-off[@1.0]", body?, timeoutMs?, origin?}` | dispatch outcome |
+| `messages/status` | `{dispatchId?}` | With `dispatchId`, that command; without, `{messages}`, the last 256 commands newest first. Each is `{dispatchId, route, routeName, instance, message, origin, state, startedAt, finishedAt?, error?, progress?}`: `message` is the header (`namespace`, `name`, `version`), `origin` is `local`, `mcp` or `cloud`, and `state` is `running`, `completed`, `accepted`, `failed` (it did not happen; safe to retry) or `outcomeUnknown` (it may have happened, including when the caller stopped waiting). `progress` is the plugin's last report for a running command, `{message?, fraction?}`. Kept in memory only, so a one-shot runtime or a restarted daemon has none. `NOT_FOUND` for an ID that is not among them |
 | `media/get` | `{mediaId}` (the ID or its `portos-media:` URL) | `{mediaId, mimeType, byteLength, sha256, url, expiresAt, data}` with `data` in base64. A plugin returns a `portos-media:` URL instead of inline data when asked for `responseFormat: "URL"`, for example `snapshot/get-snapshot`. Objects live in the home's `private/media/` for 15 minutes and only as long as the runtime that stored them; `NOT_FOUND` once expired, after a restart, or when the instance was removed |
 | `cloud/status` | — | `{linked, state}`, and `scope` and `accessTokenExpiresAt` when linked. While a `cloud/link` waits for approval, `state` is `linking` with the same fields `cloud/link` returned; after a link failed, `lastLinkError` is the error. On a daemon or embedded app-server, a linked home also has `connection`: `online`, `connecting`, `offline`, `disabled`, `refused` or `revoked` |
 | `cloud/unlink` | — | `{linked: false, wasLinked, revokedAtServer}`; `revokedAtServer` is `true` only when Port OS Cloud confirmed the revocation. A link still waiting for approval is abandoned first |
@@ -51,7 +52,7 @@ This page is written by hand. A drift test (`crates/portos/tests/docs.rs`) fails
 
 `origin` may be `"local"` (the default) or `"mcp"`. Use `"mcp"` when you forward requests from an AI assistant, so the MCP policy applies. A client can never claim the cloud origin.
 
-Unknown params fields are errors for `media/get`, `cloud/publication/update` and the `instances/*` (other than `instances/list`), `plugins/install`, `plugins/versions`, `plugins/remove`, `events/subscribe`, `events/unsubscribe`, `logs/subscribe` and `logs/unsubscribe` methods; other methods ignore them.
+Unknown params fields are errors for `media/get`, `cloud/publication/update` and the `instances/*` (other than `instances/list`), `plugins/install`, `plugins/versions`, `plugins/remove`, `events/subscribe`, `events/unsubscribe`, `logs/subscribe`, `logs/unsubscribe` and `messages/status` methods; other methods ignore them.
 
 ## Events
 

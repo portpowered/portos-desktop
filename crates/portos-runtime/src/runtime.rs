@@ -1,7 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use portos_config::model::{LifecycleMode, PortosConfig, RestartPolicy};
 use portos_config::{Action, ConfigIssues, DesiredInstance, DesiredState, Home, ObservedInstance, Plan, load_snapshot, plan};
@@ -92,6 +92,59 @@ pub struct DispatchReport {
     pub response: Option<Message>,
 }
 
+/// Where one command (`message/dispatch`) is, for `messages/status`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandStatus {
+    pub dispatch_id: String,
+    /// The route's local route ID.
+    pub route: String,
+    pub route_name: String,
+    pub instance: String,
+    /// The message's `header`: `namespace`, `name`, `version`.
+    pub message: Value,
+    /// `local`, `mcp` or `cloud`.
+    pub origin: &'static str,
+    /// `running`, `completed`, `accepted`, `failed` (retry-safe: it did not
+    /// happen) or `outcomeUnknown` (it may have happened).
+    pub state: &'static str,
+    pub started_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<RpcError>,
+    /// The plugin's last `request/progress` for it: `{message?, fraction?}`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress: Option<Value>,
+}
+
+/// Commands `messages/status` remembers, newest first.
+pub const RECENT_COMMANDS: usize = 256;
+
+fn now_rfc3339() -> String {
+    portos_computer_use::encode::rfc3339(SystemTime::now())
+}
+
+/// Marks a command `outcomeUnknown` if its dispatch stops before it ends,
+/// such as when the caller goes away mid-command.
+struct CommandGuard<'a> {
+    rt: &'a Runtime,
+    dispatch_id: String,
+    finished: bool,
+}
+
+impl Drop for CommandGuard<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.rt.update_command(&self.dispatch_id, |c| {
+                c.state = "outcomeUnknown";
+                c.finished_at = Some(now_rfc3339());
+                c.error = Some(RpcError::new(error_codes::OUTCOME_UNKNOWN, "the caller stopped waiting for the command"));
+            });
+        }
+    }
+}
+
 /// Attribute values of a route of an instance shared with Port OS Cloud
 /// (`[cloud] publish`), for the device client to send on (architecture
 /// plan §8). Routes of instances that are not shared never appear here.
@@ -143,6 +196,8 @@ pub struct Runtime {
     /// Local events (`events/subscribe`), each with the next `seq`.
     local_events: std::sync::Mutex<u64>,
     local_tx: broadcast::Sender<Value>,
+    /// The last [`RECENT_COMMANDS`] commands, newest first.
+    commands: std::sync::Mutex<VecDeque<CommandStatus>>,
     /// The instance statuses last sent as `instance` events.
     reported: Mutex<BTreeMap<String, (InstanceStatus, Option<String>)>>,
     shutting_down: AtomicBool,
@@ -196,6 +251,7 @@ impl Runtime {
             shared_tx: broadcast::channel(256).0,
             local_events: std::sync::Mutex::new(0),
             local_tx: broadcast::channel(LOCAL_EVENT_BUFFER).0,
+            commands: std::sync::Mutex::new(VecDeque::new()),
             reported: Mutex::new(BTreeMap::new()),
             shutting_down: AtomicBool::new(false),
             known_good: AtomicBool::new(false),
@@ -984,11 +1040,82 @@ impl Runtime {
             message,
         };
         tracing::info!(route = %route.local_route_id, %dispatch_id, ?origin, "dispatch");
-        let worker = self.acquire(&route).await?;
-        let result = worker.dispatch(params).await;
-        self.release(&route.instance_id).await;
+        self.track_command(CommandStatus {
+            dispatch_id: dispatch_id.clone(),
+            route: route.local_route_id.clone(),
+            route_name: route.display_name.clone(),
+            instance: route.instance_id.clone(),
+            message: serde_json::to_value(&params.message.header).unwrap_or(Value::Null),
+            origin: match origin {
+                Origin::Local => "local",
+                Origin::Mcp => "mcp",
+                Origin::Cloud => "cloud",
+            },
+            state: "running",
+            started_at: now_rfc3339(),
+            finished_at: None,
+            error: None,
+            progress: None,
+        });
+        let mut guard = CommandGuard { rt: self, dispatch_id: dispatch_id.clone(), finished: false };
+        let result = match self.acquire(&route).await {
+            Ok(worker) => {
+                let result = worker.dispatch(params).await;
+                self.release(&route.instance_id).await;
+                result
+            }
+            Err(e) => Err(e),
+        };
+        guard.finished = true;
+        self.update_command(&dispatch_id, |c| {
+            c.finished_at = Some(now_rfc3339());
+            match &result {
+                Ok(r) => {
+                    c.state = match r.outcome {
+                        Outcome::Completed => "completed",
+                        Outcome::Accepted => "accepted",
+                    };
+                }
+                Err(e) => {
+                    c.state = if e.code == error_codes::OUTCOME_UNKNOWN { "outcomeUnknown" } else { "failed" };
+                    c.error = Some(e.clone());
+                }
+            }
+        });
         let result = result?;
         Ok(DispatchReport { dispatch_id, route, outcome: result.outcome, response: result.response })
+    }
+
+    /// The command with this dispatch ID, if it is one of the last
+    /// [`RECENT_COMMANDS`].
+    #[must_use]
+    pub fn command_status(&self, dispatch_id: &str) -> Option<CommandStatus> {
+        self.lock_commands().iter().find(|c| c.dispatch_id == dispatch_id).cloned()
+    }
+
+    /// The last [`RECENT_COMMANDS`] commands, running or ended, newest first.
+    #[must_use]
+    pub fn recent_commands(&self) -> Vec<CommandStatus> {
+        self.lock_commands().iter().cloned().collect()
+    }
+
+    fn lock_commands(&self) -> std::sync::MutexGuard<'_, VecDeque<CommandStatus>> {
+        match self.commands.lock() {
+            Ok(c) => c,
+            Err(p) => p.into_inner(),
+        }
+    }
+
+    fn track_command(&self, status: CommandStatus) {
+        let mut commands = self.lock_commands();
+        commands.push_front(status);
+        commands.truncate(RECENT_COMMANDS);
+    }
+
+    fn update_command(&self, dispatch_id: &str, f: impl FnOnce(&mut CommandStatus)) {
+        if let Some(c) = self.lock_commands().iter_mut().find(|c| c.dispatch_id == dispatch_id) {
+            f(c);
+        }
     }
 
     async fn check_policy(&self, route: &Route, desktop: bool, published: bool, origin: Origin) -> Result<(), RpcError> {
@@ -1105,6 +1232,20 @@ impl Runtime {
             WorkerEvent::Progress { instance_id, generation_id, progress } => {
                 let current = self.records.read().await.get(&instance_id).is_some_and(|r| r.generation.as_deref() == Some(&generation_id));
                 if current {
+                    if let Some(dispatch_id) = &progress.dispatch_id {
+                        let mut latest = json!({});
+                        if let Some(m) = &progress.message {
+                            latest["message"] = json!(m);
+                        }
+                        if let Some(f) = progress.fraction {
+                            latest["fraction"] = json!(f);
+                        }
+                        self.update_command(dispatch_id, |c| {
+                            if c.instance == instance_id && c.state == "running" {
+                                c.progress = Some(latest);
+                            }
+                        });
+                    }
                     let mut event = json!({"type": "progress", "instance": instance_id, "request": progress.id});
                     for (key, value) in [
                         ("dispatchId", progress.dispatch_id.map(Value::from)),

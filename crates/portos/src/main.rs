@@ -219,6 +219,11 @@ pub enum DevicesCmd {
         #[arg(long)]
         timeout_ms: Option<u64>,
     },
+    /// Show the daemon's recent commands and how each went, or one of them.
+    Commands {
+        /// A command's dispatch ID, as `devices control --json` prints it.
+        dispatch_id: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]

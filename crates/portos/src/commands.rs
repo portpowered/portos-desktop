@@ -76,6 +76,19 @@ pub async fn run(cli: Cli) -> Result<(), Failure> {
             }));
             one_shot(&home, ne, need, "message/dispatch", params, |v, _| out.dispatch(v)).await
         }
+        Command::Devices(DevicesCmd::Commands { dispatch_id }) => {
+            let client = Client::connect(&home, true, Need::Nothing).await.map_err(|f| {
+                if f.code == exit::NO_DAEMON {
+                    Failure::new(exit::NO_DAEMON, "no daemon is running; only a daemon keeps its recent commands")
+                } else {
+                    f
+                }
+            })?;
+            let r = client.call("messages/status", strip_nulls(json!({"dispatchId": dispatch_id}))).await;
+            client.close().await;
+            out.commands(&r?);
+            Ok(())
+        }
         Command::Plugin(PluginCmd::List) => {
             out.plugins(&portos_config::installed_plugins(&home));
             Ok(())

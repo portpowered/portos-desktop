@@ -217,6 +217,7 @@ impl LocalApi {
                 };
                 Ok(json!(rt.dispatch(&p.target, mref, body, origin, p.timeout_ms).await?))
             }
+            "messages/status" => message_status(rt, params),
             m if m.starts_with("cloud/") => self.cloud(m, params).await,
             // A media object a worker stored (`portos-media:<id>` in a
             // `MediaContent` with `responseFormat: URL`).
@@ -586,6 +587,25 @@ struct MediaGetParams {
 struct PublicationParams {
     instance: String,
     publish: bool,
+}
+
+/// `messages/status`: the commands the runtime ran lately, or one of them.
+fn message_status(rt: &Runtime, params: Value) -> Result<Value, RpcError> {
+    let p: MessageStatusParams = parse(params)?;
+    match p.dispatch_id {
+        Some(id) => rt
+            .command_status(&id)
+            .map(|c| json!(c))
+            .ok_or_else(|| RpcError::new(error_codes::NOT_FOUND, format!("no recent command has the dispatch ID {id:?}"))),
+        None => Ok(json!({"messages": rt.recent_commands()})),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MessageStatusParams {
+    #[serde(default)]
+    dispatch_id: Option<String>,
 }
 
 #[derive(Deserialize)]

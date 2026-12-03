@@ -227,6 +227,77 @@ async fn progress_from_a_worker_is_a_local_event() {
     }
 }
 
+/// `messages/status`: each command is kept with how it went, newest
+/// first, with the plugin's progress while it runs.
+#[tokio::test]
+async fn recent_commands_are_kept_with_their_state() {
+    let e = env();
+    e.th.add_mock_instance("lights", "").add_mock_instance("slow", "[config]\ndispatch_delay_ms = 60000\n");
+    assert!(e.rt.reconcile(None).await.unwrap().all_ok());
+    let done = e.rt.dispatch("lights/kitchen", off(), json!({}), Origin::Mcp, None).await.unwrap();
+    let c = e.rt.command_status(&done.dispatch_id).unwrap();
+    assert_eq!((c.state, c.origin, c.route_name.as_str()), ("completed", "mcp", "Kitchen"));
+    assert!(c.finished_at.is_some() && c.error.is_none());
+    assert_eq!(c.message["name"], "turn-off");
+
+    // Running, with the plugin's progress.
+    let (mut rx, _) = e.rt.subscribe_events();
+    let rt = e.rt.clone();
+    let slow = tokio::spawn(async move { rt.dispatch("slow/kitchen", off(), json!({}), Origin::Local, Some(60_000)).await });
+    let id = loop {
+        let event = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.expect("an event in time").unwrap();
+        if event["type"] == "progress" {
+            break event["dispatchId"].as_str().unwrap().to_owned();
+        }
+    };
+    let c = e.rt.command_status(&id).unwrap();
+    assert_eq!(c.state, "running");
+    assert_eq!(c.progress, Some(json!({"message": "waiting", "fraction": 0.0})));
+    let recent: Vec<String> = e.rt.recent_commands().into_iter().map(|c| c.dispatch_id).collect();
+    assert_eq!(recent, [id.clone(), done.dispatch_id.clone()]);
+
+    // The caller gives up: it may still happen.
+    slow.abort();
+    let _ = slow.await;
+    let c = e.rt.command_status(&id).unwrap();
+    assert_eq!(c.state, "outcomeUnknown");
+    assert_eq!(c.error.unwrap().kind(), Some("OUTCOME_UNKNOWN"));
+
+    // Over the local API.
+    let api = LocalApi::new(e.rt.clone(), CancellationToken::new());
+    let all = api.call("messages/status", Value::Null).await.unwrap();
+    assert_eq!(all["messages"].as_array().unwrap().len(), 2, "{all}");
+    let one = api.call("messages/status", json!({"dispatchId": done.dispatch_id})).await.unwrap();
+    assert_eq!(one["state"], "completed", "{one}");
+    assert_eq!(one["routeName"], "Kitchen", "{one}");
+    let err = api.call("messages/status", json!({"dispatchId": "dispatch-nope"})).await.unwrap_err();
+    assert_eq!(err.kind(), Some("NOT_FOUND"));
+    let err = api.call("messages/status", json!({"id": "x"})).await.unwrap_err();
+    assert_eq!(err.code, error_codes::INVALID_PARAMS, "{err}");
+    tokio::time::timeout(Duration::from_secs(10), e.rt.shutdown()).await.expect("shutdown is bounded");
+}
+
+/// A worker that dies mid-command leaves it `outcomeUnknown`; the oldest
+/// commands make way for new ones.
+#[tokio::test]
+async fn a_lost_command_is_outcome_unknown_and_old_ones_are_dropped() {
+    let e = env();
+    e.th.add_mock_instance("lights", "").add_mock_instance("crashy", "[config]\nexit_on_dispatch = true\n");
+    assert!(e.rt.reconcile(None).await.unwrap().all_ok());
+    let err = e.rt.dispatch("crashy/kitchen", off(), json!({}), Origin::Local, None).await.unwrap_err();
+    assert_eq!(err.kind(), Some("OUTCOME_UNKNOWN"));
+    let lost = e.rt.recent_commands().remove(0);
+    assert_eq!((lost.state, lost.instance.as_str()), ("outcomeUnknown", "crashy"));
+    for _ in 0..RECENT_COMMANDS {
+        e.rt.dispatch("lights/kitchen", off(), json!({}), Origin::Local, None).await.unwrap();
+    }
+    let recent = e.rt.recent_commands();
+    assert_eq!(recent.len(), RECENT_COMMANDS);
+    assert!(e.rt.command_status(&lost.dispatch_id).is_none());
+    assert!(recent.iter().all(|c| c.state == "completed"));
+    e.rt.shutdown().await;
+}
+
 #[tokio::test]
 async fn crash_is_outcome_unknown_then_restarts_with_backoff() {
     let e = env();

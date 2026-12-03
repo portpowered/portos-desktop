@@ -235,6 +235,37 @@ impl Out {
         }
     }
 
+    /// `messages/status`: the recent commands, or one.
+    pub fn commands(self, v: &Value) {
+        if self.json {
+            return self.print_json(v);
+        }
+        let one = [v.clone()];
+        let list = v["messages"].as_array().map_or(&one[..], Vec::as_slice);
+        if list.is_empty() {
+            return println!("No commands since the daemon started.");
+        }
+        for c in list {
+            let interface = s(&c["message"]["namespace"]).rsplit('/').next().unwrap_or_default();
+            let detail = if let Some(error) = c["error"]["message"].as_str() {
+                format!(" ({error})")
+            } else {
+                let done = c["progress"]["fraction"].as_f64().map_or_else(String::new, |f| format!(" {:.0}%", f * 100.0));
+                let message = c["progress"]["message"].as_str().map_or_else(String::new, |m| format!(" {m}"));
+                format!("{done}{message}")
+            };
+            println!(
+                "{}  {}  {}/{} {}{detail}  {}",
+                s(&c["dispatchId"]),
+                s(&c["routeName"]),
+                interface,
+                s(&c["message"]["name"]),
+                s(&c["state"]),
+                s(&c["startedAt"])
+            );
+        }
+    }
+
     pub fn valid(self, instances: &[String]) {
         if self.json {
             self.print_json(&json!({"valid": true, "instances": instances}));

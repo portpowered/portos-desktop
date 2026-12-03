@@ -521,6 +521,35 @@ mod tests {
         assert_eq!(kept.0.lock().unwrap().len(), 1);
     }
 
+    /// `request/progress` is passed on only for the worker's own instance
+    /// and when well formed, with its message and fraction bounded.
+    #[tokio::test]
+    async fn progress_is_bound_to_the_instance_and_bounded() {
+        let (events, mut rx) = mpsc::channel(8);
+        let h = HostHandler { events, ..handler() };
+        let (r, w) = tokio::io::duplex(64);
+        let peer = Peer::spawn(r, w, "test", Arc::new(portos_jsonrpc::NoopHandler), portos_jsonrpc::Limits::default());
+        // Two bytes a character, so the cut falls inside one.
+        let long = format!("x{}", "\u{e9}".repeat(MAX_PROGRESS_MESSAGE));
+        for params in [
+            json!({"instanceId": "b", "id": "host:1"}),
+            json!({"instanceId": "a"}),
+            json!({"instanceId": "a", "id": "host:1", "dispatchId": "d", "message": long, "fraction": 7.5}),
+            json!({"instanceId": "a", "id": 2, "fraction": -1}),
+        ] {
+            h.notification(peer.clone(), methods::REQUEST_PROGRESS.into(), params).await;
+        }
+        let Some(WorkerEvent::Progress { instance_id, generation_id, progress }) = rx.try_recv().ok() else { panic!("a progress event") };
+        assert_eq!((instance_id.as_str(), generation_id.as_str()), ("a", "gen-1"));
+        assert_eq!((progress.dispatch_id.as_deref(), progress.fraction), (Some("d"), Some(1.0)));
+        let message = progress.message.unwrap();
+        assert_eq!(message.len(), MAX_PROGRESS_MESSAGE - 1);
+        assert!(message.chars().skip(1).all(|c| c == '\u{e9}'));
+        let Some(WorkerEvent::Progress { progress, .. }) = rx.try_recv().ok() else { panic!("a second progress event") };
+        assert_eq!((progress.id, progress.fraction), (json!(2), Some(0.0)));
+        assert!(rx.try_recv().is_err(), "nothing for another instance or without an id");
+    }
+
     /// Records whose media calls reach the store.
     struct EchoMedia;
     impl MediaHost for EchoMedia {

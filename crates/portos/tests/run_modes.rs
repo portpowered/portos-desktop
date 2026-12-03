@@ -555,6 +555,28 @@ fn instances_are_created_updated_and_deleted_from_the_cli() {
     assert_eq!(run(h, &["instances", "delete", "porch"]).status.code(), Some(7));
 }
 
+/// `portos devices commands` shows what the daemon did lately.
+#[test]
+fn recent_commands_are_listed_by_the_daemon() {
+    let th = home_with_lights();
+    let h = th.home.root();
+    assert_eq!(run(h, &["devices", "commands"]).status.code(), Some(4), "needs a daemon");
+    let _daemon = start_daemon(h);
+    let o = run(h, &["--json", "devices", "control", "Kitchen", "power", "turn-off"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    let id = v["dispatchId"].as_str().unwrap().to_owned();
+    let o = run(h, &["--json", "devices", "commands"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["messages"][0]["dispatchId"], id.as_str(), "{v}");
+    assert_eq!(v["messages"][0]["state"], "completed", "{v}");
+    let o = run(h, &["devices", "commands", &id]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stdout(&o).contains("Kitchen  power/turn-off completed"), "{}", stdout(&o));
+    assert_eq!(run(h, &["devices", "commands", "dispatch-nope"]).status.code(), Some(7));
+}
+
 /// `portos events`: needs a daemon; prints instance changes as JSON lines.
 #[test]
 fn events_are_printed_as_they_happen() {
