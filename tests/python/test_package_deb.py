@@ -77,6 +77,12 @@ class DebTests(unittest.TestCase):
             self.assertEqual(info.mode, 0o755, f"{script} must be executable")
             self.assertTrue(body.startswith(b"#!/bin/sh\n"), script)
             self.assertNotIn(b"\r", body, f"{script} must have Unix line endings")
+        # Architecture plan §6: configuration in /etc/portos and the cache in
+        # /var/cache/portos, named by the home's layout.toml.
+        postinst = control["./postinst"][1].decode()
+        self.assertIn('config_dir = "%s"\\ncache_dir = "%s"\\n', postinst)
+        self.assertIn('[ ! -e "$HOME_DIR/config" ]', postinst, "an existing single-directory home keeps its layout")
+        self.assertIn("rm -rf /var/lib/portos /etc/portos /var/cache/portos", control["./postrm"][1].decode())
 
         data = read_tar_gz(members["data.tar.gz"])
         sums = dict(reversed(line.split("  ", 1)) for line in control["./md5sums"][1].decode().splitlines())
@@ -96,6 +102,8 @@ class DebTests(unittest.TestCase):
         unit = data["./usr/lib/systemd/system/portos.service"][1].decode()
         self.assertIn("User=portos", unit)
         self.assertIn("ExecStart=/usr/bin/portos daemon --home /var/lib/portos", unit)
+        self.assertIn("ReadWritePaths=-/etc/portos", unit, "ProtectSystem=full makes /etc read-only")
+        self.assertIn("CacheDirectory=portos", unit)
         for name, (info, _) in data.items():
             self.assertEqual((info.uid, info.gid, info.uname), (0, 0, "root"), name)
             self.assertFalse(name.startswith("./var/"), "the home is made by postinst, not shipped")

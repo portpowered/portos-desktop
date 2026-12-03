@@ -1,15 +1,29 @@
 #!/bin/sh
-# Creates the portos service user and its home, then starts the daemon.
-# On upgrade the daemon restarts on the new version; the home is kept.
+# Creates the portos service user and its directories, then starts the
+# daemon. On upgrade the daemon restarts on the new version; everything is
+# kept. Configuration goes in /etc/portos, state in /var/lib/portos and
+# the cache in /var/cache/portos (architecture plan §6), through the
+# home's layout.toml. A home that already has config/ keeps that layout.
 set -e
 
 HOME_DIR=/var/lib/portos
+CONFIG_DIR=/etc/portos
+CACHE_DIR=/var/cache/portos
 
 if [ "$1" = configure ]; then
     if ! getent passwd portos >/dev/null; then
         adduser --system --group --home "$HOME_DIR" --no-create-home --gecos "Port OS daemon" portos >/dev/null
     fi
     install -d -o portos -g portos -m 0750 "$HOME_DIR"
+    if [ ! -e "$HOME_DIR/layout.toml" ] && [ ! -e "$HOME_DIR/config" ]; then
+        printf '# Written by the portos package: configuration and cache live outside this home.\nconfig_dir = "%s"\ncache_dir = "%s"\n' \
+            "$CONFIG_DIR" "$CACHE_DIR" >"$HOME_DIR/layout.toml"
+        chmod 0644 "$HOME_DIR/layout.toml"
+    fi
+    if [ -e "$HOME_DIR/layout.toml" ]; then
+        # Only root can create them in /etc and /var/cache.
+        install -d -o portos -g portos -m 0750 "$CONFIG_DIR" "$CACHE_DIR"
+    fi
     runuser -u portos -- /usr/bin/portos --home "$HOME_DIR" init >/dev/null
     if [ -d /run/systemd/system ]; then
         systemctl daemon-reload

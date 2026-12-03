@@ -15,7 +15,7 @@ use crate::{
 };
 
 pub async fn run(cli: Cli) -> Result<(), Failure> {
-    let home = Home::resolve(cli.home.clone());
+    let home = Home::resolve(cli.home.clone()).map_err(exit::layout)?;
     let out = Out { json: cli.json };
     let ne = cli.no_ephemeral;
     match cli.command {

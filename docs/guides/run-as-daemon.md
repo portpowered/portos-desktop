@@ -69,8 +69,10 @@ systemctl status portos
 Installing it:
 
 - creates a system user and group, `portos`, with no login shell;
-- creates the home `/var/lib/portos`, readable only by `portos` (mode 0750), and runs `portos init` on it as that user;
-- enables and starts `portos.service`, which runs `portos daemon --home /var/lib/portos` as `portos` and restarts it after a crash. An upgrade restarts it on the new version and keeps the home.
+- creates the home `/var/lib/portos`, the configuration directory `/etc/portos` and the cache `/var/cache/portos`, each readable only by `portos` (mode 0750), writes the home's `layout.toml` that points at the other two, and runs `portos init` as that user;
+- enables and starts `portos.service`, which runs `portos daemon --home /var/lib/portos` as `portos` and restarts it after a crash. An upgrade restarts it on the new version and keeps all three.
+
+Edit the configuration in `/etc/portos` (`portos.toml` and `instances.d/`) as `portos`, for example with `sudo -u portos portos --home /var/lib/portos config apply` after a change.
 
 The computer-use plugin comes in `/usr/lib/portos/plugins/computer-use`. Run commands as the service user, on its home:
 

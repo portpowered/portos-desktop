@@ -212,6 +212,49 @@ fn config_commands() {
     assert_eq!(run(h, &["config", "apply"]).status.code(), Some(4));
 }
 
+/// Architecture plan §6: with a `layout.toml` in the home, the CLI and the
+/// runtime it starts read the configuration from the directory it names
+/// (the Debian package's `/etc/portos`), and a broken one stops every
+/// command with exit 3 instead of running with no configuration.
+#[test]
+fn a_layout_file_moves_the_configuration_out_of_the_home() {
+    let dir = tempfile::tempdir().unwrap();
+    let (h, etc, cache) = (dir.path().join("state"), dir.path().join("etc"), dir.path().join("cache"));
+    std::fs::create_dir(&h).unwrap();
+    // A JSON string is a valid TOML basic string, backslashes included.
+    let quote = |p: &Path| serde_json::to_string(&p.display().to_string()).unwrap();
+    std::fs::write(h.join("layout.toml"), format!("config_dir = {}\ncache_dir = {}\n", quote(&etc), quote(&cache))).unwrap();
+    let o = run(&h, &["--json", "init"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["config"], etc.join("portos.toml").display().to_string());
+    assert!(etc.join("portos.toml").is_file() && cache.is_dir() && h.join("state").is_dir());
+    assert!(!h.join("config").exists() && !h.join("cache").exists());
+
+    // The mock plugin is unsigned, as in `TestHome`.
+    let text = std::fs::read_to_string(etc.join("portos.toml")).unwrap();
+    std::fs::write(etc.join("portos.toml"), text.replace("allow_unsigned = false", "allow_unsigned = true")).unwrap();
+    let src = home_with_lights();
+    let o = run(&h, &["plugin", "install", "--from", src.home.plugin_dir("mock-light", "0.1.0").to_str().unwrap()]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(h.join("plugins/mock-light").is_dir(), "plugins stay in the home");
+    for entry in std::fs::read_dir(src.home.instances_dir()).unwrap() {
+        let path = entry.unwrap().path();
+        std::fs::copy(&path, etc.join("instances.d").join(path.file_name().unwrap())).unwrap();
+    }
+    let o = run(&h, &["--json", "devices", "list"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stdout(&o).contains(":lights:kitchen\""), "the instance in the moved configuration runs");
+
+    std::fs::write(h.join("layout.toml"), "config_dir = \"relative\"\n").unwrap();
+    for args in [&["status"][..], &["init"], &["devices", "list"]] {
+        let o = run(&h, args);
+        assert_eq!(o.status.code(), Some(3), "{args:?}");
+        assert!(stderr(&o).contains("layout.toml") && stderr(&o).contains("must be an absolute path"), "{}", stderr(&o));
+    }
+    assert!(!h.join("config").exists(), "nothing falls back to the home");
+}
+
 #[test]
 fn init_and_plugin_install() {
     let dir = tempfile::tempdir().unwrap();

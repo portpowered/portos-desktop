@@ -18,7 +18,7 @@ pub mod signing;
 mod write;
 
 pub use edit::set_instance_publish;
-pub use home::{DEFAULT_DIR_NAME, HOME_ENV, Home};
+pub use home::{DEFAULT_DIR_NAME, HOME_ENV, Home, LAYOUT_FILE, LayoutError};
 pub use load::{
     ConfigIssue, ConfigIssues, DesiredInstance, DesiredState, InstalledPlugin, Launch, Trust, artifact_digest, find_system_python,
     load_config, load_snapshot, read_plugin,

@@ -70,7 +70,7 @@ Reasons: [`SESSION_EXPIRED`](#session_expired), [`NOT_LINKED`](#not_linked), [`U
 
 ### `INVALID_CONFIG`
 
-`portos.toml`, an instance file or a plugin manifest is invalid, or an instance's `[config]` breaks its plugin's schema. Run `portos config validate`, which names each file and problem, or `portos doctor`. The daemon keeps running its last valid configuration until you fix it.
+`portos.toml`, an instance file, a plugin manifest or the home's `layout.toml` is invalid, or an instance's `[config]` breaks its plugin's schema. Run `portos config validate`, which names each file and problem, or `portos doctor`. The daemon keeps running its last valid configuration until you fix it.
 
 ### `UNSUPPORTED`
 

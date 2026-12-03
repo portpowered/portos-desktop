@@ -101,6 +101,15 @@ Written by plugin authors; read when an instance uses the plugin.
 | `permissions.desktop` | bool | `false` | The worker controls the desktop; subject to the `desktop` and `mcp` policy above. |
 | `artifacts` | table | `{}` | `"relative/path" = "sha256:<hex>"`; each file is verified when the plugin loads. |
 
+## `layout.toml`
+
+Optional, in the home itself (not under `config/`). It moves the configuration and the cache out of the home; see [the home directory](../guides/cli.md#the-home-directory). The Debian package writes one. Unknown keys are errors.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `config_dir` | absolute path | `<home>/config` | Where `portos.toml`, `instances.d/` and `policies.d/` are. |
+| `cache_dir` | absolute path | `<home>/cache` | Disposable downloads. |
+
 ## `plugins/<id>/<version>/plugin.sig`
 
 Written by `portos plugin sign`; optional. A TOML file with three keys:

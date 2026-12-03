@@ -47,7 +47,11 @@ impl Out {
 
     pub fn init(self, home: &Home, created: bool) {
         if self.json {
-            self.print_json(&json!({"home": home.root().display().to_string(), "created": created}));
+            self.print_json(&json!({
+                "home": home.root().display().to_string(),
+                "config": home.config_file().display().to_string(),
+                "created": created,
+            }));
         } else if created {
             println!("Created {}", home.config_file().display());
             println!("Add instances in {}", home.instances_dir().display());

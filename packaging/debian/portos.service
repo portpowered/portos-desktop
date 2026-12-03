@@ -1,5 +1,7 @@
 # Port OS daemon, installed by the portos Debian package (architecture
-# plan §11). Runs as the unprivileged portos user on /var/lib/portos.
+# plan §11). Runs as the unprivileged portos user on /var/lib/portos, whose
+# layout.toml puts configuration in /etc/portos and the cache in
+# /var/cache/portos.
 [Unit]
 Description=Port OS daemon
 After=network.target
@@ -14,9 +16,14 @@ RestartSec=5
 TimeoutStopSec=30
 StateDirectory=portos
 StateDirectoryMode=0750
+CacheDirectory=portos
+CacheDirectoryMode=0750
 UMask=0027
 NoNewPrivileges=true
 ProtectSystem=full
+# /etc is read-only under ProtectSystem; the daemon writes instance files
+# (`portos cloud publish`). The dash skips it for a single-directory home.
+ReadWritePaths=-/etc/portos
 PrivateTmp=true
 
 [Install]

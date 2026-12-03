@@ -391,6 +391,8 @@ enum TomlExample {
     Manifest,
     /// Part of `config/portos.toml`.
     PortosToml,
+    /// The home's `layout.toml`.
+    Layout,
     /// Another program's configuration, such as Codex's `[mcp_servers]`.
     Foreign,
 }
@@ -402,6 +404,8 @@ fn classify(table: &toml::Table) -> TomlExample {
         TomlExample::Manifest
     } else if table.contains_key("mcp_servers") {
         TomlExample::Foreign
+    } else if ["config_dir", "cache_dir"].iter().any(|k| table.contains_key(*k)) {
+        TomlExample::Layout
     } else {
         TomlExample::PortosToml
     }
@@ -416,6 +420,25 @@ fn check_toml_example(block: &Block, public_key: &str) -> Result<(), String> {
     let th = TestHome::new();
     match classify(&table) {
         TomlExample::Foreign => return Ok(()),
+        TomlExample::Layout => {
+            // The same keys, pointing into the test's own directory: the
+            // documented `/etc/portos` is not writable (or not absolute on
+            // Windows). `init` then creates the moved configuration.
+            let dirs = th.path().with_file_name("layout");
+            let mut layout = toml::Table::new();
+            for key in table.keys() {
+                layout.insert(key.clone(), toml::Value::String(dirs.join(key).display().to_string()));
+            }
+            std::fs::write(th.path().join("layout.toml"), toml::to_string(&layout).unwrap()).unwrap();
+            let out = Command::new(env!("CARGO_BIN_EXE_portos")).arg("--home").arg(th.path()).arg("init").output().unwrap();
+            if !out.status.success() {
+                return Err(format!(
+                    "`portos init` failed:
+{}",
+                    String::from_utf8_lossy(&out.stderr)
+                ));
+            }
+        }
         TomlExample::PortosToml => {
             let mut config = read_toml(&th.home.config_file());
             merge(&mut config, table);

@@ -36,6 +36,13 @@ impl Failure {
     }
 }
 
+/// The home's `layout.toml` is unreadable or invalid: configuration
+/// cannot be found, so nothing runs (`INVALID_CONFIG`).
+#[allow(clippy::needless_pass_by_value)] // used with `map_err`
+pub fn layout(e: portos_config::LayoutError) -> Failure {
+    RpcError::new(portos_jsonrpc::error_codes::INVALID_CONFIG, e.to_string()).into()
+}
+
 impl From<std::io::Error> for Failure {
     fn from(e: std::io::Error) -> Self {
         Self::new(FAILURE, e.to_string())

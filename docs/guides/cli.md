@@ -29,8 +29,19 @@ Everything `portos` knows lives in one home directory:
 | `plugins/<id>/<version>/` | Installed plugin releases |
 | `instances/<id>/data/` | Each instance's private data |
 | `private/`, `state/` | Installation identity (`state/installation.json`) and runtime state (including the lock file) |
+| `cache/` | Disposable files |
+| `layout.toml` | Optional: moves `config/` and `cache/` elsewhere (below) |
 
 The home is chosen in this order: `--home <DIR>`, then the `PORTOS_HOME` environment variable, then the per-user default (`%LOCALAPPDATA%\PortOS` on Windows, `~/Library/Application Support/PortOS` on macOS, `~/.local/share/portos` on Linux).
+
+A `layout.toml` in the home puts the configuration and the cache somewhere else, such as `/etc/portos` and `/var/cache/portos` for the Debian package. Both keys are optional and must be absolute paths; everything else stays in the home:
+
+```toml
+config_dir = "/etc/portos"
+cache_dir = "/var/cache/portos"
+```
+
+`portos init` creates them, and every command uses them. If `layout.toml` cannot be read, has another key or a relative path, every command exits with code 3 and names the file.
 
 Only one runtime can own a home at a time. A second daemon for the same home exits with code 5.
 

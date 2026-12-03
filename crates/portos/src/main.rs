@@ -283,7 +283,7 @@ fn init_tracing(cli: &Cli) {
 /// `[daemon] log_level` from the home's `portos.toml`, if it parses.
 /// Invalid configuration is reported later by the runtime, not here.
 fn configured_log_level(cli: &Cli) -> Option<String> {
-    let home = portos_config::Home::resolve(cli.home.clone());
+    let home = portos_config::Home::resolve(cli.home.clone()).ok()?;
     let text = std::fs::read_to_string(home.config_file()).ok()?;
     let config: portos_config::model::PortosConfig = toml::from_str(&text).ok()?;
     Some(config.daemon.log_level)

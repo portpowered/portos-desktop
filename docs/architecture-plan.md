@@ -225,7 +225,7 @@ PORTOS_HOME/                         # portable/dev override
   logs/                              # bounded/redacted, or OS logging
 ```
 
-Use `C:\ProgramData\PortOS` for Windows machine data and a restricted service identity; macOS system data `/Library/Application Support/PortOS`; Linux `/etc/portos` config, `/var/lib/portos` state, `/var/cache/portos` cache, package-owned binary paths. (Not yet: the home is one directory, so the Debian package keeps configuration and cache under `/var/lib/portos`; see the [release plan §6](release-plan.md#6-artifacts-per-release).) Per-user installations use OS application-data directories. Separate config, mutable state, secret storage and cache with explicit ACLs. Config is authoritative desired state; SQLite is not the only source of configuration. A UI edit and CLI edit go through the same validation and atomic write API. Service account owns protected directories; ordinary users cannot replace executable packages or point the service at arbitrary executables.
+Use `C:\ProgramData\PortOS` for Windows machine data and a restricted service identity; macOS system data `/Library/Application Support/PortOS`; Linux `/etc/portos` config, `/var/lib/portos` state, `/var/cache/portos` cache, package-owned binary paths. The home is one directory unless its `layout.toml` names another `config_dir` or `cache_dir`; the Debian package writes one for `/etc/portos` and `/var/cache/portos` ([release plan §6](release-plan.md#6-artifacts-per-release)). Per-user installations use OS application-data directories. Separate config, mutable state, secret storage and cache with explicit ACLs. Config is authoritative desired state; SQLite is not the only source of configuration. A UI edit and CLI edit go through the same validation and atomic write API. Service account owns protected directories; ordinary users cannot replace executable packages or point the service at arbitrary executables.
 
 ```toml
 # portos.toml — proposed v1
@@ -497,7 +497,7 @@ async fn run(config: Config, deps: RuntimeDeps, shutdown: CancellationToken) -> 
 |---|---|---|---|---|
 | Windows x64 (ARM64 gated) | Signed MSI via WiX | SCM service `PortOS`; recovery restart, restricted service identity; visible in services.msc | Per-user logon startup, named pipe | Service boot; helper login |
 | macOS arm64/x64 or universal | Signed/notarized PKG/app | launchd LaunchDaemon for system boot; LaunchAgent for optional per-user mode | LaunchAgent/LoginItem using stable signed app identity | Boot or login per mode |
-| Linux amd64/arm64 | `.deb` (built by `scripts/package_deb.py`, unsigned; [release plan §6](release-plan.md#6-artifacts-per-release)); signed APT channel | systemd service `portos.service`, non-root `portos` system user, home `/var/lib/portos` (`packaging/debian`) | Optional user service / autostart | Boot; helper login |
+| Linux amd64/arm64 | `.deb` (built by `scripts/package_deb.py`, unsigned; [release plan §6](release-plan.md#6-artifacts-per-release)); signed APT channel | systemd service `portos.service`, non-root `portos` system user, `/etc/portos`, `/var/lib/portos` and `/var/cache/portos` (`packaging/debian`) | Optional user service / autostart | Boot; helper login |
 
 Example systemd unit (packaging must validate per distro):
 

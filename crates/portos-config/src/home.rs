@@ -10,28 +10,82 @@ pub const HOME_ENV: &str = "PORTOS_HOME";
 /// The home's directory name under the per-user data directory.
 pub const DEFAULT_DIR_NAME: &str = if cfg!(target_os = "linux") { "portos" } else { "PortOS" };
 
-/// The installation home layout (architecture plan §6).
+/// Optional file in the home root that moves `config/` and `cache/`
+/// elsewhere, such as `/etc/portos` and `/var/cache/portos` for the Debian
+/// package (architecture plan §6).
+pub const LAYOUT_FILE: &str = "layout.toml";
+
+/// The installation home layout (architecture plan §6). Everything lives
+/// under the root unless the root's [`LAYOUT_FILE`] names another
+/// configuration or cache directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Home {
     root: PathBuf,
+    config: Option<PathBuf>,
+    cache: Option<PathBuf>,
+}
+
+/// The home's [`LAYOUT_FILE`] cannot be read or is invalid.
+#[derive(Debug, thiserror::Error)]
+#[error("{}: {message}", path.display())]
+pub struct LayoutError {
+    pub path: PathBuf,
+    pub message: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Layout {
+    config_dir: Option<PathBuf>,
+    cache_dir: Option<PathBuf>,
 }
 
 impl Home {
+    /// A home with everything under `root`; [`Home::open`] also reads the
+    /// root's [`LAYOUT_FILE`].
     #[must_use]
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self { root: root.into(), config: None, cache: None }
+    }
+
+    /// A home whose configuration and cache directories may be elsewhere.
+    #[must_use]
+    pub fn with_dirs(root: impl Into<PathBuf>, config_dir: Option<PathBuf>, cache_dir: Option<PathBuf>) -> Self {
+        Self { root: root.into(), config: config_dir, cache: cache_dir }
+    }
+
+    /// The home at `root`, with the directories its [`LAYOUT_FILE`] names.
+    /// No layout file means everything is under the root. The directories
+    /// must be absolute paths.
+    pub fn open(root: impl Into<PathBuf>) -> Result<Self, LayoutError> {
+        let root = root.into();
+        let path = root.join(LAYOUT_FILE);
+        let error = |message: String| LayoutError { path: path.clone(), message };
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::new(root)),
+            Err(e) => return Err(error(e.to_string())),
+        };
+        let layout: Layout = toml::from_str(&text).map_err(|e| error(e.message().to_owned()))?;
+        for (key, dir) in [("config_dir", &layout.config_dir), ("cache_dir", &layout.cache_dir)] {
+            if dir.as_ref().is_some_and(|d| !d.is_absolute()) {
+                return Err(error(format!("`{key}` must be an absolute path")));
+            }
+        }
+        Ok(Self::with_dirs(root, layout.config_dir, layout.cache_dir))
     }
 
     /// Resolves `--home`, then `PORTOS_HOME`, then the per-user default
     /// (`%LOCALAPPDATA%\PortOS`, `~/Library/Application Support/PortOS`,
     /// `~/.local/share/portos`). Installed services pass an explicit home.
-    #[must_use]
-    pub fn resolve(explicit: Option<PathBuf>) -> Self {
-        Self::resolve_from(explicit, std::env::var_os(HOME_ENV), dirs::data_local_dir())
+    /// Then reads the home's [`LAYOUT_FILE`], if any.
+    pub fn resolve(explicit: Option<PathBuf>) -> Result<Self, LayoutError> {
+        Self::open(Self::resolve_from(explicit, std::env::var_os(HOME_ENV), dirs::data_local_dir()).root)
     }
 
-    /// [`Home::resolve`] with the environment variable and the per-user
-    /// data directory passed in. An empty `PORTOS_HOME` counts as unset.
+    /// The root [`Home::resolve`] picks, with the environment variable and
+    /// the per-user data directory passed in, without reading a layout
+    /// file. An empty `PORTOS_HOME` counts as unset.
     #[must_use]
     pub fn resolve_from(explicit: Option<PathBuf>, env: Option<std::ffi::OsString>, data_local_dir: Option<PathBuf>) -> Self {
         if let Some(p) = explicit {
@@ -50,7 +104,7 @@ impl Home {
     }
     #[must_use]
     pub fn config_dir(&self) -> PathBuf {
-        self.root.join("config")
+        self.config.clone().unwrap_or_else(|| self.root.join("config"))
     }
     #[must_use]
     pub fn config_file(&self) -> PathBuf {
@@ -94,7 +148,7 @@ impl Home {
     }
     #[must_use]
     pub fn cache_dir(&self) -> PathBuf {
-        self.root.join("cache")
+        self.cache.clone().unwrap_or_else(|| self.root.join("cache"))
     }
     #[must_use]
     pub fn logs_dir(&self) -> PathBuf {
@@ -141,7 +195,7 @@ mod tests {
 
     #[test]
     fn explicit_home_wins() {
-        let h = Home::resolve(Some(PathBuf::from("/x")));
+        let h = Home::resolve(Some(PathBuf::from("/x"))).unwrap();
         assert_eq!(h.root(), Path::new("/x"));
         let h = Home::resolve_from(Some(PathBuf::from("/x")), Some("/env".into()), Some(PathBuf::from("/data")));
         assert_eq!(h.root(), Path::new("/x"));
@@ -161,7 +215,46 @@ mod tests {
         // `resolve` uses the platform's per-user data directory.
         let unset = std::env::var_os(HOME_ENV).is_none_or(|v| v.is_empty());
         if let (true, Some(base)) = (unset, dirs::data_local_dir()) {
-            assert_eq!(Home::resolve(None).root(), base.join(DEFAULT_DIR_NAME));
+            assert_eq!(Home::resolve(None).unwrap().root(), base.join(DEFAULT_DIR_NAME));
+        }
+    }
+
+    /// Architecture plan §6: a layout file moves the configuration and the
+    /// cache out of the home (the Debian package's `/etc/portos` and
+    /// `/var/cache/portos`); state, plugins and secrets stay in it.
+    #[test]
+    fn a_layout_file_moves_config_and_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("state");
+        std::fs::create_dir(&root).unwrap();
+        assert_eq!(Home::open(&root).unwrap(), Home::new(&root), "no layout file: everything under the root");
+        let (etc, cache) = (dir.path().join("etc"), dir.path().join("cache"));
+        let toml_path = |p: &Path| toml::Value::String(p.display().to_string());
+        let text = format!("config_dir = {}\ncache_dir = {}\n", toml_path(&etc), toml_path(&cache));
+        std::fs::write(root.join(LAYOUT_FILE), text).unwrap();
+        let home = Home::open(&root).unwrap();
+        assert!(home.init().unwrap());
+        assert_eq!(home.config_file(), etc.join("portos.toml"));
+        assert!(home.config_file().is_file() && home.instances_dir().is_dir() && home.policies_dir().is_dir());
+        assert_eq!(home.cache_dir(), cache);
+        assert!(cache.is_dir());
+        assert!(!root.join("config").exists() && !root.join("cache").exists());
+        assert_eq!(home.state_dir(), root.join("state"));
+        assert_eq!(home.plugins_dir(), root.join("plugins"));
+        assert_eq!(home.private_dir(), root.join("private"));
+        // Only one of them may be moved.
+        std::fs::write(root.join(LAYOUT_FILE), format!("cache_dir = {}\n", toml_path(&cache))).unwrap();
+        assert_eq!(Home::open(&root).unwrap().config_dir(), root.join("config"));
+
+        for (text, message) in [
+            ("config_dir = \"etc\"\n", "`config_dir` must be an absolute path"),
+            ("state_dir = \"/x\"\n", "unknown field `state_dir`"),
+            ("config_dir = [\n", ""),
+        ] {
+            std::fs::write(root.join(LAYOUT_FILE), text).unwrap();
+            let e = Home::open(&root).unwrap_err();
+            assert_eq!(e.path, root.join(LAYOUT_FILE));
+            assert!(e.message.contains(message), "{text}: {e}");
         }
     }
 }
