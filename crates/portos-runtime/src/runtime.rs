@@ -117,6 +117,7 @@ pub struct Runtime {
     events_tx: mpsc::Sender<WorkerEvent>,
     shutting_down: AtomicBool,
     started: Instant,
+    linker: crate::cloud::Linker,
     weak: Weak<Runtime>,
 }
 
@@ -142,6 +143,7 @@ impl Runtime {
             events_tx,
             shutting_down: AtomicBool::new(false),
             started: Instant::now(),
+            linker: crate::cloud::Linker::default(),
             weak: weak.clone(),
         });
         tokio::spawn(event_loop(Arc::downgrade(&rt), events_rx));
@@ -151,6 +153,12 @@ impl Runtime {
     #[must_use]
     pub fn home(&self) -> &Home {
         &self.home
+    }
+
+    /// The link a local client started with `cloud/link`.
+    #[must_use]
+    pub fn linker(&self) -> &crate::cloud::Linker {
+        &self.linker
     }
 
     #[must_use]
@@ -326,6 +334,7 @@ impl Runtime {
     /// Stops every worker. Explicit shutdown wins over restart/backoff.
     pub async fn shutdown(&self) {
         self.shutting_down.store(true, Ordering::SeqCst);
+        self.linker.cancel().await;
         let _serial = self.reconcile_lock.lock().await;
         let ids: Vec<String> = self.records.read().await.keys().cloned().collect();
         let mut tasks = Vec::new();

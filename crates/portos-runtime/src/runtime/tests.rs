@@ -868,3 +868,85 @@ async fn f15_unpublishing_takes_effect_before_the_call_returns() {
     assert_eq!(err.code, portos_jsonrpc::error_codes::INVALID_PARAMS);
     e.rt.shutdown().await;
 }
+
+/// Waits until `cloud/status` satisfies `ok`; the token service is polled
+/// once a second, so this allows several polls.
+async fn cloud_status_until(api: &LocalApi, what: &str, ok: impl Fn(&Value) -> bool) -> Value {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let status = api.call("cloud/status", Value::Null).await.unwrap();
+        if ok(&status) {
+            return status;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "timed out waiting for {what}: {status}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+fn authorizations(service: &portos_testkit::FakeTokenService) -> usize {
+    service.requests().iter().filter(|r| r.path == "/auth/device-authorization").count()
+}
+
+/// M13 from a local client (the app): `cloud/link` returns the code at
+/// once and the runtime polls in the background; asking again returns the
+/// same code; once approved the grant is stored and no token is shown.
+#[tokio::test]
+async fn m13_the_runtime_links_in_the_background_for_a_local_client() {
+    let e = env();
+    let service = portos_testkit::FakeTokenService::start();
+    service.configure(&e.th);
+    service.set_device_code_error(Some("authorization_pending"));
+    let api = LocalApi::new(e.rt.clone(), CancellationToken::new());
+
+    let v = api.call("cloud/link", Value::Null).await.unwrap();
+    assert_eq!((v["state"].clone(), v["userCode"].clone()), (json!("linking"), json!("TEST-CODE")));
+    assert_eq!(v["verificationUri"], format!("{}/device", service.url()));
+    assert!(!v.to_string().contains("dc-test"), "the device code stays in the runtime");
+    assert_eq!(api.call("cloud/link", Value::Null).await.unwrap()["userCode"], "TEST-CODE");
+    let status = api.call("cloud/status", Value::Null).await.unwrap();
+    assert_eq!(
+        (status["linked"].clone(), status["state"].clone(), status["userCode"].clone()),
+        (json!(false), json!("linking"), json!("TEST-CODE"))
+    );
+    assert_eq!(authorizations(&service), 1, "asking again returns the waiting link");
+
+    service.set_device_code_error(None);
+    let status = cloud_status_until(&api, "the approved link", |s| s["linked"] == true).await;
+    assert!(status.get("userCode").is_none(), "{status}");
+    assert!(!status.to_string().contains("at-test") && !status.to_string().contains("rt-test"));
+    assert!(e.th.home.private_dir().join("cloud").join("grant.json").exists());
+    let err = api.call("cloud/link", Value::Null).await.unwrap_err();
+    assert_eq!((err.kind(), err.data.as_ref().map(|d| d["reason"].clone())), (Some("CONFLICT"), Some(json!("ALREADY_LINKED"))));
+    e.rt.shutdown().await;
+}
+
+/// A link declined in the browser is reported by `cloud/status`; one
+/// abandoned by `cloud/unlink` stops polling and never stores a grant; a
+/// new link afterwards works.
+#[tokio::test]
+async fn m13_a_declined_or_abandoned_runtime_link_stores_nothing() {
+    let e = env();
+    let service = portos_testkit::FakeTokenService::start();
+    service.configure(&e.th);
+    let grant = e.th.home.private_dir().join("cloud").join("grant.json");
+    let api = LocalApi::new(e.rt.clone(), CancellationToken::new());
+
+    service.set_device_code_error(Some("access_denied"));
+    api.call("cloud/link", Value::Null).await.unwrap();
+    let status = cloud_status_until(&api, "the declined link", |s| s.get("lastLinkError").is_some()).await;
+    assert_eq!((status["state"].clone(), status["lastLinkError"]["data"]["reason"].clone()), (json!("unlinked"), json!("LINK_DENIED")));
+    assert!(!grant.exists());
+
+    service.set_device_code_error(Some("authorization_pending"));
+    assert_eq!(api.call("cloud/link", Value::Null).await.unwrap()["state"], "linking", "a failed link can be retried");
+    let v = api.call("cloud/unlink", Value::Null).await.unwrap();
+    assert_eq!((v["wasLinked"].clone(), v["revokedAtServer"].clone()), (json!(false), json!(false)));
+    let status = api.call("cloud/status", Value::Null).await.unwrap();
+    assert_eq!(status, json!({"linked": false, "state": "unlinked"}), "unlink abandons the waiting link");
+
+    service.set_device_code_error(None);
+    api.call("cloud/link", Value::Null).await.unwrap();
+    assert_eq!(authorizations(&service), 3);
+    cloud_status_until(&api, "the new link", |s| s["linked"] == true).await;
+    e.rt.shutdown().await;
+}

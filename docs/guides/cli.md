@@ -257,10 +257,10 @@ The protocol is newline-delimited JSON-RPC 2.0, one message per line, with a 1 M
 | `endpoints/get` | `{target}` | `{route}` |
 | `attributes/query` | `{target}` | `{route, attributes}` |
 | `message/dispatch` | `{target, message: "power/turn-off[@1.0]", body?, timeoutMs?, origin?}` | dispatch outcome |
-| `cloud/status` | — | `{linked, state}`, and `scope` and `accessTokenExpiresAt` when linked |
-| `cloud/unlink` | — | `{linked: false, wasLinked, revokedAtServer}`; `revokedAtServer` is `true` only when Port OS Cloud confirmed the revocation |
+| `cloud/status` | — | `{linked, state}`, and `scope` and `accessTokenExpiresAt` when linked. While a `cloud/link` waits for approval, `state` is `linking` with the same fields `cloud/link` returned; after a link failed, `lastLinkError` is the error |
+| `cloud/unlink` | — | `{linked: false, wasLinked, revokedAtServer}`; `revokedAtServer` is `true` only when Port OS Cloud confirmed the revocation. A link still waiting for approval is abandoned first |
 | `cloud/publication/update` | `{instance, publish}` | `{instance, publish, changed}`; sets `[cloud] publish` in the instance file and applies it when the instance is running |
-| `cloud/link` | — | `UNSUPPORTED`: link from a terminal with `portos cloud link`; linking through the local API arrives with the app (M13) |
+| `cloud/link` | — | `{linked: false, state: "linking", userCode, verificationUri, verificationUriComplete, expiresAt}` at once; show the code and open the address. The runtime then waits for approval in the background, so call it on a daemon or an embedded app-server, and watch `cloud/status`. Calling it again while it waits returns the same code. `CONFLICT` (`ALREADY_LINKED`) when linked |
 | `shutdown` (alias `daemon/stop`) | — | `{}` |
 
 `origin` may be `"local"` (the default) or `"mcp"`. Use `"mcp"` when you forward requests from an AI assistant, so the MCP policy applies. A client can never claim the cloud origin.

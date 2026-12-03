@@ -132,7 +132,7 @@ Type `NOT_FOUND`. This computer has no Port OS Cloud link. Run `portos cloud lin
 
 #### `ALREADY_LINKED`
 
-Type `CONFLICT`. `portos cloud link` was run on a computer that is already linked. Nothing was changed. Run `portos cloud unlink` first to link it again, for example to another account.
+Type `CONFLICT`. `portos cloud link` (or the local API's `cloud/link`) was run on a computer that is already linked. Nothing was changed. Run `portos cloud unlink` first to link it again, for example to another account.
 
 #### `LINK_DENIED`
 

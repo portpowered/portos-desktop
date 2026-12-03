@@ -82,8 +82,19 @@ impl LocalApi {
             }
             // The stored link. The gateway client is not running in the
             // daemon yet (M3), so these read and change the home directly.
-            "cloud/status" => portos_cloud::stored_status(rt.home()),
+            "cloud/status" => {
+                let mut status = portos_cloud::stored_status(rt.home())?;
+                if status["linked"] == false
+                    && let (Some(extra), Some(fields)) = (rt.linker().status().await, status.as_object_mut())
+                {
+                    fields.extend(extra.as_object().cloned().unwrap_or_default());
+                }
+                Ok(status)
+            }
             "cloud/unlink" => {
+                // A link still waiting for approval is abandoned first, so
+                // it cannot store a grant after this returns.
+                rt.linker().cancel().await;
                 let config = portos_config::load_config(rt.home())
                     .map_err(|e| RpcError::new(error_codes::INVALID_CONFIG, format!("portos.toml: {e}")))?;
                 let endpoints = portos_cloud::Endpoints::from_config(&config.device_client)?;
@@ -107,10 +118,10 @@ impl LocalApi {
                 }
                 Ok(json!({"instance": p.instance, "publish": p.publish, "changed": changed}))
             }
-            "cloud/link" => Err(RpcError::new(
-                error_codes::UNSUPPORTED,
-                "link from a terminal with `portos cloud link`; linking through the local API arrives with the app (M13)",
-            )),
+            // Returns the code at once; the runtime polls in the background,
+            // so this is for a daemon or an embedded app-server. The CLI's
+            // `portos cloud link` runs the flow itself.
+            "cloud/link" => rt.linker().start(rt.home()).await,
             other => Err(RpcError::method_not_found(other)),
         }
     }

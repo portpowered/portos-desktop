@@ -504,7 +504,7 @@ fn log_level_in_portos_toml_sets_the_default_filter() {
 fn cloud_status_and_unlink_use_the_stored_link() {
     let th = TestHome::new();
     let service = FakeTokenService::start();
-    use_token_service(&th, &service);
+    service.configure(&th);
     let h = th.home.root();
     let status = |args: &[&str]| -> Value { serde_json::from_slice(&run(h, args).stdout).unwrap() };
     assert_eq!(status(&["--json", "cloud", "status"])["linked"], false);
@@ -551,7 +551,7 @@ fn cloud_status_and_unlink_use_the_stored_link() {
 fn m13_cloud_link_runs_the_device_code_flow() {
     let th = TestHome::new();
     let service = FakeTokenService::start();
-    use_token_service(&th, &service);
+    service.configure(&th);
     let h = th.home.root();
 
     let o = run(h, &["--json", "cloud", "link"]);
@@ -573,26 +573,6 @@ fn m13_cloud_link_runs_the_device_code_flow() {
     assert_eq!(o.status.code(), Some(7), "already linked: {}", stderr(&o));
     assert!(stderr(&o).contains("cloud unlink"));
     assert_eq!(service.requests().len(), 2, "a second link makes no request");
-}
-
-/// Points `[device_client]` at a fake token service on loopback.
-fn use_token_service(th: &TestHome, service: &FakeTokenService) {
-    let file = th.home.config_file();
-    let text = std::fs::read_to_string(&file).unwrap();
-    let url = service.url();
-    let text = text.replacen(
-        "[device_client]
-",
-        &format!(
-            "[device_client]
-auth_url = \"{url}\"
-api_url = \"{url}\"
-"
-        ),
-        1,
-    );
-    assert!(text.contains(url), "portos.toml has a [device_client] table");
-    std::fs::write(&file, text).unwrap();
 }
 
 /// `portos cloud publish` and `unpublish` edit the instance file without a

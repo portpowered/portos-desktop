@@ -25,6 +25,7 @@ pub struct Request {
 struct State {
     requests: Vec<Request>,
     revoke_status: Option<u16>,
+    device_code_error: Option<String>,
 }
 
 /// The running service; stopped when dropped.
@@ -72,6 +73,37 @@ impl FakeTokenService {
     #[must_use]
     pub fn requests(&self) -> Vec<Request> {
         lock(&self.state).requests.clone()
+    }
+
+    /// Points the home's `[device_client] auth_url` and `api_url` here.
+    ///
+    /// # Panics
+    /// If `portos.toml` cannot be read or written, or has no `[device_client]`.
+    #[allow(clippy::panic)]
+    pub fn configure(&self, home: &crate::TestHome) {
+        let file = home.home.config_file();
+        let text = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+        let url = &self.url;
+        let text = text.replacen(
+            "[device_client]
+",
+            &format!(
+                "[device_client]
+auth_url = \"{url}\"
+api_url = \"{url}\"
+"
+            ),
+            1,
+        );
+        assert!(text.contains(url.as_str()), "portos.toml has no [device_client] table");
+        std::fs::write(&file, text).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+    }
+
+    /// How `/auth/token` answers a poll for the device code: `None` (the
+    /// default) approves it; otherwise an OAuth error such as
+    /// `authorization_pending` or `access_denied`.
+    pub fn set_device_code_error(&self, error: Option<&str>) {
+        lock(&self.state).device_code_error = error.map(str::to_owned);
     }
 
     /// The status `/auth/revoke` answers with (default 200).
@@ -139,7 +171,10 @@ fn respond(path: &str, form: &BTreeMap<String, String>, state: &Mutex<State>, ur
             json!({"device_code": "dc-test", "user_code": "TEST-CODE", "verification_uri": format!("{url}/device"),
                    "expires_in": 600, "interval": 1}),
         ),
-        "/auth/token" if form.get("device_code").map(String::as_str) == Some("dc-test") => (200, tokens()),
+        "/auth/token" if form.get("device_code").map(String::as_str) == Some("dc-test") => match lock(state).device_code_error.clone() {
+            Some(error) => (400, json!({"error": error})),
+            None => (200, tokens()),
+        },
         "/auth/token" if form.get("grant_type").map(String::as_str) == Some("refresh_token") => (200, tokens()),
         "/auth/token" => (400, json!({"error": "invalid_grant"})),
         "/auth/revoke" => (lock(state).revoke_status.unwrap_or(200), json!({})),
