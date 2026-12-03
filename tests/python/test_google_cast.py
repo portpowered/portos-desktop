@@ -309,6 +309,11 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(kind("Nest Audio", 198660), ["SPEAKER"])
         self.assertEqual(kind(""), ["SPEAKER"])
 
+        # The model mDNS gives goes with the route; a device given by address has none.
+        tv = worker.device_route("n", worker.Device("n", "h", 8009, "Living Room TV", "BRAVIA 4K VH2", 201221))
+        self.assertEqual((tv["model"], tv.get("manufacturer")), ("BRAVIA 4K VH2", None))
+        self.assertNotIn("model", worker.device_route("n", worker.Device("n", "h", 8009, "x")))
+
     def test_nothing_answering_is_an_empty_list(self):
         responder = FakeResponder([]).start()
         self.addCleanup(responder.stop)

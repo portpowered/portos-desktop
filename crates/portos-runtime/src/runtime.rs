@@ -863,6 +863,8 @@ impl Runtime {
                     availability: if alive || r.status == InstanceStatus::Idle { wr.availability } else { Availability::Unavailable },
                     attributes: wr.attributes.clone(),
                     ontological_types: wr.ontological_types.clone(),
+                    manufacturer: wr.manufacturer.clone(),
+                    model: wr.model.clone(),
                 });
             }
         }

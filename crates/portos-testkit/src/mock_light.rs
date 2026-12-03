@@ -120,6 +120,8 @@ impl Plugin for MockLight {
                         availability: Availability::Ready,
                         attributes: attrs(s.power.get(id).copied().unwrap_or(false), s.speaker),
                         ontological_types: vec![if s.speaker { "SPEAKER" } else { "LIGHT" }.into()],
+                        manufacturer: None,
+                        model: None,
                     }
                 })
                 .collect();

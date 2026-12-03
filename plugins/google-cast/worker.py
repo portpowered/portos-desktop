@@ -140,6 +140,20 @@ def attributes(device: Device) -> Dict[str, Any]:
     return attrs
 
 
+def device_route(native: str, device: Device) -> Dict[str, Any]:
+    """The route for one device. Its model is the one mDNS gives (``md``);
+    Cast says nothing about the manufacturer."""
+    return route(
+        native,
+        device.name,
+        interfaces(device),
+        attributes=attributes(device),
+        availability="ready" if device.status is not None else "unavailable",
+        ontological_types=ontological_types(device),
+        model=device.model or None,
+    )
+
+
 def number(body: Dict[str, Any], key: str, low: Optional[float] = None, high: Optional[float] = None) -> float:
     value = body.get(key)
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -289,17 +303,7 @@ class Cast(Instance):
                     await self.ctx.publish_attributes(n, self.revision, attrs)
 
     async def enumerate_routes(self):
-        return [
-            route(
-                n,
-                d.name,
-                interfaces(d),
-                attributes=attributes(d),
-                availability="ready" if d.status is not None else "unavailable",
-                ontological_types=ontological_types(d),
-            )
-            for n, d in self.devices.items()
-        ]
+        return [device_route(n, d) for n, d in self.devices.items()]
 
     async def find(self, native: str) -> Device:
         if native not in self.devices:

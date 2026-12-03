@@ -113,6 +113,8 @@ Each route:
 | `availability` | string, optional | `ready` (the default), `degraded` or `unavailable`. |
 | `attributes` | object, optional | Current values, such as `{"power": "on"}`. |
 | `ontologicalTypes` | list of strings, optional | What kind of device it is, from the Port OS catalog's types, most specific first, such as `["TELEVISION"]`. Port OS Cloud uses it when the route is shared. |
+| `manufacturer` | string, optional | Who made the device, as it reports itself, such as `Signify`. Shown by Port OS Cloud when the route is shared; nothing matches on it. |
+| `model` | string, optional | The device's model, as it reports itself, such as `BRAVIA 4K VH2`. Shown by Port OS Cloud when the route is shared; nothing matches on it. |
 
 ### `routes/changed`
 

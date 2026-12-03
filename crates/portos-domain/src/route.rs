@@ -33,6 +33,13 @@ pub struct WorkerRoute {
     /// Optional; Port OS Cloud uses it when the route is shared.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ontological_types: Vec<String>,
+    /// Who made it and which model it is, as the device reports them.
+    /// Optional and informational: Port OS Cloud shows them when the route
+    /// is shared, and nothing matches on them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manufacturer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 /// A route as the local registry exposes it (local API, MCP, CLI).
@@ -54,6 +61,13 @@ pub struct Route {
     /// Optional; Port OS Cloud uses it when the route is shared.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ontological_types: Vec<String>,
+    /// Who made it and which model it is, as the device reports them.
+    /// Optional and informational: Port OS Cloud shows them when the route
+    /// is shared, and nothing matches on them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manufacturer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 impl Route {

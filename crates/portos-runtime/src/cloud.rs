@@ -578,13 +578,21 @@ fn declaration(route: &Route) -> Option<Value> {
     if types.is_empty() {
         types.push(profile.types[0]);
     }
-    Some(json!({
+    let mut declared = json!({
         "associatedPluginRouteId": cloud_route_id(&route.local_route_id),
         "name": {"type": "PLAIN", "value": route.display_name},
         "ontologicalTypes": types,
         "pluginProfileId": profile.id,
         "interfaces": interfaces,
-    }))
+    });
+    // Informational only: they tell two entries for one device apart, such
+    // as a TV reported by its Chromecast and by another provider.
+    for (key, value) in [("manufacturer", &route.manufacturer), ("model", &route.model)] {
+        if let Some(value) = value.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+            declared[key] = json!({"type": "PLAIN", "value": value});
+        }
+    }
+    Some(declared)
 }
 
 /// The outbox events for one route's attributes. An attribute is sent when
@@ -663,6 +671,8 @@ mod tests {
             availability: portos_domain::Availability::Ready,
             attributes: serde_json::from_value(attributes).unwrap(),
             ontological_types: types.iter().map(|t| (*t).to_owned()).collect(),
+            manufacturer: None,
+            model: None,
         }
     }
 
@@ -686,6 +696,11 @@ mod tests {
                 ],
             })
         );
+
+        // A manufacturer and model the device reports go along; blank ones do not.
+        let tv = Route { manufacturer: Some(" ".into()), model: Some("BRAVIA 4K VH2".into()), ..tv };
+        let declared = declaration(&tv).unwrap();
+        assert_eq!((declared.get("manufacturer"), &declared["model"]), (None, &json!({"type": "PLAIN", "value": "BRAVIA 4K VH2"})));
 
         // The computer: only the interfaces its profile admits.
         let computer = declaration(&route(&["COMPUTER"], &["snapshot", "computer-use"], json!({}))).unwrap();
