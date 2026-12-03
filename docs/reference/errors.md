@@ -44,7 +44,7 @@ Policy refused the request before anything was done. The message names the rule.
 - a cloud command arrived without `[desktop] remote_control = true`;
 - a plugin refused the request: see the reasons below.
 
-Reasons: [`CONSENT_REQUIRED`](#consent_required), [`TARGET_NOT_ALLOWED`](#target_not_allowed), [`PERMISSION_DENIED`](#permission_denied), [`UNAUTHORIZED`](#unauthorized), [`LINK_DENIED`](#link_denied), [`GRANT_REVOKED`](#grant_revoked). See [Policy](../guides/cli.md#policy).
+Reasons: [`CONSENT_REQUIRED`](#consent_required), [`TARGET_NOT_ALLOWED`](#target_not_allowed), [`PERMISSION_DENIED`](#permission_denied), [`UNAUTHORIZED`](#unauthorized), [`LINK_DENIED`](#link_denied), [`GRANT_REVOKED`](#grant_revoked), [`UPDATE_SIGNATURE_INVALID`](#update_signature_invalid), [`UPDATE_EXPIRED`](#update_expired), [`UPDATE_DOWNGRADE`](#update_downgrade), [`UPDATE_CHECKSUM_MISMATCH`](#update_checksum_mismatch). See [Policy](../guides/cli.md#policy).
 
 ### `TIMEOUT`
 
@@ -66,7 +66,7 @@ Reasons: [`PARTIAL`](#partial), [`INTERRUPTED`](#interrupted). Computer use also
 
 No device, route or session matches. `portos devices list` shows what exists. A device can disappear when its plugin stops reporting it, for example a light removed from the Hue bridge.
 
-Reasons: [`SESSION_EXPIRED`](#session_expired), [`NOT_LINKED`](#not_linked).
+Reasons: [`SESSION_EXPIRED`](#session_expired), [`NOT_LINKED`](#not_linked), [`UPDATE_NOT_A_RELEASE`](#update_not_a_release), [`UPDATE_NO_ARCHIVE`](#update_no_archive).
 
 ### `INVALID_CONFIG`
 
@@ -76,7 +76,7 @@ Reasons: [`SESSION_EXPIRED`](#session_expired), [`NOT_LINKED`](#not_linked).
 
 The device does not offer that interface or message, or the plugin cannot do it, for example color on a white-only bulb. `portos devices show <device>` lists its interfaces. Nothing was done.
 
-Reasons: [`UNSUPPORTED_OPERATION`](#unsupported_operation), [`MEDIA_TOO_LARGE`](#media_too_large), [`MEDIA_TYPE_NOT_ALLOWED`](#media_type_not_allowed).
+Reasons: [`UNSUPPORTED_OPERATION`](#unsupported_operation), [`MEDIA_TOO_LARGE`](#media_too_large), [`MEDIA_TYPE_NOT_ALLOWED`](#media_type_not_allowed), [`UPDATE_NO_TRUSTED_KEY`](#update_no_trusted_key).
 
 ### `CONFLICT`
 
@@ -137,6 +137,38 @@ Type `OVERLOADED`. The instance already holds 256 MiB of media. Objects expire a
 #### `MEDIA_MISMATCH`
 
 Invalid parameters (-32602, no `data.type`). What the plugin wrote does not match what it declared: a different size, SHA-256 or image type, or the file was replaced. The object is discarded. This is a plugin bug.
+
+### Updates
+
+From `portos update --from <dir>`. Nothing is changed when any of these is reported: the installed binary stays as it was.
+
+#### `UPDATE_NO_TRUSTED_KEY`
+
+Type `UNSUPPORTED`. This is a development build with no release key built in, so it cannot verify a release. Install a release build. For testing only, `PORTOS_UPDATE_TEST_PUBLIC_KEY` names a test key.
+
+#### `UPDATE_SIGNATURE_INVALID`
+
+Type `DENIED`. `release.json` is not signed by a trusted release key, was changed after signing, or its signed contents are malformed. Get the release again from the official download page.
+
+#### `UPDATE_EXPIRED`
+
+Type `DENIED`. The release metadata has expired, which stops an old release being replayed as new. Get a current release.
+
+#### `UPDATE_DOWNGRADE`
+
+Type `DENIED`. The release is older than the running version. Roll back with the `portos.old` binary the last update kept, or the documented rollback path.
+
+#### `UPDATE_CHECKSUM_MISMATCH`
+
+Type `DENIED`. This platform's archive does not match the SHA-256 in the signed metadata: it is damaged or was replaced. Download it again.
+
+#### `UPDATE_NOT_A_RELEASE`
+
+Type `NOT_FOUND`. The directory has no `release.json` or `release.json.sig`.
+
+#### `UPDATE_NO_ARCHIVE`
+
+Type `NOT_FOUND`. The release has no archive for this platform, or the file it names is missing.
 
 ### Port OS Cloud
 

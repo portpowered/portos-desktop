@@ -27,6 +27,7 @@ Commands:
   secrets     Store credentials that plugins request, such as a Hue application key
   cloud       Port OS Cloud connection
   service     Run the daemon as a per-user service (systemd on Linux, launchd on macOS)
+  update      Update this archive install from a signed release directory
   help        Print this message or the help of the given subcommand(s)
 
 Options:
@@ -580,6 +581,22 @@ Usage: portos service uninstall [OPTIONS]
 Options:
       --dry-run       Print what would be removed without changing anything
       --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos update`
+
+```text
+Update this archive install from a signed release directory
+
+Usage: portos update [OPTIONS] --from <DIR>
+
+Options:
+      --from <DIR>    The release directory: release.json, release.json.sig and the archives
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --dry-run       Verify the release and say what would change, without changing anything
       --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
       --json          Print machine-readable JSON
   -h, --help          Print help

@@ -146,6 +146,22 @@ class CollectAndManifest(unittest.TestCase):
         self.assertNotIn("install", evidence["gates"]["windows-x64"])
         self.assertIsNone(evidence["approval"])
 
+    def test_update_metadata_names_every_archive_by_platform(self):
+        release.collect(self.dist, self.sources)
+        metadata = release.release_metadata(self.dist, "1.2.0", 30, now=1_000_000)
+        self.assertEqual(metadata["product"], "portos")
+        self.assertEqual(metadata["expires"], 1_000_000 + 30 * 86400)
+        self.assertEqual(set(metadata["archives"]), set(self.targets))
+        sums = dict(reversed(line.split("  ")) for line in (self.dist / "SHA256SUMS").read_text(encoding="utf-8").splitlines())
+        for target, entry in metadata["archives"].items():
+            self.assertEqual(entry["name"], f"portos-1.2.0-{target}.zip")
+            self.assertEqual(entry["sha256"], sums[entry["name"]])
+        self.assertEqual(json.loads((self.dist / "release.json").read_text(encoding="utf-8")), metadata)
+
+        code, _, err = run("metadata", str(self.dist), "--version", "1.3.0")
+        self.assertEqual(code, 1)
+        self.assertIn("is not a portos 1.3.0 archive", err)
+
     def test_a_skipped_failed_or_missing_gate_fails_the_release(self):
         release.collect(self.dist, self.sources[:2])
         self.write_gates("windows-x64", **{"python-tests": "skip"})

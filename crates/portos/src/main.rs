@@ -12,6 +12,7 @@ mod exit;
 mod output;
 mod serve;
 mod service;
+mod update;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -82,6 +83,15 @@ pub enum Command {
     /// Run the daemon as a per-user service (systemd on Linux, launchd on macOS).
     #[command(subcommand)]
     Service(ServiceCmd),
+    /// Update this archive install from a signed release directory.
+    Update {
+        /// The release directory: release.json, release.json.sig and the archives.
+        #[arg(long, value_name = "DIR")]
+        from: PathBuf,
+        /// Verify the release and say what would change, without changing anything.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Subcommand)]

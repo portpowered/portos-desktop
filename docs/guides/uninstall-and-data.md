@@ -37,7 +37,7 @@ Otherwise stop a running daemon with `portos stop`.
 
 ## Remove the program
 
-Delete the `portos` binary and the `plugins/computer-use` folder that came with it in the archive. Installed packages (MSI, PKG, `.deb`) arrive with the installers and will have their own uninstaller, which keeps the home in the same way.
+Delete the `portos` binary, the `portos.old` binary a `portos update` kept beside it (if any), and the `plugins/computer-use` folder that came with it in the archive. Installed packages (MSI, PKG, `.deb`) arrive with the installers and will have their own uninstaller, which keeps the home in the same way.
 
 ## Remove your data
 

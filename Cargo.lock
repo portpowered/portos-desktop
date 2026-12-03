@@ -866,7 +866,9 @@ dependencies = [
 name = "portos"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "clap",
+ "ed25519-dalek",
  "portos-cloud",
  "portos-config",
  "portos-domain",
@@ -875,6 +877,7 @@ dependencies = [
  "portos-runtime",
  "portos-testkit",
  "serde_json",
+ "sha2",
  "tempfile",
  "tokio",
  "tokio-util",

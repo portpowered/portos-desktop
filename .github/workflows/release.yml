@@ -118,6 +118,10 @@ jobs:
       - name: evidence manifest
         if: always()
         run: python3 scripts/release.py manifest dist --gates gates --commit "${{ github.sha }}"
+      # Unsigned: release engineering signs it into release.json.sig in the
+      # protected environment before publishing (release checklist).
+      - name: update metadata
+        run: python3 scripts/release.py metadata dist
       - if: always()
         uses: actions/upload-artifact@v4
         with:

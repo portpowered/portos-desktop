@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::client::{Client, Need};
 use crate::exit::{self, Failure};
 use crate::output::Out;
-use crate::{Cli, CloudCmd, Command, ConfigCmd, DevicesCmd, InstancesCmd, PluginCmd, SecretsCmd, ServiceCmd, serve, service};
+use crate::{Cli, CloudCmd, Command, ConfigCmd, DevicesCmd, InstancesCmd, PluginCmd, SecretsCmd, ServiceCmd, serve, service, update};
 
 pub async fn run(cli: Cli) -> Result<(), Failure> {
     let home = Home::resolve(cli.home.clone());
@@ -92,7 +92,65 @@ pub async fn run(cli: Cli) -> Result<(), Failure> {
         Command::Service(ServiceCmd::Uninstall { dry_run }) => service_uninstall(&home, out, dry_run),
         Command::Cloud(CloudCmd::Publish { instance }) => publication(&home, ne, &out, &instance, true).await,
         Command::Cloud(CloudCmd::Unpublish { instance }) => publication(&home, ne, &out, &instance, false).await,
+        Command::Update { from, dry_run } => self_update(&home, out, &from, dry_run).await,
     }
+}
+
+async fn self_update(home: &Home, out: Out, from: &Path, dry_run: bool) -> Result<(), Failure> {
+    let (keys, test_trust) = update::trusted_keys()?;
+    if test_trust {
+        eprintln!("warning: development build; verifying with the test key in {}", update::TEST_KEY_VAR);
+    }
+    let running = env!("CARGO_PKG_VERSION");
+    let v = update::verify(from, &keys, running, &update::platform(), update::now_secs())?;
+    let exe = std::env::current_exe().map_err(|e| Failure::new(exit::FAILURE, format!("cannot find the portos executable: {e}")))?;
+    let mut report = json!({
+        "from": running,
+        "to": v.version,
+        "executable": exe.display().to_string(),
+        "testTrust": test_trust,
+        "dryRun": dry_run,
+        "updated": false,
+    });
+    if v.current || dry_run {
+        if out.json {
+            out.value(&report);
+        } else if v.current {
+            println!("portos {running} is already the version in {}.", from.display());
+        } else {
+            println!("Would update {} from {running} to {} ({} verified).", exe.display(), v.version, v.archive.display());
+        }
+        return Ok(());
+    }
+    let previous = update::install(&v, &exe)?;
+    report["updated"] = json!(true);
+    report["previous"] = json!(previous.display().to_string());
+    // A registered per-user service for this home and binary restarts on
+    // the new version; anything else keeps running the old one.
+    let restart = match service_definition(home) {
+        Ok(d) if std::fs::read_to_string(&d.path).is_ok_and(|c| c == d.contents) => Some(d),
+        _ => None,
+    };
+    let restarted = match &restart {
+        Some(d) => d.unload.iter().chain(&d.load).try_for_each(|c| service::run(c)).map(|()| true).map_err(|e| {
+            Failure::new(exit::FAILURE, format!("updated to {}, but restarting the service failed: {e}; restart it yourself", v.version))
+        })?,
+        None => false,
+    };
+    report["serviceRestarted"] = json!(restarted);
+    let daemon_running = !restarted && matches!(ipc::connect(home).await, Ok(Some(_)));
+    report["daemonStillOld"] = json!(daemon_running);
+    if out.json {
+        out.value(&report);
+    } else {
+        println!("Updated {} from {running} to {}. The previous binary is {}.", exe.display(), v.version, previous.display());
+        if restarted {
+            println!("Restarted the service.");
+        } else if daemon_running {
+            println!("The running daemon still runs {running}: stop it with `portos stop` and start it again.");
+        }
+    }
+    Ok(())
 }
 
 async fn one_shot(
