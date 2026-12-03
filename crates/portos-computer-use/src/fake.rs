@@ -5,6 +5,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use crate::OPERATIONS;
 use crate::backend::{
     AppRef, BackendCapabilities, BackendError, BackendErrorKind, BackendResult, ComputerBackend, Element, Input, NativeObservation, Rect,
     ValidatedAction, WindowRef,
@@ -26,6 +27,11 @@ pub struct FakeState {
     pub epoch: u64,
     /// Every injected input, for assertions.
     pub effects: Vec<String>,
+    pub pointer: Option<(u32, u32)>,
+    /// Total scroll in lines (right and down are positive).
+    pub scrolled: (i64, i64),
+    /// Operations this backend claims not to support.
+    pub unsupported: Vec<String>,
 }
 
 /// Cloning shares state, so a test can keep a handle to inspect it.
@@ -79,11 +85,10 @@ fn not_found(what: &str) -> BackendError {
 
 impl ComputerBackend for FakeBackend {
     fn capabilities(&self) -> BackendCapabilities {
+        let unsupported = self.with_state(|s| s.unsupported.clone());
         BackendCapabilities {
             kind: "fake".into(),
-            operations: ["start-session", "end-session", "list-applications", "list-windows", "observe", "click", "type-text", "press-key"]
-                .map(String::from)
-                .to_vec(),
+            operations: OPERATIONS.iter().filter(|o| !unsupported.iter().any(|u| u == *o)).map(|o| (*o).to_owned()).collect(),
             screen_capture_permission: true,
             input_control_permission: true,
         }
@@ -127,7 +132,7 @@ impl ComputerBackend for FakeBackend {
                     element_id: format!("e{}-name", s.epoch),
                     role: "text-field".into(),
                     name: format!("Name: {}", s.text),
-                    actions: vec!["focus".into()],
+                    actions: vec!["focus".into(), "set-value".into()],
                     bounds: FIELD,
                 },
             ],
@@ -158,6 +163,18 @@ impl ComputerBackend for FakeBackend {
                     } else {
                         s.focused_field = FIELD.contains(x, y);
                     }
+                }
+                Input::MovePointer { x, y } => s.pointer = Some((x, y)),
+                Input::Drag { path, .. } => s.pointer = path.last().map(|p| (p.x, p.y)),
+                Input::Scroll { x, y, dx, dy } => {
+                    s.pointer = Some((x, y));
+                    s.scrolled = (s.scrolled.0 + i64::from(dx), s.scrolled.1 + i64::from(dy));
+                }
+                Input::SetElementValue { element_id, value } => {
+                    if !element_id.ends_with("-name") {
+                        return Err(BackendError::new(BackendErrorKind::Unsupported, format!("set-value on {element_id}")));
+                    }
+                    s.text = value;
                 }
                 Input::ElementAction { element_id, action } => match (element_id.ends_with("-increment"), action.as_str()) {
                     (true, "press") => s.counter += 1,

@@ -538,16 +538,28 @@ async fn f06_an_edit_burst_starts_one_worker_with_the_final_config() {
     let e = env();
     e.rt.reconcile(None).await.unwrap();
     let stop = CancellationToken::new();
-    let task = crate::watch_config(e.rt.clone(), Duration::from_millis(200), stop.clone());
-    for n in 0..20 {
-        // Edits 2 ms apart, far inside one watch interval.
-        e.th.add_mock_instance("lights", &format!("[config]\nlights = [{{id = \"porch\", name = \"Porch {n}\"}}]\n"));
-        tokio::time::sleep(Duration::from_millis(2)).await;
-    }
+    let task = crate::watch_config(e.rt.clone(), Duration::from_millis(300), stop.clone());
+    // The burst spans several scans, with edits about 10 ms apart, so a
+    // watcher that applied the first change it saw would start a worker
+    // with an intermediate revision. It runs on its own OS thread: a busy
+    // tokio worker must not open a gap as long as the 300 ms quiet period.
+    let file = e.th.home.instances_dir().join("lights.toml");
+    tokio::task::spawn_blocking(move || {
+        for n in 0..40 {
+            let body = format!(
+                "schema_version = 1\n[instance]\nid = \"lights\"\nplugin = \"mock-light\"\nversion = \"0.1.0\"\n\
+                 [config]\nlights = [{{id = \"porch\", name = \"Porch {n}\"}}]\n"
+            );
+            std::fs::write(&file, body).unwrap();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    })
+    .await
+    .unwrap();
     let rt = e.rt.clone();
     eventually("the final revision", || {
         let rt = rt.clone();
-        async move { rt.routes().await.first().is_some_and(|r| r.display_name == "Porch 19") }
+        async move { rt.routes().await.first().is_some_and(|r| r.display_name == "Porch 39") }
     })
     .await;
     assert_eq!(e.spawner.spawns(), 1);

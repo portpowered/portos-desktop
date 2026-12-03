@@ -136,6 +136,20 @@ async fn bad_input_is_rejected_before_reaching_the_backend() {
         ("type-text", json!({"text": ""})),
         ("press-key", json!({"keys": []})),
         ("press-key", json!({"keys": ["rm -rf"]})),
+        ("move-pointer", json!({"position": {"x": 5, "y": 500}})),
+        ("move-pointer", json!({})),
+        ("drag", json!({"path": [{"x": 5, "y": 5}]})),
+        ("drag", json!({"path": [{"x": 5, "y": 5}, {"x": 500, "y": 5}]})),
+        ("drag", json!({"path": [{"x": 5, "y": 5}, {"x": 6, "y": 5}], "button": "fourth"})),
+        ("scroll", json!({"position": {"x": 5, "y": 5}})),
+        ("scroll", json!({"position": {"x": 5, "y": 5}, "deltaY": 1000})),
+        ("scroll", json!({"position": {"x": 5, "y": 5}, "deltaY": 1.5})),
+        ("perform-element-action", json!({"elementId": "e0-increment", "action": "delete"})),
+        ("perform-element-action", json!({"elementId": "e0-name", "action": "set-value"})),
+        ("set-element-value", json!({"elementId": "e0-increment", "value": "x"})),
+        ("set-element-value", json!({"elementId": "e0-name"})),
+        ("wait", json!({"durationMs": 0})),
+        ("wait", json!({"durationMs": 60_000})),
     ] {
         let err = e.computer_use(name, &base(extra.clone())).await.unwrap_err();
         assert_eq!(err.code, error_codes::INVALID_PARAMS, "{name} {extra}");
@@ -183,4 +197,93 @@ async fn attributes_reflect_backend_and_sessions() {
     assert_eq!(a["session-state"], "idle");
     assert_eq!(a["backend"], "fake");
     assert!(a["supported-operations"].as_array().unwrap().iter().any(|o| o == "observe"));
+}
+
+fn element_id(o: &Value, name_prefix: &str) -> Value {
+    o["elements"].as_array().unwrap().iter().find(|el| el["name"].as_str().unwrap().starts_with(name_prefix)).unwrap()["elementId"].clone()
+}
+
+/// C05: every baseline operation reaches the backend as the right input.
+#[tokio::test]
+async fn c05_every_baseline_operation_reaches_the_backend() {
+    let (e, fake) = engine(allowed()).await;
+    let sid = session(&e).await;
+    let o = observe(&e, &sid).await;
+    let act = |name: &'static str, extra: Value| {
+        let mut v = json!({"sessionId": sid, "observationId": o["observationId"], "target": target()});
+        v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let e = &e;
+        async move {
+            let r = e.computer_use(name, &v).await.unwrap_or_else(|err| panic!("{name}: {err:?}"));
+            assert_eq!(r["status"], "executed", "{name}");
+        }
+    };
+
+    act("move-pointer", json!({"position": {"x": 100, "y": 90}})).await;
+    assert_eq!(fake.with_state(|s| s.pointer), Some((100, 90)));
+    act("click", json!({"position": {"x": 20, "y": 20}, "clickCount": 2})).await;
+    act("click", json!({"position": {"x": 20, "y": 20}, "button": "right"})).await;
+    assert_eq!(fake.with_state(|s| s.counter), 3, "a double click counts twice");
+    act("drag", json!({"path": [{"x": 5, "y": 5}, {"x": 50, "y": 20}, {"x": 150, "y": 90}], "button": "left"})).await;
+    assert_eq!(fake.with_state(|s| s.pointer), Some((150, 90)));
+    act("scroll", json!({"position": {"x": 80, "y": 50}, "deltaY": 3})).await;
+    act("scroll", json!({"position": {"x": 80, "y": 50}, "deltaX": -2, "deltaY": -1})).await;
+    assert_eq!(fake.with_state(|s| s.scrolled), (-2, 2));
+    act("perform-element-action", json!({"elementId": element_id(&o, "Increment"), "action": "press"})).await;
+    assert_eq!(fake.with_state(|s| s.counter), 4);
+    act("set-element-value", json!({"elementId": element_id(&o, "Name"), "value": "draft"})).await;
+    act("perform-element-action", json!({"elementId": element_id(&o, "Name"), "action": "focus"})).await;
+    act("press-key", json!({"keys": ["Backspace"]})).await;
+    act("type-text", json!({"text": " ✓ héllo"})).await;
+    assert_eq!(fake.with_state(|s| s.text.clone()), "draf ✓ héllo");
+
+    let r = e.computer_use("wait", &json!({"sessionId": sid, "durationMs": 20})).await.unwrap();
+    assert_eq!(r["waitedMs"], 20);
+    let effects = fake.with_state(|s| s.effects.clone());
+    for kind in ["MovePointer", "Click", "Drag", "Scroll", "ElementAction", "SetElementValue", "PressKeys", "TypeText"] {
+        assert!(effects.iter().any(|f| f.starts_with(kind)), "{kind} never reached the backend: {effects:?}");
+    }
+    let ops = e.attributes()["supported-operations"].clone();
+    assert_eq!(ops.as_array().unwrap().len(), OPERATIONS.len(), "{ops}");
+}
+
+/// C05: an operation the backend does not support is a typed error, is not
+/// advertised, and never reaches the backend.
+#[tokio::test]
+async fn c05_an_unsupported_operation_is_a_typed_error() {
+    let fake = FakeBackend::default();
+    fake.with_state(|s| s.unsupported = vec!["drag".into()]);
+    let e = Engine::new(backend(fake.clone()).await, Settings::from_config(&allowed()));
+    assert!(!e.attributes()["supported-operations"].as_array().unwrap().iter().any(|o| o == "drag"));
+    let sid = session(&e).await;
+    let o = observe(&e, &sid).await;
+    let path = json!([{"x": 5, "y": 5}, {"x": 6, "y": 6}]);
+    let body = json!({"sessionId": sid, "observationId": o["observationId"], "target": target(), "path": path});
+    let err = e.computer_use("drag", &body).await.unwrap_err();
+    assert_eq!((err.code, reason(&err)), (error_codes::UNSUPPORTED, "UNSUPPORTED_OPERATION"));
+    assert!(fake.with_state(|s| s.effects.is_empty()));
+}
+
+/// `wait` is bounded and does not hold the session: other operations run
+/// meanwhile, and a session ended during the wait is reported.
+#[tokio::test]
+async fn wait_does_not_hold_the_session() {
+    let (e, _) = engine(allowed()).await;
+    let sid = session(&e).await;
+    let (long, short) = (json!({"sessionId": sid, "durationMs": 10_000}), json!({"sessionId": sid, "durationMs": 50}));
+    let (look, end) = (json!({"sessionId": sid, "target": target()}), json!({"sessionId": sid}));
+    // The wait is polled first, so it holds the session if it ever would.
+    tokio::select! {
+        biased;
+        _ = e.computer_use("wait", &long) => panic!("a 10 s wait finished first"),
+        r = tokio::time::timeout(Duration::from_secs(5), e.computer_use("observe", &look)) => {
+            r.expect("observe waited for the wait").unwrap();
+        }
+    }
+    let (waited, ended) = tokio::join!(e.computer_use("wait", &short), async {
+        tokio::task::yield_now().await;
+        e.computer_use("end-session", &end).await
+    });
+    ended.unwrap();
+    assert_eq!(reason(&waited.unwrap_err()), "SESSION_EXPIRED");
 }

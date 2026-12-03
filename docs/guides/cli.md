@@ -172,6 +172,14 @@ allow_computer_use = false    # offer computer use to local MCP clients
 
 MCP clients are refused computer use (exit code 8, or an MCP tool error) until `allow_computer_use = true`. The computer-use plugin also has its own allowlist. With an empty `allowed_apps`, every session is refused with `CONSENT_REQUIRED`. See [the computer-use contract](../computer-use-contract.md) for the full rules.
 
+The plugin's `computer-use` messages are:
+- **Sessions:** `start-session` and `end-session`.
+- **Targets:** `list-applications`, `list-windows` and `observe`.
+- **Input:** `click` (left, right or middle, `clickCount` 1–3), `move-pointer`, `drag` (a `path` of 2–64 positions), `scroll` (`deltaX`/`deltaY` in lines, up to 100; positive is right and down), `press-key`, `type-text`, `perform-element-action` (an action the element lists) and `set-element-value`.
+- **Waiting:** `wait` (`durationMs` up to 10000). It does not block other messages, and it fails if the session ends meanwhile.
+
+Every input message needs the `observationId` of a recent `observe` of the same window, and positions are pixels in that capture. A backend that cannot do an operation does not list it in `supported-operations`, and refuses it with `UNSUPPORTED_OPERATION`.
+
 ## Plugin signatures
 
 A plugin release may carry a `plugin.sig` file: an Ed25519 signature over the SHA-256 of every other file in the release. The runtime loads a plugin only if:

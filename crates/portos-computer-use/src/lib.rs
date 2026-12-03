@@ -37,16 +37,38 @@ use portos_plugin_sdk::{Context, Plugin};
 use serde_json::{Map, Value, json};
 
 pub use crate::backend::ComputerBackend;
-use crate::backend::{BackendError, BackendErrorKind, Button, Element, Input, ValidatedAction, WindowRef};
+use crate::backend::{BackendError, BackendErrorKind, Button, Element, Input, Point, ValidatedAction, WindowRef};
 pub use crate::fake::FakeBackend;
 pub use crate::remote::{RemoteBackend, serve_backend};
 
 pub const ROUTE_ID: &str = "computer";
+/// Every `computer-use` operation the engine implements.
+pub const OPERATIONS: [&str; 14] = [
+    "start-session",
+    "end-session",
+    "list-applications",
+    "list-windows",
+    "observe",
+    "click",
+    "move-pointer",
+    "drag",
+    "scroll",
+    "type-text",
+    "press-key",
+    "wait",
+    "perform-element-action",
+    "set-element-value",
+];
 const MAX_SESSIONS: usize = 4;
 const MAX_OBSERVATIONS_PER_SESSION: usize = 16;
 /// Inline base64 ceiling, below the plugin protocol's 1 MiB frame.
 const MAX_INLINE_MEDIA: usize = 512 * 1024;
 const MAX_TEXT: usize = 10_000;
+/// The longest `wait` (contract §3: bounded, not a long blocking operation).
+const MAX_WAIT_MS: u64 = 10_000;
+const MAX_DRAG_POINTS: usize = 64;
+/// The largest scroll per call, in lines, on either axis.
+const MAX_SCROLL: i32 = 100;
 
 fn ns(interface: &str) -> String {
     format!("{CAPABILITY_PREFIX}{interface}")
@@ -281,7 +303,10 @@ impl<B: ComputerBackend> Engine<B> {
                 Ok(json!({"windows": list}))
             }
             "observe" => self.observe(body).await,
-            "click" | "type-text" | "press-key" => self.act(name, body).await,
+            "wait" => self.wait(body).await,
+            "click" | "move-pointer" | "drag" | "scroll" | "type-text" | "press-key" | "perform-element-action" | "set-element-value" => {
+                self.act(name, body).await
+            }
             other => Err(fail(error_codes::UNSUPPORTED, "UNSUPPORTED_OPERATION", format!("computer-use/{other}"))),
         }
     }
@@ -374,6 +399,20 @@ impl<B: ComputerBackend> Engine<B> {
         Ok(out)
     }
 
+    /// A bounded pause. The session is not held while waiting, so other
+    /// operations and `end-session` go ahead; a session that ended or
+    /// expired meanwhile is reported.
+    async fn wait(&self, body: &Value) -> Result<Value, RpcError> {
+        let ms = body.get("durationMs").and_then(Value::as_u64).filter(|ms| (1..=MAX_WAIT_MS).contains(ms));
+        let ms = ms.ok_or_else(|| RpcError::invalid_params(format!("durationMs must be 1-{MAX_WAIT_MS}")))?;
+        let (sid, s) = self.session(body).await?;
+        let waited = Duration::from_millis(ms).min(s.expires.saturating_duration_since(Instant::now()));
+        drop(s);
+        tokio::time::sleep(waited).await;
+        self.session(body).await?;
+        Ok(json!({"sessionId": sid, "waitedMs": u64::try_from(waited.as_millis()).unwrap_or(u64::MAX)}))
+    }
+
     async fn act(&self, name: &str, body: &Value) -> Result<Value, RpcError> {
         let (sid, s) = self.session(body).await?;
         let (app, window) = Self::target(body, &s)?;
@@ -387,6 +426,37 @@ impl<B: ComputerBackend> Engine<B> {
         }
         let input = match name {
             "click" => click_input(body, b)?,
+            "move-pointer" => {
+                let Point { x, y } = point(body.get("position"), b)?;
+                Input::MovePointer { x, y }
+            }
+            "drag" => drag_input(body, b)?,
+            "scroll" => scroll_input(body, b)?,
+            "perform-element-action" => {
+                let el = element(body, b)?;
+                let action = str_field(body, "action")?;
+                if action == "set-value" {
+                    return Err(RpcError::invalid_params("use computer-use/set-element-value to set a value"));
+                }
+                if !el.actions.iter().any(|a| a == action) {
+                    return Err(RpcError::invalid_params(format!(
+                        "element {} does not offer {action:?}; it offers {:?}",
+                        el.element_id, el.actions
+                    )));
+                }
+                Input::ElementAction { element_id: el.element_id.clone(), action: action.to_owned() }
+            }
+            "set-element-value" => {
+                let el = element(body, b)?;
+                if !el.actions.iter().any(|a| a == "set-value") {
+                    return Err(RpcError::invalid_params(format!("element {} is not editable", el.element_id)));
+                }
+                let value = str_field(body, "value")?;
+                if value.chars().count() > MAX_TEXT {
+                    return Err(RpcError::invalid_params(format!("value is longer than {MAX_TEXT} characters")));
+                }
+                Input::SetElementValue { element_id: el.element_id.clone(), value: value.to_owned() }
+            }
             "type-text" => {
                 let text = str_field(body, "text")?;
                 if text.chars().count() > MAX_TEXT {
@@ -419,33 +489,74 @@ impl<B: ComputerBackend> Engine<B> {
     }
 }
 
-fn click_input(body: &Value, b: &Binding) -> Result<Input, RpcError> {
-    let button = match body.get("button").and_then(Value::as_str).unwrap_or("left") {
-        "left" => Button::Left,
-        "right" => Button::Right,
-        "middle" => Button::Middle,
-        other => return Err(RpcError::invalid_params(format!("unknown button {other:?}"))),
-    };
-    let count = u8::try_from(body.get("clickCount").and_then(Value::as_u64).unwrap_or(1)).ok().filter(|c| (1..=3).contains(c));
-    let count = count.ok_or_else(|| RpcError::invalid_params("clickCount must be 1, 2 or 3"))?;
-    if let Some(id) = body.get("elementId").and_then(Value::as_str) {
-        let el = b.elements.iter().find(|e| e.element_id == id).ok_or_else(|| stale("the element is not in this observation"))?;
-        // Prefer semantic invocation when the element supports it.
-        if button == Button::Left && count == 1 && el.actions.iter().any(|a| a == "press") {
-            return Ok(Input::ElementAction { element_id: id.to_owned(), action: "press".into() });
-        }
-        let r = el.bounds;
-        return Ok(Input::Click { x: r.x + r.width / 2, y: r.y + r.height / 2, button, count });
+fn button(body: &Value) -> Result<Button, RpcError> {
+    match body.get("button").and_then(Value::as_str).unwrap_or("left") {
+        "left" => Ok(Button::Left),
+        "right" => Ok(Button::Right),
+        "middle" => Ok(Button::Middle),
+        other => Err(RpcError::invalid_params(format!("unknown button {other:?}"))),
     }
-    let p = body.get("position").ok_or_else(|| RpcError::invalid_params("elementId or position is required"))?;
+}
+
+/// The element `elementId` names, which must be in the observation.
+fn element<'a>(body: &Value, b: &'a Binding) -> Result<&'a Element, RpcError> {
+    let id = str_field(body, "elementId")?;
+    b.elements.iter().find(|e| e.element_id == id).ok_or_else(|| stale("the element is not in this observation"))
+}
+
+/// A position inside the observation's capture.
+fn point(p: Option<&Value>, b: &Binding) -> Result<Point, RpcError> {
+    let p = p.ok_or_else(|| RpcError::invalid_params("position is required"))?;
     if p.get("space").and_then(Value::as_str).is_some_and(|s| s != "capture-pixels") {
         return Err(RpcError::invalid_params("position.space must be \"capture-pixels\""));
     }
     let coord = |k: &str| p.get(k).and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok());
     match (coord("x"), coord("y")) {
-        (Some(x), Some(y)) if x < b.width && y < b.height => Ok(Input::Click { x, y, button, count }),
+        (Some(x), Some(y)) if x < b.width && y < b.height => Ok(Point { x, y }),
         _ => Err(RpcError::invalid_params(format!("position must be inside the {}x{} capture", b.width, b.height))),
     }
+}
+
+fn click_input(body: &Value, b: &Binding) -> Result<Input, RpcError> {
+    let button = button(body)?;
+    let count = u8::try_from(body.get("clickCount").and_then(Value::as_u64).unwrap_or(1)).ok().filter(|c| (1..=3).contains(c));
+    let count = count.ok_or_else(|| RpcError::invalid_params("clickCount must be 1, 2 or 3"))?;
+    if body.get("elementId").is_some() {
+        let el = element(body, b)?;
+        // Prefer semantic invocation when the element supports it.
+        if button == Button::Left && count == 1 && el.actions.iter().any(|a| a == "press") {
+            return Ok(Input::ElementAction { element_id: el.element_id.clone(), action: "press".into() });
+        }
+        let r = el.bounds;
+        return Ok(Input::Click { x: r.x + r.width / 2, y: r.y + r.height / 2, button, count });
+    }
+    let p = body.get("position").ok_or_else(|| RpcError::invalid_params("elementId or position is required"))?;
+    let Point { x, y } = point(Some(p), b)?;
+    Ok(Input::Click { x, y, button, count })
+}
+
+fn drag_input(body: &Value, b: &Binding) -> Result<Input, RpcError> {
+    let path = body.get("path").and_then(Value::as_array).filter(|p| (2..=MAX_DRAG_POINTS).contains(&p.len()));
+    let path = path.ok_or_else(|| RpcError::invalid_params(format!("path must be 2-{MAX_DRAG_POINTS} positions")))?;
+    let path = path.iter().map(|p| point(Some(p), b)).collect::<Result<Vec<_>, _>>()?;
+    Ok(Input::Drag { path, button: button(body)? })
+}
+
+fn scroll_input(body: &Value, b: &Binding) -> Result<Input, RpcError> {
+    let Point { x, y } = point(body.get("position"), b)?;
+    let delta = |k: &str| match body.get(k) {
+        None => Ok(0),
+        Some(v) => v
+            .as_i64()
+            .and_then(|d| i32::try_from(d).ok())
+            .filter(|d| d.abs() <= MAX_SCROLL)
+            .ok_or_else(|| RpcError::invalid_params(format!("{k} must be a whole number of lines from -{MAX_SCROLL} to {MAX_SCROLL}"))),
+    };
+    let (dx, dy) = (delta("deltaX")?, delta("deltaY")?);
+    if dx == 0 && dy == 0 {
+        return Err(RpcError::invalid_params("deltaX or deltaY is required"));
+    }
+    Ok(Input::Scroll { x, y, dx, dy })
 }
 
 /// Opaque, unguessable-enough IDs without another dependency.

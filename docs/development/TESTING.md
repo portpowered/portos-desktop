@@ -79,6 +79,8 @@ Rows of the [test plan](../test-plan.md) that have tests so far. *Partly* means 
 | M09 | `m09_the_default_home_is_per_user`, `m09_the_default_home_is_per_user_and_works` | Partly: the per-user default home and local control from it (the process test runs on macOS and Linux); the signed archive on a non-admin account with the release workflow |
 | C02 | `display_snapshot_is_off_by_default_and_base64_only`, `mcp_observe_act_observe_with_image_blocks` | Fake backend, local MCP only |
 | C04 | `observe_click_observe_loop`, `the_engine_runs_observe_act_observe_through_a_helper_process` | Fake backend |
+| C05 | `c05_every_baseline_operation_reaches_the_backend`, `c05_an_unsupported_operation_is_a_typed_error`, `bad_input_is_rejected_before_reaching_the_backend`, `wait_does_not_hold_the_session` | Fake backend, in-process and over the helper protocol; modifiers and native OS mapping with the native backends |
+| C06 | `observe_click_observe_loop`, `targets_outside_the_allowlist_are_denied`, `c05_every_baseline_operation_reaches_the_backend` | Partly, fake backend: only allowed apps are listed, and element actions and set-value are checked against the observation; launch and focus are not implemented |
 | C07 | `stale_observations_are_rejected_and_nothing_is_applied` | Fake backend |
 | C09 | `targets_outside_the_allowlist_are_denied`, `sessions_end_expire_and_are_bounded` | Fake backend |
 | C10, C11 | `a_lost_helper_is_outcome_unknown_for_input`, `a_dead_helper_makes_the_computer_unavailable_and_ends_its_sessions` | Fake backend; cloud half with M3 |

@@ -80,10 +80,49 @@ pub enum Button {
 /// On the helper wire: `{"type": "click", "args": {"x": 1, ...}}`, `{"type": "type-text", "args": "hi"}`.
 #[serde(tag = "type", content = "args", rename_all = "kebab-case", rename_all_fields = "camelCase")]
 pub enum Input {
-    Click { x: u32, y: u32, button: Button, count: u8 },
-    ElementAction { element_id: String, action: String },
+    Click {
+        x: u32,
+        y: u32,
+        button: Button,
+        count: u8,
+    },
+    /// Moves the pointer without pressing anything.
+    MovePointer {
+        x: u32,
+        y: u32,
+    },
+    /// Presses `button` at the first point, moves through the rest in order
+    /// and releases at the last. A backend releases the button on error.
+    Drag {
+        path: Vec<Point>,
+        button: Button,
+    },
+    /// Wheel scroll at a point, in lines: positive `dy` scrolls down,
+    /// positive `dx` scrolls right.
+    Scroll {
+        x: u32,
+        y: u32,
+        dx: i32,
+        dy: i32,
+    },
+    ElementAction {
+        element_id: String,
+        action: String,
+    },
+    /// Replaces an editable element's value (its `set-value` action).
+    SetElementValue {
+        element_id: String,
+        value: String,
+    },
     TypeText(String),
     PressKeys(Vec<String>),
+}
+
+/// A point in capture pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Point {
+    pub x: u32,
+    pub y: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
