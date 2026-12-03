@@ -19,12 +19,22 @@ runs them; each also runs locally.
         OUT/SHA256SUMS, built from the commit by the release workflow. It is
         unsigned; release engineering signs it with the other artifacts.
 
+    python scripts/release.py docs-snapshot OUT [--version V]
+        Writes OUT/portos-<version>-docs.tar.gz, the versioned snapshot of
+        the user docs (README, CHANGELOG, docs/guides, docs/how-it-works,
+        docs/reference) for the website's archive, and records it in
+        OUT/SHA256SUMS (test plan DOC08).
+
     python scripts/release.py manifest OUT --gates DIR --commit SHA [--version V]
         Writes OUT/evidence.json: the commit, every archive with its
-        SHA-256, the gate results per target from DIR/*.json, and what is
-        not shipped yet (scripts/release-gates.json). Fails when an archive,
-        an SBOM, the provenance (or a file it does not match) or a required
-        gate result is missing, skipped or failed.
+        SHA-256, the gate results per target from DIR/*.json, the release
+        docs, and what is not shipped yet (scripts/release-gates.json).
+        Fails when an archive, an SBOM, the provenance (or a file it does
+        not match) or a required gate result is missing, skipped or failed,
+        or when the release docs are incomplete (DOC08): the version's
+        release notes, its upgrade notes (after the first release), the
+        docs snapshot, or a document of the docs inventory that is neither
+        present nor listed as not written yet.
 
     python scripts/release.py metadata DIR [--version V] [--expires-days N]
         Writes DIR/release.json from DIR/SHA256SUMS: the update metadata
@@ -42,10 +52,11 @@ Exit codes: 0 done, 1 a check failed, 2 usage.
 """
 
 import argparse
-import time
 import hashlib
 import json
+import os
 import re
+import time
 import shutil
 import sys
 from pathlib import Path
@@ -103,6 +114,75 @@ def check_tag(tag: str, root: Path = REPO) -> str:
 
 INSTALLER_KINDS = {".pkg": "pkg", ".msi": "msi"}
 SBOM_SUFFIX = ".cdx.json"  # scripts/sbom.py, one per target
+DOCS_SUFFIX = "-docs.tar.gz"  # docs-snapshot, one per release
+# The user docs, as the website publishes them for each release.
+SNAPSHOT = ("README.md", "CHANGELOG.md", "docs/guides", "docs/how-it-works", "docs/reference")
+
+
+def docs_snapshot(out: Path, version: str, root: Path = REPO, mtime: float = None) -> Path:
+    """Writes OUT/portos-<version>-docs.tar.gz and records it in SHA256SUMS."""
+    files = []
+    for entry in SNAPSHOT:
+        path = root / entry
+        if path.is_file():
+            files.append((entry, path, False))
+        elif path.is_dir():
+            files.extend((p.relative_to(root).as_posix(), p, False) for p in path.rglob("*") if p.is_file())
+    if not any(name.startswith("docs/") for name, _, _ in files):
+        raise Failed(f"no user docs under {root / 'docs'}")
+    out.mkdir(parents=True, exist_ok=True)
+    archive = out / f"portos-{version}{DOCS_SUFFIX}"
+    mtime = float(os.environ.get("SOURCE_DATE_EPOCH", 315532800)) if mtime is None else mtime
+    package.write_tar(archive, f"portos-{version}-docs", sorted(files), mtime)
+    package.record_checksum(out / "SHA256SUMS", archive)
+    return archive
+
+
+def _earlier_releases(changelog: Path, version: str) -> list:
+    """The released versions CHANGELOG.md lists below `version`."""
+    versions = re.findall(r"^## \[([^\]]+)\]", changelog.read_text(encoding="utf-8"), re.M)
+    return versions[versions.index(version) + 1 :] if version in versions else []
+
+
+def check_docs(version: str, inventory: dict, snapshot: str, root: Path = REPO):
+    """({releaseNotes, upgradeNotes, snapshot, inventory}, problems) for DOC08."""
+    problems, notes, upgrade = [], False, None
+    try:
+        body = changelog_section(root / "CHANGELOG.md", version)
+        notes = True
+        if not _earlier_releases(root / "CHANGELOG.md", version):
+            upgrade = "first release"
+        elif re.search(r"^### Upgrade notes\s*$", body, re.M):
+            upgrade = "present"
+        else:
+            problems.append(f"the {version} section of CHANGELOG.md has no `### Upgrade notes` part")
+    except Failed as e:
+        problems.append(f"no release notes: {e}")
+    if not snapshot:
+        problems.append("no docs snapshot (release.py docs-snapshot)")
+    not_written = inventory.get("notWritten", {})
+    present = []
+    for doc in inventory.get("required", []):
+        path = root / doc
+        exists = path.is_file() or (path.is_dir() and any(path.iterdir()))
+        if exists and doc in not_written:
+            problems.append(f"{doc} is written; remove it from docs.notWritten in release-gates.json")
+        elif exists:
+            present.append(doc)
+        elif doc not in not_written:
+            problems.append(f"{doc} is in the {inventory.get('train', 'release')} docs inventory but missing")
+    for doc in not_written:
+        if doc not in inventory.get("required", []):
+            problems.append(f"docs.notWritten names {doc}, which the docs inventory does not require")
+    record = {
+        "releaseNotes": notes,
+        "upgradeNotes": upgrade,
+        "snapshot": snapshot,
+        "train": inventory.get("train"),
+        "present": present,
+        "notWritten": not_written,
+    }
+    return record, problems
 
 
 def collect(out: Path, sources) -> list:
@@ -185,7 +265,7 @@ def check_provenance(out: Path, commit: str) -> list:
     return problems
 
 
-def manifest(out: Path, gates_dir: Path, commit: str, version: str, config_file: Path = GATES_FILE) -> dict:
+def manifest(out: Path, gates_dir: Path, commit: str, version: str, config_file: Path = GATES_FILE, root: Path = REPO) -> dict:
     config = json.loads(config_file.read_text(encoding="utf-8"))
     out.mkdir(parents=True, exist_ok=True)
     problems = package.verify(out)
@@ -197,6 +277,8 @@ def manifest(out: Path, gates_dir: Path, commit: str, version: str, config_file:
             kind, target = "deb", f"linux-{deb.group(1)}"
         elif name.endswith(SBOM_SUFFIX):
             kind, target = "sbom", next((t for t in config["targets"] if name.endswith(f"-{t}{SBOM_SUFFIX}")), None)
+        elif name.endswith(DOCS_SUFFIX):
+            kind, target = "docs", None
         else:
             # Installers name their target like archives do; only archives count as the target's archive.
             kind = INSTALLER_KINDS.get(Path(name).suffix, "archive")
@@ -220,6 +302,9 @@ def manifest(out: Path, gates_dir: Path, commit: str, version: str, config_file:
                 problems.append(f"{target}: required gate {gate} is {status}")
     provenance_problems = check_provenance(out, commit) if (out / "SHA256SUMS").exists() else []
     problems.extend(provenance_problems)
+    snapshot = next((a["name"] for a in artifacts if a["name"] == f"portos-{version}{DOCS_SUFFIX}"), None)
+    docs, docs_problems = check_docs(version, config.get("docs", {}), snapshot, root)
+    problems.extend(docs_problems)
     evidence = {
         "version": version,
         "commit": commit,
@@ -233,6 +318,7 @@ def manifest(out: Path, gates_dir: Path, commit: str, version: str, config_file:
             if provenance_problems
             else {"name": PROVENANCE, "sha256": hashlib.sha256((out / PROVENANCE).read_bytes()).hexdigest(), "signed": False}
         ),
+        "docs": docs,
         "approval": None,
         "passed": not problems,
         "problems": problems,
@@ -253,8 +339,8 @@ def release_metadata(out: Path, version: str, expires_days: int, now: float = No
         if not line.strip():
             continue
         digest, name = line.split("  ", 1)
-        if name.endswith((".deb", SBOM_SUFFIX, *INSTALLER_KINDS)):
-            continue  # APT and the installers update their own installs, not `portos update`; an SBOM is not installed
+        if name.endswith((".deb", SBOM_SUFFIX, DOCS_SUFFIX, *INSTALLER_KINDS)):
+            continue  # APT and the installers update their own installs, not `portos update`; an SBOM or the docs are not installed
         found = re.fullmatch(rf"portos-{re.escape(version)}-([a-z0-9]+-[a-z0-9]+)\.(zip|tar\.gz)", name)
         if not found:
             raise Failed(f"{name} is not a portos {version} archive")
@@ -285,11 +371,15 @@ def main(argv=None) -> int:
     p.add_argument("--repository", required=True, help="the repository's https:// URL")
     p.add_argument("--ref", required=True, help="the git ref that was built, such as refs/tags/v1.2.0")
     p.add_argument("--run", help="the URL of the workflow run")
+    p = sub.add_parser("docs-snapshot", help="write the versioned snapshot of the user docs")
+    p.add_argument("out", type=Path)
+    p.add_argument("--version")
     p = sub.add_parser("manifest", help="write the evidence manifest; fail on a missing or failed gate")
     p.add_argument("out", type=Path)
     p.add_argument("--gates", type=Path, required=True)
     p.add_argument("--commit", required=True)
     p.add_argument("--version")
+    p.add_argument("--root", type=Path, default=REPO, help="the source checkout whose docs are checked (default: this one)")
     p = sub.add_parser("metadata", help="write release.json, the update metadata to sign")
     p.add_argument("out", type=Path)
     p.add_argument("--version")
@@ -310,9 +400,12 @@ def main(argv=None) -> int:
         elif args.command == "provenance":
             statement = provenance(args.out, args.commit, args.repository, args.ref, args.run)
             print(f"release: wrote {args.out / PROVENANCE} for {len(statement['subject'])} files")
+        elif args.command == "docs-snapshot":
+            version = args.version or workspace_version(REPO / "Cargo.toml")
+            print(f"release: wrote {docs_snapshot(args.out, version)}")
         elif args.command == "manifest":
             version = args.version or workspace_version(REPO / "Cargo.toml")
-            evidence = manifest(args.out, args.gates, args.commit, version)
+            evidence = manifest(args.out, args.gates, args.commit, version, root=args.root)
             for problem in evidence["problems"]:
                 print(f"release: {problem}", file=sys.stderr)
             if not evidence["passed"]:

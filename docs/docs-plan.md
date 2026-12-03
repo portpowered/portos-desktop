@@ -82,6 +82,8 @@ The plan files live under `docs/` (moved from the repository root), which the RE
 | ADRs for every decision in the plan-validation list | ✓ | | Written as decisions are ratified in M0 |
 | Monolith: capability docs for `computer-use`, agent skill, website device guide | ✓ | | Shipped with the backend prerequisite changes |
 
+*Checked at release (test plan DOC08):* the inventory for the train is `docs` in [`scripts/release-gates.json`](../scripts/release-gates.json). The release's evidence manifest fails when a document in it is missing and not listed as not written yet, with its reason. A test keeps the list in step with this plan.
+
 ## 4. Docs-as-code rules
 
 1. **Same change.** A behaviour change and its docs change land in the same PR. Reviewers block PRs that change CLI flags, config, permissions, error codes or user-visible flows without docs.

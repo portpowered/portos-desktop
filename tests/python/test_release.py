@@ -9,8 +9,9 @@ import contextlib
 import hashlib
 import io
 import json
-import sys
 import shutil
+import sys
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -36,6 +37,10 @@ CHANGELOG = """# Changelog
 ### Security and privacy
 
 - Connects to the device gateway.
+
+### Upgrade notes
+
+- Link again after upgrading.
 
 ## [1.1.0] - 2026-10-01
 
@@ -109,6 +114,19 @@ class ChangelogAndTag(unittest.TestCase):
         self.assertIn("### Security and privacy", out)
 
 
+def checkout(root: Path) -> Path:
+    """A source checkout with the changelog and every inventory document
+    that release-gates.json does not list as not written yet."""
+    root.mkdir(parents=True)
+    (root / "CHANGELOG.md").write_text(CHANGELOG, encoding="utf-8")
+    inventory = json.loads(release.GATES_FILE.read_text(encoding="utf-8"))["docs"]
+    for doc in inventory["required"]:
+        if doc not in inventory["notWritten"] and not (root / doc).exists():
+            (root / doc).parent.mkdir(parents=True, exist_ok=True)
+            (root / doc).write_text(f"# {doc}\n", encoding="utf-8")
+    return root
+
+
 class CollectAndManifest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -118,6 +136,15 @@ class CollectAndManifest(unittest.TestCase):
         self.dist = self.root / "dist"
         self.gates = self.root / "gates"
         self.gates.mkdir()
+        self.checkout = checkout(self.root / "checkout")
+
+    def manifest(self, out=None):
+        return release.manifest(out or self.dist, self.gates, COMMIT, "1.2.0", root=self.checkout)
+
+    def finish(self):
+        """The draft job's steps after collect: the docs snapshot and the provenance."""
+        release.docs_snapshot(self.dist, "1.2.0", self.checkout, mtime=0)
+        release.provenance(self.dist, COMMIT, REPOSITORY, "refs/tags/v1.2.0")
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -143,17 +170,24 @@ class CollectAndManifest(unittest.TestCase):
         release.collect(self.dist, self.sources)
         for target in self.targets:
             self.write_gates(target)
+        self.assertEqual(run("docs-snapshot", str(self.dist), "--version", "1.2.0")[0], 0)
         self.assertEqual(run("provenance", str(self.dist), "--commit", COMMIT, "--repository", REPOSITORY, "--ref", "refs/tags/v1.2.0")[0], 0)
-        code, _, err = run("manifest", str(self.dist), "--gates", str(self.gates), "--commit", COMMIT, "--version", "1.2.0")
+        args = ("manifest", str(self.dist), "--gates", str(self.gates), "--commit", COMMIT, "--version", "1.2.0")
+        code, _, err = run(*args, "--root", str(self.checkout))
         self.assertEqual(code, 0, err)
         evidence = json.loads((self.dist / "evidence.json").read_text(encoding="utf-8"))
         self.assertTrue(evidence["passed"])
         self.assertEqual(evidence["commit"], COMMIT)
-        self.assertEqual({a["target"] for a in evidence["artifacts"]}, set(self.targets))
+        self.assertEqual({a["target"] for a in evidence["artifacts"] if a["kind"] != "docs"}, set(self.targets))
         self.assertTrue(all(not a["signed"] and len(a["sha256"]) == 64 for a in evidence["artifacts"]))
         # Each target's SBOM is recorded by kind and named in `sbom`.
         self.assertEqual(evidence["sbom"], {t: f"portos-1.2.0-{t}.cdx.json" for t in self.targets})
-        self.assertEqual(sorted(a["kind"] for a in evidence["artifacts"]), ["archive"] * 3 + ["sbom"] * 3)
+        self.assertEqual(sorted(a["kind"] for a in evidence["artifacts"]), ["archive"] * 3 + ["docs"] + ["sbom"] * 3)
+        # DOC08: the release docs, with what is not written yet named.
+        docs = evidence["docs"]
+        self.assertEqual((docs["releaseNotes"], docs["upgradeNotes"], docs["snapshot"]), (True, "present", "portos-1.2.0-docs.tar.gz"))
+        self.assertIn("docs/reference/errors.md", docs["present"])
+        self.assertIn("SECURITY.md", docs["notWritten"])
         # Unshipped features are named, never recorded as passing.
         self.assertIn("installers", evidence["notShipped"]["install"])
         self.assertNotIn("install", evidence["gates"]["windows-x64"])
@@ -186,8 +220,8 @@ class CollectAndManifest(unittest.TestCase):
         release.collect(self.dist, self.sources)
         for target in self.targets:
             self.write_gates(target)
-        release.provenance(self.dist, COMMIT, REPOSITORY, "refs/tags/v1.2.0")
-        evidence = release.manifest(self.dist, self.gates, COMMIT, "1.2.0")
+        self.finish()
+        evidence = self.manifest()
         self.assertTrue(evidence["passed"], evidence["problems"])
         kinds = {a["name"]: (a["kind"], a["target"]) for a in evidence["artifacts"]}
         self.assertEqual(kinds["portos_1.2.0_amd64.deb"], ("deb", "linux-amd64"))
@@ -200,7 +234,7 @@ class CollectAndManifest(unittest.TestCase):
         only_deb.mkdir()
         shutil.copyfile(deb, only_deb / deb.name)
         release.package.record_checksum(only_deb / "SHA256SUMS", only_deb / deb.name)
-        evidence = release.manifest(only_deb, self.gates, COMMIT, "1.2.0")
+        evidence = self.manifest(only_deb)
         self.assertIn("no archive for linux-amd64", evidence["problems"])
 
     def test_installers_are_recorded_by_kind_but_are_not_archives(self):
@@ -212,8 +246,8 @@ class CollectAndManifest(unittest.TestCase):
         release.collect(self.dist, self.sources)
         for target in self.targets:
             self.write_gates(target)
-        release.provenance(self.dist, COMMIT, REPOSITORY, "refs/tags/v1.2.0")
-        evidence = release.manifest(self.dist, self.gates, COMMIT, "1.2.0")
+        self.finish()
+        evidence = self.manifest()
         self.assertTrue(evidence["passed"], evidence["problems"])
         kinds = {a["name"]: (a["kind"], a["target"]) for a in evidence["artifacts"]}
         self.assertEqual(kinds["portos-1.2.0-windows-x64.msi"], ("msi", "windows-x64"))
@@ -227,7 +261,7 @@ class CollectAndManifest(unittest.TestCase):
         only.mkdir()
         shutil.copyfile(macos / "portos-1.2.0-macos-arm64.pkg", only / "portos-1.2.0-macos-arm64.pkg")
         release.package.record_checksum(only / "SHA256SUMS", only / "portos-1.2.0-macos-arm64.pkg")
-        evidence = release.manifest(only, self.gates, COMMIT, "1.2.0")
+        evidence = self.manifest(only)
         self.assertIn("no archive for macos-arm64", evidence["problems"])
 
     def test_provenance_names_every_file_and_the_commit(self):
@@ -252,7 +286,7 @@ class CollectAndManifest(unittest.TestCase):
         self.assertEqual(release.check_provenance(self.dist, COMMIT), ["provenance.intoto.json does not name exactly the files in SHA256SUMS"])
         for target in self.targets:
             self.write_gates(target)
-        evidence = release.manifest(self.dist, self.gates, COMMIT, "1.2.0")
+        evidence = self.manifest()
         self.assertIn("provenance.intoto.json does not name exactly the files in SHA256SUMS", evidence["problems"])
         self.assertIsNone(evidence["provenance"])
 
@@ -279,10 +313,64 @@ class CollectAndManifest(unittest.TestCase):
             "no archive for linux-amd64",
             "no SBOM for linux-amd64",
             "no provenance.intoto.json",
+            "no docs snapshot (release.py docs-snapshot)",
         ]:
             self.assertIn(problem, err)
         evidence = json.loads((self.dist / "evidence.json").read_text(encoding="utf-8"))
         self.assertFalse(evidence["passed"])
+
+
+    def test_the_docs_snapshot_is_the_user_docs_and_reproducible(self):
+        (self.checkout / "docs" / "test-plan.md").write_text("internal", encoding="utf-8")
+        archive = release.docs_snapshot(self.dist, "1.2.0", self.checkout, mtime=0)
+        with tarfile.open(archive) as t:
+            names = t.getnames()
+        self.assertIn("portos-1.2.0-docs/CHANGELOG.md", names)
+        self.assertIn("portos-1.2.0-docs/docs/guides/run-as-daemon.md", names)
+        self.assertIn("portos-1.2.0-docs/docs/reference/errors.md", names)
+        self.assertFalse([n for n in names if n.endswith("test-plan.md") or "/development/" in n], "plans and development docs are not user docs")
+        self.assertEqual(release.package.verify(self.dist), [])
+        first = archive.read_bytes()
+        self.assertEqual(release.docs_snapshot(self.root / "again", "1.2.0", self.checkout, mtime=0).read_bytes(), first)
+        # Neither `portos update` nor a package manager installs it.
+        release.collect(self.dist, self.sources)
+        release.docs_snapshot(self.dist, "1.2.0", self.checkout, mtime=0)
+        self.assertNotIn("docs", json.dumps(release.release_metadata(self.dist, "1.2.0", 30, now=0)["archives"]))
+
+    def test_incomplete_release_docs_fail_the_release(self):
+        release.collect(self.dist, self.sources)
+        for target in self.targets:
+            self.write_gates(target)
+        self.finish()
+        self.assertTrue(self.manifest()["passed"])
+
+        # No upgrade notes after an earlier release; a missing inventory
+        # document; a document still listed as not written that now exists.
+        changelog = self.checkout / "CHANGELOG.md"
+        changelog.write_text(CHANGELOG.replace("### Upgrade notes", "### Changed"), encoding="utf-8")
+        (self.checkout / "docs/reference/errors.md").unlink()
+        (self.checkout / "SECURITY.md").write_text("# Security\n", encoding="utf-8")
+        problems = self.manifest()["problems"]
+        self.assertIn("the 1.2.0 section of CHANGELOG.md has no `### Upgrade notes` part", problems)
+        self.assertIn("docs/reference/errors.md is in the R1 docs inventory but missing", problems)
+        self.assertIn("SECURITY.md is written; remove it from docs.notWritten in release-gates.json", problems)
+
+        # The first release needs no upgrade notes; a version without notes fails.
+        evidence = release.manifest(self.dist, self.gates, COMMIT, "1.1.0", root=self.checkout)
+        self.assertEqual(evidence["docs"]["upgradeNotes"], "first release")
+        evidence = release.manifest(self.dist, self.gates, COMMIT, "1.3.0", root=self.checkout)
+        self.assertFalse(evidence["docs"]["releaseNotes"])
+        self.assertIn("no docs snapshot (release.py docs-snapshot)", evidence["problems"])
+
+    def test_the_docs_inventory_matches_the_docs_plan(self):
+        plan = (REPO / "docs" / "docs-plan.md").read_text(encoding="utf-8")
+        inventory = json.loads(release.GATES_FILE.read_text(encoding="utf-8"))["docs"]
+        for doc in inventory["required"]:
+            self.assertIn(Path(doc).name, plan, f"{doc} is not in the docs plan's layout")
+        for doc, reason in inventory["notWritten"].items():
+            self.assertIn(doc, inventory["required"])
+            self.assertFalse((REPO / doc).exists(), f"{doc} exists; remove it from notWritten")
+            self.assertTrue(reason.strip())
 
 
 if __name__ == "__main__":

@@ -129,6 +129,10 @@ jobs:
           # A target without an archive is reported by the manifest step.
           sources=$(ls -d in/*/dist 2>/dev/null || true)
           if [ -n "$sources" ]; then python3 scripts/release.py collect dist $sources; fi
+      # The versioned snapshot of the user docs (test plan DOC08), in
+      # SHA256SUMS so the provenance covers it.
+      - name: docs snapshot
+        run: python3 scripts/release.py docs-snapshot dist --version "${GITHUB_REF_NAME#v}"
       # Unsigned SLSA provenance for every file in SHA256SUMS; the manifest
       # checks that it matches them and this commit.
       - name: build provenance

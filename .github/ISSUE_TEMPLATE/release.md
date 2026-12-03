@@ -13,7 +13,7 @@ Train: <!-- Release 1 (Computer Use + Connect) / Release 2 (Hue + headless CLI) 
 - [ ] **Single tagged build.** The `vX.Y.Z` tag ran the `release` workflow once; the draft release holds its archives and `SHA256SUMS`. One `.cdx.json` SBOM per target and `provenance.intoto.json`, both unsigned. Signing and notarization: <!-- done / not set up yet -->
 - [ ] **Update metadata signed.** `release.json` (written by the workflow from `SHA256SUMS`) is signed with the release key in the protected environment into `release.json.sig`, both attached, and `portos update --from` on the previous release's binary accepts it. <!-- not set up yet: no release key -->
 - [ ] **Required gates pass on the exact artifacts.** `evidence.json` from the workflow has `"passed": true`, and every `notShipped` entry matches what this release does not advertise (test plan R08).
-- [ ] **Docs ready.** Docs for the release merged; docs-driven install tests pass (test plan §8a).
+- [ ] **Docs ready.** Docs for the release merged; `evidence.json` `docs` has the notes, the upgrade notes and the docs snapshot, and every `notWritten` entry is accepted for this release; docs-driven install tests pass (test plan §8a).
 - [ ] **Beta soak complete.** Crash, setup-failure, gateway-error and unauthorized-action rates within thresholds.
 - [ ] **Human approval.** Approver: <!-- name --> — recorded in the evidence manifest.
 - [ ] **Promotion.** Publish the draft (the same digests, no rebuild); update the website download page and package-manager manifests (test plan R02).

@@ -117,7 +117,7 @@ Rows of the [test plan](../test-plan.md) that have tests so far. *Partly* means 
 | DOC04 | `toml_examples_in_the_docs_are_valid`, `json_examples_in_the_docs_parse` | |
 | DOC05 | `cli_reference_matches_the_binary`, `every_subcommand_is_in_the_cli_guide` | |
 | DOC06 | `every_error_type_and_reason_is_in_the_error_reference` | |
-| DOC08 | `the_changelog_is_well_formed` | Partly: the format, not release notes |
+| DOC08 | `the_changelog_is_well_formed`, `test_incomplete_release_docs_fail_the_release`, `test_the_docs_snapshot_is_the_user_docs_and_reproducible`, `test_the_docs_inventory_matches_the_docs_plan` | The changelog format; at release, the evidence manifest fails without the version's notes, its upgrade notes after the first release, the versioned docs snapshot, or an inventory document that is neither present nor listed as not written with its reason |
 
 L3 covers the Python SDK with the system Python; the locked `uv` environment arrives with M6. L4–L7 (packages, staging, hardware, release) are not built yet. They arrive with their milestones.
 
