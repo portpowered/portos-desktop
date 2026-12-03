@@ -444,10 +444,12 @@ Port OS Cloud connection
 Usage: portos cloud [OPTIONS] <COMMAND>
 
 Commands:
-  status  Show the Port OS Cloud link state
-  link    Link this installation to Port OS Cloud (device-code flow)
-  unlink  Unlink from Port OS Cloud
-  help    Print this message or the help of the given subcommand(s)
+  status     Show the Port OS Cloud link state
+  link       Link this installation to Port OS Cloud (device-code flow)
+  unlink     Unlink from Port OS Cloud
+  publish    Share an instance's devices with Port OS Cloud (`[cloud] publish = true`)
+  unpublish  Stop sharing an instance's devices with Port OS Cloud
+  help       Print this message or the help of the given subcommand(s)
 
 Options:
       --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
@@ -490,6 +492,40 @@ Options:
 Unlink from Port OS Cloud
 
 Usage: portos cloud unlink [OPTIONS]
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos cloud publish`
+
+```text
+Share an instance's devices with Port OS Cloud (`[cloud] publish = true`)
+
+Usage: portos cloud publish [OPTIONS] <INSTANCE>
+
+Arguments:
+  <INSTANCE>  The instance ID, as in `portos instances list`
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos cloud unpublish`
+
+```text
+Stop sharing an instance's devices with Port OS Cloud
+
+Usage: portos cloud unpublish [OPTIONS] <INSTANCE>
+
+Arguments:
+  <INSTANCE>  The instance ID, as in `portos instances list`
 
 Options:
       --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)

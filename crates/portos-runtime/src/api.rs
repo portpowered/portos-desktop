@@ -87,6 +87,23 @@ impl LocalApi {
                 let was_linked = portos_cloud::forget(rt.home())?;
                 Ok(json!({"linked": false, "wasLinked": was_linked, "revokedAtServer": false}))
             }
+            "cloud/publication/update" => {
+                let p: PublicationParams = parse(params)?;
+                let desired = rt.validate().map_err(config_error)?;
+                let instance = desired
+                    .instances
+                    .get(&p.instance)
+                    .ok_or_else(|| RpcError::new(error_codes::NOT_FOUND, format!("no instance {:?}", p.instance)))?;
+                let changed = portos_config::set_instance_publish(&instance.file, p.publish)
+                    .map_err(|e| RpcError::internal(format!("cannot update {}: {e}", instance.file.display())))?;
+                // A running daemon applies it now, so unpublishing takes
+                // effect before this returns; a one-shot has nothing running.
+                let running = rt.instances().await.iter().any(|i| i.id == p.instance);
+                if changed && running {
+                    rt.reconcile(None).await.map_err(config_error)?;
+                }
+                Ok(json!({"instance": p.instance, "publish": p.publish, "changed": changed}))
+            }
             "cloud/link" => Err(RpcError::new(
                 error_codes::UNSUPPORTED,
                 "linking to Port OS Cloud arrives in M3 (`portos cloud link` will use the device-code flow)",
@@ -114,6 +131,13 @@ fn issues_json(issues: &portos_config::ConfigIssues) -> Value {
 
 fn config_error(issues: portos_config::ConfigIssues) -> RpcError {
     RpcError::new(error_codes::INVALID_CONFIG, "configuration is invalid; nothing was changed").with_data("issues", issues_json(&issues))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PublicationParams {
+    instance: String,
+    publish: bool,
 }
 
 #[derive(Deserialize)]

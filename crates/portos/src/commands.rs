@@ -88,6 +88,8 @@ pub async fn run(cli: Cli) -> Result<(), Failure> {
         Command::Cloud(CloudCmd::Status) => one_shot(&home, ne, Need::Nothing, "cloud/status", Value::Null, |v, _| out.value(v)).await,
         Command::Cloud(CloudCmd::Link) => one_shot(&home, ne, Need::Nothing, "cloud/link", Value::Null, |v, _| out.value(v)).await,
         Command::Cloud(CloudCmd::Unlink) => one_shot(&home, ne, Need::Nothing, "cloud/unlink", Value::Null, |v, _| out.value(v)).await,
+        Command::Cloud(CloudCmd::Publish { instance }) => publication(&home, ne, &out, &instance, true).await,
+        Command::Cloud(CloudCmd::Unpublish { instance }) => publication(&home, ne, &out, &instance, false).await,
     }
 }
 
@@ -105,6 +107,11 @@ async fn one_shot(
     client.close().await;
     print(&result?, daemon);
     Ok(())
+}
+
+async fn publication(home: &Home, ne: bool, out: &Out, instance: &str, publish: bool) -> Result<(), Failure> {
+    let params = json!({"instance": instance, "publish": publish});
+    one_shot(home, ne, Need::Nothing, "cloud/publication/update", params, |v, _| out.value(v)).await
 }
 
 /// A temporary runtime starts only the instance a target names, when it

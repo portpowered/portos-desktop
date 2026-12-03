@@ -126,6 +126,7 @@ The full `--help` text of every command is in the [CLI reference](../reference/c
 | `portos doctor` | Checks the installation without changing it: configuration (including plugin trust and the Python opt-in), the installation identity, every secret an enabled instance needs, unreadable plugin releases, and whether a daemon runs. Prints `ok`, `warn` or `fail` per check, never secret values; exits 1 if any check fails. |
 | `portos secrets set <INSTANCE> <NAME>` | Stores a secret a plugin asks for (e.g. a Hue application key), read from stdin; never printed. The plugin's manifest must list the name in `permissions.secrets`; the instance reads it when it next starts. |
 | `portos cloud status \| link \| unlink` | Port OS Cloud connection. `status` shows the stored link, without tokens. `unlink` removes the stored link and the events waiting for it, so this computer stops using it; until the client can tell Port OS Cloud itself (M3), also remove the computer on the Port OS website. `link` arrives in M3. |
+| `portos cloud publish <instance>`, `portos cloud unpublish <instance>` | Share an instance's devices with Port OS Cloud, or stop sharing them, by setting `[cloud] publish` in its instance file. Comments and layout in the file are kept. A running daemon applies the change before the command returns. Remote commands also need `[device_client] enabled = true`. |
 
 A `<TARGET>` may be a route ID, `instance/native-id`, a native ID, or an exact display name. If a name matches more than one device, the command fails with exit code 7 and lists the candidates.
 
@@ -258,6 +259,7 @@ The protocol is newline-delimited JSON-RPC 2.0, one message per line, with a 1 M
 | `message/dispatch` | `{target, message: "power/turn-off[@1.0]", body?, timeoutMs?, origin?}` | dispatch outcome |
 | `cloud/status` | — | `{linked, state}`, and `scope` and `accessTokenExpiresAt` when linked |
 | `cloud/unlink` | — | `{linked: false, wasLinked, revokedAtServer}`; `revokedAtServer` is `false` until M3 |
+| `cloud/publication/update` | `{instance, publish}` | `{instance, publish, changed}`; sets `[cloud] publish` in the instance file and applies it when the instance is running |
 | `cloud/link` | — | `UNSUPPORTED` until M3 |
 | `shutdown` (alias `daemon/stop`) | — | `{}` |
 

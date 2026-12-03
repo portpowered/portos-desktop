@@ -835,3 +835,36 @@ async fn f12_local_and_remote_commands_to_one_route_are_serialized() {
     let err = local.await.unwrap().unwrap_err();
     assert_ne!(err.kind(), Some("OUTCOME_UNKNOWN"), "the local command never reached the worker: {err}");
 }
+
+/// F15: `cloud/publication/update` shares an instance or stops sharing it.
+/// On a running instance it applies before returning, so a remote command
+/// right after unpublishing is already refused; local control is unchanged.
+#[tokio::test]
+async fn f15_unpublishing_takes_effect_before_the_call_returns() {
+    use portos_cloud::LocalDispatch;
+    let e = env();
+    e.th.add_mock_instance("lights", "# my lights\n");
+    set_device_client(&e, true);
+    e.rt.reconcile(None).await.unwrap();
+    let api = LocalApi::new(e.rt.clone(), CancellationToken::new());
+    let route = e.rt.resolve("kitchen").await.unwrap().local_route_id;
+    let publish = |on: bool| api.call("cloud/publication/update", json!({"instance": "lights", "publish": on}));
+
+    let v = publish(true).await.unwrap();
+    assert_eq!(v, json!({"instance": "lights", "publish": true, "changed": true}));
+    cloud(&e).dispatch(&route, "power/turn-off", json!({})).await.unwrap();
+    assert_eq!(publish(true).await.unwrap()["changed"], false);
+
+    assert_eq!(publish(false).await.unwrap()["changed"], true);
+    let err = cloud(&e).dispatch(&route, "power/turn-on", json!({})).await.unwrap_err();
+    assert!(err.message.contains("not shared"), "{}", err.message);
+    e.rt.dispatch(&route, off(), json!({}), Origin::Local, None).await.unwrap();
+    let file = std::fs::read_to_string(e.th.home.instances_dir().join("lights.toml")).unwrap();
+    assert!(file.starts_with("schema_version = 1") && file.contains("# my lights"), "{file}");
+
+    let err = api.call("cloud/publication/update", json!({"instance": "garage", "publish": true})).await.unwrap_err();
+    assert_eq!(err.kind(), Some("NOT_FOUND"));
+    let err = api.call("cloud/publication/update", json!({"instance": "lights"})).await.unwrap_err();
+    assert_eq!(err.code, portos_jsonrpc::error_codes::INVALID_PARAMS);
+    e.rt.shutdown().await;
+}

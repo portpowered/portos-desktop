@@ -533,3 +533,24 @@ fn cloud_status_and_unlink_use_the_stored_link() {
     let o = run(h, &["cloud", "link"]);
     assert_eq!(o.status.code(), Some(1), "UNSUPPORTED until the transport lands");
 }
+
+/// `portos cloud publish` and `unpublish` edit the instance file without a
+/// daemon, keep its comments, and report an unknown instance with exit 7.
+#[test]
+fn cloud_publish_edits_the_instance_file() {
+    let th = home_with_lights();
+    let h = th.home.root();
+    let file = th.home.instances_dir().join("lights.toml");
+    let before = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, format!("# kitchen and living room\n{before}")).unwrap();
+
+    let o = run(h, &["--json", "cloud", "publish", "lights"]);
+    assert!(o.status.success());
+    assert_eq!(serde_json::from_slice::<Value>(&o.stdout).unwrap()["changed"], true);
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.starts_with("# kitchen and living room\n") && text.contains("publish = true"), "{text}");
+
+    assert!(run(h, &["cloud", "unpublish", "lights"]).status.success());
+    assert!(std::fs::read_to_string(&file).unwrap().contains("publish = false"));
+    assert_eq!(run(h, &["cloud", "publish", "garage"]).status.code(), Some(7));
+}

@@ -176,6 +176,16 @@ pub enum CloudCmd {
     Link,
     /// Unlink from Port OS Cloud.
     Unlink,
+    /// Share an instance's devices with Port OS Cloud (`[cloud] publish = true`).
+    Publish {
+        /// The instance ID, as in `portos instances list`.
+        instance: String,
+    },
+    /// Stop sharing an instance's devices with Port OS Cloud.
+    Unpublish {
+        /// The instance ID, as in `portos instances list`.
+        instance: String,
+    },
 }
 
 fn main() -> ExitCode {
