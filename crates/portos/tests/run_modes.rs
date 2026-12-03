@@ -236,8 +236,8 @@ fn init_and_plugin_install() {
 /// nothing else in the user's directory. Unix only: there the per-user
 /// directory follows `HOME` and `XDG_DATA_HOME`, so the test can point it
 /// at a temporary directory. (Windows reads it from the shell, so a test
-/// would write to the real profile; the resolution order is tested in
-/// `portos-config`.)
+/// would write to the real profile; the read-only Windows test below and
+/// the resolution order in `portos-config` cover it there.)
 #[cfg(unix)]
 #[test]
 fn m09_the_default_home_is_per_user_and_works() {
@@ -285,6 +285,34 @@ fn m09_the_default_home_is_per_user_and_works() {
         }
     }
     assert!(stray.is_empty(), "written outside the home: {stray:?}");
+}
+
+/// M09 on Windows, read-only: with no `--home` and no `PORTOS_HOME`, the
+/// binary's home is `%LOCALAPPDATA%\PortOS`. `--no-ephemeral status` only
+/// dials the daemon, so the real profile is not written to. (The full
+/// init-and-control flow is the Unix test above.)
+#[cfg(windows)]
+#[test]
+fn m09_the_default_home_on_windows_is_in_local_app_data() {
+    let local = std::env::var_os("LOCALAPPDATA").expect("Windows sets LOCALAPPDATA");
+    let expected = std::path::PathBuf::from(local).join(portos_config::DEFAULT_DIR_NAME);
+    let existed = expected.exists();
+    let out = Command::new(PORTOS)
+        .args(["--no-ephemeral", "--json", "status"])
+        .env_remove("PORTOS_HOME")
+        .env("PORTOS_LOG", "warn")
+        .output()
+        .unwrap();
+    // A daemon for the real home answers with its home; otherwise the
+    // error names the home it looked for.
+    let reported = if out.status.success() {
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["home"].as_str().unwrap().to_owned()
+    } else {
+        let err = stderr(&out);
+        err.split("no Port OS daemon is running for ").nth(1).and_then(|s| s.split(';').next()).expect(&err).to_owned()
+    };
+    assert_eq!(reported.to_lowercase(), expected.display().to_string().to_lowercase());
+    assert_eq!(expected.exists(), existed, "status must not create the home");
 }
 
 #[test]
