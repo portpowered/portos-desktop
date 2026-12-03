@@ -294,10 +294,60 @@ fn failed(what: &str, e: impl std::fmt::Display) -> RpcError {
     RpcError::internal(format!("update: {what}: {e}"))
 }
 
-/// Unpacks the verified archive beside `exe` and swaps the binary in.
-/// Returns the path of the previous binary. On any failure the running
-/// binary stays where it was.
-pub fn install(verified: &Verified, exe: &Path) -> Result<PathBuf, RpcError> {
+/// What an archive install has beside the binary that an update replaces
+/// with it: the bundled plugins (for `portos plugin install --from`) and,
+/// on Windows, the console-less launcher the logon task runs.
+fn companions() -> &'static [&'static str] {
+    if cfg!(windows) { &["plugins", "portosw.exe"] } else { &["plugins"] }
+}
+
+fn exists(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok()
+}
+
+fn remove_any(path: &Path) -> std::io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(m) if m.is_dir() => fs::remove_dir_all(path),
+        Ok(_) => fs::remove_file(path),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Exchanges `a` and `b` (either may be missing) through `aside`. Doing it
+/// again undoes it.
+fn exchange(a: &Path, b: &Path, aside: &Path) -> std::io::Result<()> {
+    let (has_a, has_b) = (exists(a), exists(b));
+    remove_any(aside)?;
+    if has_a {
+        fs::rename(a, aside)?;
+    }
+    if has_b && let Err(e) = fs::rename(b, a) {
+        if has_a {
+            let _ = fs::rename(aside, a);
+        }
+        return Err(e);
+    }
+    if has_a {
+        fs::rename(aside, b)?;
+    }
+    Ok(())
+}
+
+/// What an update put in place.
+#[derive(Debug)]
+pub struct Installed {
+    /// The previous binary, kept for rollback.
+    pub previous: PathBuf,
+    /// The companions the archive replaced too, each kept as `<name>.old`.
+    pub replaced: Vec<String>,
+}
+
+/// Unpacks the verified archive beside `exe` and swaps the binary in, with
+/// the archive's companions (`plugins/`, and `portosw.exe` on Windows),
+/// keeping each previous one as `<name>.old`. On any failure everything
+/// stays as it was.
+pub fn install(verified: &Verified, exe: &Path) -> Result<Installed, RpcError> {
     let dir = exe.parent().ok_or_else(|| failed("the executable has no directory", exe.display()))?;
     // Beside the binary, so the final rename stays on one file system.
     let staging = dir.join(".portos-update");
@@ -310,7 +360,7 @@ pub fn install(verified: &Verified, exe: &Path) -> Result<PathBuf, RpcError> {
     result
 }
 
-fn unpack_and_swap(verified: &Verified, exe: &Path, staging: &Path) -> Result<PathBuf, RpcError> {
+fn unpack_and_swap(verified: &Verified, exe: &Path, staging: &Path) -> Result<Installed, RpcError> {
     let tar = tar_program();
     let o = std::process::Command::new(&tar)
         .arg("-xf")
@@ -327,23 +377,62 @@ fn unpack_and_swap(verified: &Verified, exe: &Path, staging: &Path) -> Result<Pa
     if !meta.is_file() {
         return Err(failed("the archive's portos is not a regular file", new.display()));
     }
+    let dir = exe.parent().ok_or_else(|| failed("the executable has no directory", exe.display()))?;
     let previous = previous_path(exe);
-    if previous.exists() {
-        fs::remove_file(&previous).map_err(|e| failed(&format!("cannot remove {}", previous.display()), e))?;
-    }
-    if cfg!(windows) {
-        // A running .exe can be renamed but not replaced.
-        fs::rename(exe, &previous).map_err(|e| failed("cannot move the running binary aside", e))?;
-        if let Err(e) = fs::rename(&new, exe) {
-            let _ = fs::rename(&previous, exe);
-            return Err(failed("cannot put the new binary in place", e));
+    remove_any(&previous).map_err(|e| failed(&format!("cannot remove {}", previous.display()), e))?;
+
+    // Companions first; each is put back if a later step fails. A running
+    // portosw.exe can be renamed, like the binary.
+    let mut replaced: Vec<&str> = vec![];
+    let undo = |replaced: &[&str]| {
+        for name in replaced.iter().rev() {
+            let target = dir.join(name);
+            let old = previous_path(&target);
+            let _ = remove_any(&target);
+            if exists(&old) {
+                let _ = fs::rename(&old, &target);
+            }
         }
+    };
+    for name in companions() {
+        let source = staging.join(&verified.root).join(name);
+        if !exists(&source) {
+            continue;
+        }
+        let target = dir.join(name);
+        let old = previous_path(&target);
+        let step = remove_any(&old).and_then(|()| if exists(&target) { fs::rename(&target, &old) } else { Ok(()) });
+        let step = step.and_then(|()| {
+            fs::rename(&source, &target).inspect_err(|_| {
+                let _ = fs::rename(&old, &target);
+            })
+        });
+        if let Err(e) = step {
+            undo(&replaced);
+            return Err(failed(&format!("cannot replace {}", target.display()), e));
+        }
+        replaced.push(name);
+    }
+
+    let swapped = if cfg!(windows) {
+        // A running .exe can be renamed but not replaced.
+        fs::rename(exe, &previous).map_err(|e| failed("cannot move the running binary aside", e)).and_then(|()| {
+            fs::rename(&new, exe).map_err(|e| {
+                let _ = fs::rename(&previous, exe);
+                failed("cannot put the new binary in place", e)
+            })
+        })
     } else {
         // Keep a copy, then replace atomically: there is always a binary.
-        fs::copy(exe, &previous).map_err(|e| failed("cannot keep the previous binary", e))?;
-        fs::rename(&new, exe).map_err(|e| failed("cannot put the new binary in place", e))?;
+        fs::copy(exe, &previous)
+            .map_err(|e| failed("cannot keep the previous binary", e))
+            .and_then(|_| fs::rename(&new, exe).map_err(|e| failed("cannot put the new binary in place", e)))
+    };
+    if let Err(e) = swapped {
+        undo(&replaced);
+        return Err(e);
     }
-    Ok(previous)
+    Ok(Installed { previous, replaced: replaced.into_iter().map(str::to_owned).collect() })
 }
 
 /// What installed this binary, when an installer or package manager did:
@@ -402,35 +491,62 @@ pub fn rollback_unavailable(previous: &Path) -> RpcError {
 /// Puts the previous binary (`<name>.old`, kept by the last update) back in
 /// place and keeps the current one as `<name>.old`, so a second rollback
 /// undoes the first. The previous binary is the one this install ran
-/// before, so it is not verified again. Returns the `.old` path.
-pub fn rollback(exe: &Path) -> Result<PathBuf, RpcError> {
+/// before, so it is not verified again. Companions the update replaced
+/// (`plugins.old`, `portosw.exe.old`) are exchanged the same way.
+pub fn rollback(exe: &Path) -> Result<Installed, RpcError> {
     let previous = previous_path(exe);
     if !fs::symlink_metadata(&previous).is_ok_and(|m| m.is_file()) {
         return Err(rollback_unavailable(&previous));
     }
     let dir = exe.parent().ok_or_else(|| failed("the executable has no directory", exe.display()))?;
     let aside = dir.join(".portos-rollback");
-    if fs::symlink_metadata(&aside).is_ok() {
-        fs::remove_file(&aside).map_err(|e| failed(&format!("cannot remove {}", aside.display()), e))?;
-    }
-    if cfg!(windows) {
-        // A running .exe can be renamed but not replaced.
-        fs::rename(exe, &aside).map_err(|e| failed("cannot move the running binary aside", e))?;
-        if let Err(e) = fs::rename(&previous, exe) {
-            let _ = fs::rename(&aside, exe);
-            return Err(failed("cannot put the previous binary in place", e));
+    remove_any(&aside).map_err(|e| failed(&format!("cannot remove {}", aside.display()), e))?;
+
+    let mut restored: Vec<&str> = vec![];
+    let swap = |name: &str| {
+        let target = dir.join(name);
+        exchange(&target, &previous_path(&target), &dir.join(format!(".portos-rollback-{name}")))
+    };
+    let undo = |restored: &[&str]| {
+        for name in restored.iter().rev() {
+            let _ = swap(name);
         }
+    };
+    for name in companions() {
+        if !exists(&previous_path(&dir.join(name))) {
+            continue;
+        }
+        if let Err(e) = swap(name) {
+            undo(&restored);
+            return Err(failed(&format!("cannot put the previous {name} back"), e));
+        }
+        restored.push(name);
+    }
+
+    let swapped = if cfg!(windows) {
+        // A running .exe can be renamed but not replaced.
+        fs::rename(exe, &aside).map_err(|e| failed("cannot move the running binary aside", e)).and_then(|()| {
+            fs::rename(&previous, exe).map_err(|e| {
+                let _ = fs::rename(&aside, exe);
+                failed("cannot put the previous binary in place", e)
+            })
+        })
     } else {
         // Copy, then replace atomically: there is always a binary.
-        fs::copy(exe, &aside).map_err(|e| failed("cannot keep the current binary", e))?;
-        if let Err(e) = fs::rename(&previous, exe) {
-            let _ = fs::remove_file(&aside);
-            return Err(failed("cannot put the previous binary in place", e));
-        }
+        fs::copy(exe, &aside).map_err(|e| failed("cannot keep the current binary", e)).and_then(|_| {
+            fs::rename(&previous, exe).map_err(|e| {
+                let _ = fs::remove_file(&aside);
+                failed("cannot put the previous binary in place", e)
+            })
+        })
+    };
+    if let Err(e) = swapped {
+        undo(&restored);
+        return Err(e);
     }
     fs::rename(&aside, &previous)
         .map_err(|e| failed(&format!("rolled back, but cannot keep the newer binary as {}", previous.display()), e))?;
-    Ok(previous)
+    Ok(Installed { previous, replaced: restored.into_iter().map(str::to_owned).collect() })
 }
 
 /// The release channel: a base URL serving `release.json`,

@@ -54,6 +54,11 @@ impl Release {
         std::fs::create_dir_all(&tree).unwrap();
         let payload = std::fs::read(workspace_bin("portos-mock-light-worker")).unwrap();
         std::fs::write(tree.join(format!("portos{EXE}")), &payload).unwrap();
+        std::fs::create_dir_all(tree.join("plugins/computer-use")).unwrap();
+        std::fs::write(tree.join("plugins/computer-use/plugin.toml"), format!("new {version}")).unwrap();
+        if cfg!(windows) {
+            std::fs::write(tree.join("portosw.exe"), b"new portosw").unwrap();
+        }
         let (name, tar, args): (String, PathBuf, Vec<&str>) = if cfg!(windows) {
             let sys = std::env::var_os("SystemRoot").unwrap();
             (format!("{root}.zip"), Path::new(&sys).join("System32").join("tar.exe"), vec!["-a", "-cf"])
@@ -112,6 +117,12 @@ impl Install {
         let exe = dir.path().join(format!("portos{EXE}"));
         std::fs::copy(workspace_bin("portos"), &exe).unwrap();
         let original = std::fs::read(&exe).unwrap();
+        // What came with the archive beside the binary.
+        std::fs::create_dir_all(dir.path().join("plugins/computer-use")).unwrap();
+        std::fs::write(dir.path().join("plugins/computer-use/plugin.toml"), "old").unwrap();
+        if cfg!(windows) {
+            std::fs::write(dir.path().join("portosw.exe"), b"old portosw").unwrap();
+        }
         Self { _dir: dir, exe, original, home: TestHome::new() }
     }
 
@@ -134,6 +145,17 @@ impl Install {
         assert_eq!(std::fs::read(&self.exe).unwrap(), self.original, "the installed binary is untouched");
         assert!(!self.exe.with_file_name(format!("portos{EXE}.old")).exists());
         assert!(!self.exe.with_file_name(".portos-download").exists(), "no download left behind");
+        assert_eq!(self.read("plugins/computer-use/plugin.toml"), "old", "the bundled plugins are untouched");
+        assert!(!self.exe.with_file_name("plugins.old").exists());
+        if cfg!(windows) {
+            assert_eq!(self.read("portosw.exe"), "old portosw");
+            assert!(!self.exe.with_file_name("portosw.exe.old").exists());
+        }
+    }
+
+    /// A file beside the binary, as text.
+    fn read(&self, name: &str) -> String {
+        std::fs::read_to_string(self.exe.with_file_name(name)).unwrap()
     }
 }
 
@@ -229,6 +251,43 @@ fn i19_a_signed_release_replaces_the_binary_and_keeps_the_previous_one() {
     let previous = PathBuf::from(report["previous"].as_str().unwrap());
     assert_eq!(std::fs::read(&previous).unwrap(), install.original, "the previous binary is kept for rollback");
     assert!(!install.exe.with_file_name(".portos-update").exists(), "no staging left behind");
+
+    // The archive's companions came with it, each keeping the previous one.
+    let companions: &[&str] = if cfg!(windows) { &["plugins", "portosw.exe"] } else { &["plugins"] };
+    assert_eq!(report["replaced"], json!(companions));
+    assert_eq!(install.read("plugins/computer-use/plugin.toml"), "new 99.0.0");
+    assert_eq!(install.read("plugins.old/computer-use/plugin.toml"), "old");
+    if cfg!(windows) {
+        assert_eq!((install.read("portosw.exe").as_str(), install.read("portosw.exe.old").as_str()), ("new portosw", "old portosw"));
+    }
+
+    // Rolling back puts all of them back, and keeps the newer ones as .old.
+    std::fs::write(&install.exe, &install.original).unwrap(); // the stand-in cannot run
+    std::fs::write(&previous, b"previous").unwrap();
+    let o = install.portos(None, &["update", "--rollback"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let report: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(report["replaced"], json!(companions));
+    assert_eq!(install.read("plugins/computer-use/plugin.toml"), "old");
+    assert_eq!(install.read("plugins.old/computer-use/plugin.toml"), "new 99.0.0");
+    if cfg!(windows) {
+        assert_eq!(install.read("portosw.exe"), "old portosw");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_binary_that_cannot_be_swapped_leaves_the_companions_as_they_were() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let install = Install::new();
+    let release = Release::new("99.0.0");
+    // Held open without delete sharing, the binary cannot be renamed, but it
+    // still runs; the companions are swapped first and must be put back.
+    let _held = std::fs::OpenOptions::new().read(true).share_mode(1 /* FILE_SHARE_READ */).open(&install.exe).unwrap();
+    let o = install.update(&release, Some(&release.public_key()), &[]);
+    assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
+    assert!(stderr(&o).contains("cannot move the running binary aside"), "{}", stderr(&o));
+    install.unchanged();
 }
 
 #[test]

@@ -210,8 +210,9 @@ async fn update_rollback(home: &Home, out: &Out, dry_run: bool) -> Result<(), Fa
         }
         return Ok(());
     }
-    update::rollback(&exe)?;
+    let done = update::rollback(&exe)?;
     report["rolledBack"] = json!(true);
+    report["replaced"] = json!(done.replaced);
     let (restarted, daemon_running) = restart_after_swap(home, "rolled back").await?;
     report["serviceRestarted"] = json!(restarted);
     report["daemonStillOld"] = json!(daemon_running);
@@ -219,6 +220,9 @@ async fn update_rollback(home: &Home, out: &Out, dry_run: bool) -> Result<(), Fa
         out.value(&report);
     } else {
         println!("Rolled back {} from {running}; {running} is kept as {}.", exe.display(), previous.display());
+        if !done.replaced.is_empty() {
+            println!("Also put back the previous {}.", done.replaced.join(" and "));
+        }
         if restarted {
             println!("Restarted the service.");
         } else if daemon_running {
@@ -279,9 +283,11 @@ async fn self_update(home: &Home, out: Out, from: Option<PathBuf>, url: Option<S
         }
         return Ok(());
     }
-    let previous = update::install(&v, &exe)?;
+    let done = update::install(&v, &exe)?;
+    let previous = done.previous;
     report["updated"] = json!(true);
     report["previous"] = json!(previous.display().to_string());
+    report["replaced"] = json!(done.replaced);
     let (restarted, daemon_running) = restart_after_swap(home, &format!("updated to {}", v.version)).await?;
     report["serviceRestarted"] = json!(restarted);
     report["daemonStillOld"] = json!(daemon_running);
@@ -289,6 +295,9 @@ async fn self_update(home: &Home, out: Out, from: Option<PathBuf>, url: Option<S
         out.value(&report);
     } else {
         println!("Updated {} from {running} to {}. The previous binary is {}.", exe.display(), v.version, previous.display());
+        if done.replaced.iter().any(|r| r == "plugins") {
+            println!("The bundled plugins were updated too; reinstall them with `portos plugin install --from` to use the new versions.");
+        }
         if restarted {
             println!("Restarted the service.");
         } else if daemon_running {
