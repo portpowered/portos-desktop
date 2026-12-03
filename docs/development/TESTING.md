@@ -82,6 +82,7 @@ Rows of the [test plan](../test-plan.md) that have tests so far. *Partly* means 
 | C05 | `c05_every_baseline_operation_reaches_the_backend`, `c05_an_unsupported_operation_is_a_typed_error`, `bad_input_is_rejected_before_reaching_the_backend`, `wait_does_not_hold_the_session` | Fake backend, in-process and over the helper protocol; modifiers and native OS mapping with the native backends |
 | C06 | `observe_click_observe_loop`, `targets_outside_the_allowlist_are_denied`, `c05_every_baseline_operation_reaches_the_backend` | Partly, fake backend: only allowed apps are listed, and element actions and set-value are checked against the observation; launch and focus are not implemented |
 | C07 | `stale_observations_are_rejected_and_nothing_is_applied` | Fake backend |
+| C08 | `c08_two_sessions_never_inject_at_once`, `wait_does_not_hold_the_session`, `reverse_request_does_not_deadlock` | Partly, fake backend: one writer per computer across sessions; local against cloud input with M3 |
 | C09 | `targets_outside_the_allowlist_are_denied`, `sessions_end_expire_and_are_bounded` | Fake backend |
 | C10, C11 | `a_lost_helper_is_outcome_unknown_for_input`, `a_dead_helper_makes_the_computer_unavailable_and_ends_its_sessions` | Fake backend; cloud half with M3 |
 | DOC01 | `cli_reference_matches_the_binary`, `every_error_type_and_reason_is_in_the_error_reference`, `every_portos_toml_key_is_documented` | Partly: CLI, config and errors; the protocol references are not generated yet |

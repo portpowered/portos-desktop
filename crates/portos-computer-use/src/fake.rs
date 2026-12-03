@@ -32,6 +32,11 @@ pub struct FakeState {
     pub scrolled: (i64, i64),
     /// Operations this backend claims not to support.
     pub unsupported: Vec<String>,
+    /// How long each input takes to inject, to expose overlapping input.
+    pub act_delay_ms: u64,
+    /// Inputs being injected right now, and the most there ever were.
+    pub injecting: u32,
+    pub most_injecting: u32,
 }
 
 /// Cloning shares state, so a test can keep a handle to inspect it.
@@ -150,7 +155,16 @@ impl ComputerBackend for FakeBackend {
     }
 
     async fn act(&self, action: ValidatedAction) -> BackendResult<()> {
+        let delay = self.with_state(|s| {
+            s.injecting += 1;
+            s.most_injecting = s.most_injecting.max(s.injecting);
+            s.act_delay_ms
+        });
+        if delay > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+        }
         self.with_state(|s| {
+            s.injecting -= 1;
             if action.window.epoch != s.epoch {
                 return Err(BackendError::new(BackendErrorKind::Failed, "window changed before input was applied"));
             }

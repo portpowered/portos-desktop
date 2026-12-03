@@ -287,3 +287,24 @@ async fn wait_does_not_hold_the_session() {
     ended.unwrap();
     assert_eq!(reason(&waited.unwrap_err()), "SESSION_EXPIRED");
 }
+
+/// C08 (local half): one writer per desktop. Input from two sessions at
+/// once is injected one at a time, and every input is applied.
+#[tokio::test]
+async fn c08_two_sessions_never_inject_at_once() {
+    let (e, fake) = engine(allowed()).await;
+    fake.with_state(|s| s.act_delay_ms = 30);
+    let (a, b) = (session(&e).await, session(&e).await);
+    let (oa, ob) = (observe(&e, &a).await, observe(&e, &b).await);
+    let clicks = |sid: String, o: Value| {
+        let e = &e;
+        async move {
+            for _ in 0..3 {
+                let body = json!({"sessionId": sid, "observationId": o["observationId"], "target": target(), "position": {"x": 20, "y": 20}});
+                e.computer_use("click", &body).await.unwrap();
+            }
+        }
+    };
+    tokio::join!(clicks(a, oa), clicks(b, ob));
+    assert_eq!(fake.with_state(|s| (s.counter, s.most_injecting)), (6, 1));
+}

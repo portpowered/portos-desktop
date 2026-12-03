@@ -144,11 +144,15 @@ pub struct Engine<B> {
     backend: B,
     settings: Settings,
     sessions: Mutex<HashMap<String, Arc<tokio::sync::Mutex<Session>>>>,
+    /// One writer per desktop (contract C08): input from every session goes
+    /// through this lock, in arrival order, from the final check against
+    /// the live window to the end of the injection.
+    input: tokio::sync::Mutex<()>,
 }
 
 impl<B: ComputerBackend> Engine<B> {
     pub fn new(backend: B, settings: Settings) -> Self {
-        Self { backend, settings, sessions: Mutex::default() }
+        Self { backend, settings, sessions: Mutex::default(), input: tokio::sync::Mutex::new(()) }
     }
 
     fn sessions(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<tokio::sync::Mutex<Session>>>> {
@@ -476,6 +480,7 @@ impl<B: ComputerBackend> Engine<B> {
                 Input::PressKeys(keys)
             }
         };
+        let _writer = self.input.lock().await;
         // Revalidate against the live window immediately before acting.
         let live = self.live_window(&app, &window).await?;
         if live.epoch != b.window.epoch {

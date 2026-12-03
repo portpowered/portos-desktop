@@ -178,7 +178,7 @@ The plugin's `computer-use` messages are:
 - **Input:** `click` (left, right or middle, `clickCount` 1–3), `move-pointer`, `drag` (a `path` of 2–64 positions), `scroll` (`deltaX`/`deltaY` in lines, up to 100; positive is right and down), `press-key`, `type-text`, `perform-element-action` (an action the element lists) and `set-element-value`.
 - **Waiting:** `wait` (`durationMs` up to 10000). It does not block other messages, and it fails if the session ends meanwhile.
 
-Every input message needs the `observationId` of a recent `observe` of the same window, and positions are pixels in that capture. A backend that cannot do an operation does not list it in `supported-operations`, and refuses it with `UNSUPPORTED_OPERATION`.
+Every input message needs the `observationId` of a recent `observe` of the same window, and positions are pixels in that capture. Input from all sessions on a computer is applied one message at a time, in the order it arrives. A backend that cannot do an operation does not list it in `supported-operations`, and refuses it with `UNSUPPORTED_OPERATION`.
 
 ## Plugin signatures
 
