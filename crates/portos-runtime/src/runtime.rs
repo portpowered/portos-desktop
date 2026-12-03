@@ -118,6 +118,7 @@ pub struct Runtime {
     shutting_down: AtomicBool,
     started: Instant,
     linker: crate::cloud::Linker,
+    connection: crate::cloud::Connection,
     weak: Weak<Runtime>,
 }
 
@@ -144,6 +145,7 @@ impl Runtime {
             shutting_down: AtomicBool::new(false),
             started: Instant::now(),
             linker: crate::cloud::Linker::default(),
+            connection: crate::cloud::Connection::default(),
             weak: weak.clone(),
         });
         tokio::spawn(event_loop(Arc::downgrade(&rt), events_rx));
@@ -159,6 +161,26 @@ impl Runtime {
     #[must_use]
     pub fn linker(&self) -> &crate::cloud::Linker {
         &self.linker
+    }
+
+    /// The device gateway connection a long-running runtime holds.
+    #[must_use]
+    pub fn connection(&self) -> &crate::cloud::Connection {
+        &self.connection
+    }
+
+    /// Holds the Port OS Cloud connection while linked and enabled. Only
+    /// long-running modes call this (architecture plan §11a).
+    pub async fn hold_cloud_connection(self: &Arc<Self>) {
+        self.connection.hold(self).await;
+    }
+
+    /// Brings the cloud connection in line with the link and the
+    /// configuration; nothing unless [`hold_cloud_connection`](Self::hold_cloud_connection) was called.
+    pub async fn sync_cloud_connection(&self) {
+        if let Some(rt) = self.weak.upgrade() {
+            self.connection.sync(&rt).await;
+        }
     }
 
     #[must_use]
@@ -335,6 +357,7 @@ impl Runtime {
     pub async fn shutdown(&self) {
         self.shutting_down.store(true, Ordering::SeqCst);
         self.linker.cancel().await;
+        self.connection.stop().await;
         let _serial = self.reconcile_lock.lock().await;
         let ids: Vec<String> = self.records.read().await.keys().cloned().collect();
         let mut tasks = Vec::new();

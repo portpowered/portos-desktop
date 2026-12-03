@@ -80,10 +80,24 @@ impl LocalApi {
                 };
                 Ok(json!(rt.dispatch(&p.target, mref, body, origin, p.timeout_ms).await?))
             }
-            // The stored link. The gateway client is not running in the
-            // daemon yet (M3), so these read and change the home directly.
+            m if m.starts_with("cloud/") => self.cloud(m, params).await,
+            other => Err(RpcError::method_not_found(other)),
+        }
+    }
+
+    /// The `cloud/*` methods.
+    async fn cloud(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        let rt = &self.runtime;
+        match method {
+            // The stored link, and on a daemon or embedded app-server the
+            // connection it holds.
             "cloud/status" => {
                 let mut status = portos_cloud::stored_status(rt.home())?;
+                if let (Some(connection), Some(fields)) = (rt.connection().status(rt.home()).await, status.as_object_mut())
+                    && fields.get("linked") == Some(&Value::Bool(true))
+                {
+                    fields.insert("connection".into(), json!(connection));
+                }
                 if status["linked"] == false
                     && let (Some(extra), Some(fields)) = (rt.linker().status().await, status.as_object_mut())
                 {
@@ -98,7 +112,16 @@ impl LocalApi {
                 let config = portos_config::load_config(rt.home())
                     .map_err(|e| RpcError::new(error_codes::INVALID_CONFIG, format!("portos.toml: {e}")))?;
                 let endpoints = portos_cloud::Endpoints::from_config(&config.device_client)?;
-                let u = portos_cloud::unlink_home(rt.home(), &portos_cloud::HttpsClient::new()?, &endpoints).await?;
+                // A held connection unlinks through its client, which stops
+                // taking remote commands before the link is removed.
+                let u = match rt.connection().unlink().await {
+                    Some(unlinked) => {
+                        // Whatever else the home holds for the link goes too.
+                        portos_cloud::forget(rt.home())?;
+                        unlinked?
+                    }
+                    None => portos_cloud::unlink_home(rt.home(), &portos_cloud::HttpsClient::new()?, &endpoints).await?,
+                };
                 Ok(json!({"linked": false, "wasLinked": u.was_linked, "revokedAtServer": u.revoked_at_server}))
             }
             "cloud/publication/update" => {
@@ -121,7 +144,16 @@ impl LocalApi {
             // Returns the code at once; the runtime polls in the background,
             // so this is for a daemon or an embedded app-server. The CLI's
             // `portos cloud link` runs the flow itself.
-            "cloud/link" => rt.linker().start(rt.home()).await,
+            "cloud/link" => {
+                let weak = std::sync::Arc::downgrade(rt);
+                rt.linker()
+                    .start(rt.home(), move || {
+                        if let Some(rt) = weak.upgrade() {
+                            tokio::spawn(async move { rt.connection().restart(&rt).await });
+                        }
+                    })
+                    .await
+            }
             other => Err(RpcError::method_not_found(other)),
         }
     }

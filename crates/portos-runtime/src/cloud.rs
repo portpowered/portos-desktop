@@ -61,7 +61,8 @@ impl Drop for Linker {
 
 impl Linker {
     /// Starts a link for `home`, or returns the one already waiting.
-    pub async fn start(&self, home: &portos_config::Home) -> Result<Value, RpcError> {
+    /// `on_linked` runs once the grant is stored.
+    pub async fn start(&self, home: &portos_config::Home, on_linked: impl FnOnce() + Send + 'static) -> Result<Value, RpcError> {
         let mut state = self.state.lock().await;
         if let LinkState::Pending { view, .. } = &*state {
             return Ok(view.clone());
@@ -109,6 +110,7 @@ impl Linker {
             *state = match stored {
                 Ok(()) => {
                     tracing::info!("linked to Port OS Cloud");
+                    on_linked();
                     LinkState::Idle
                 }
                 Err(e) => {
@@ -144,4 +146,142 @@ impl Linker {
         *state = LinkState::Idle;
         was_pending
     }
+}
+
+type DeviceClient = portos_cloud::Client<portos_cloud::WsGateway, portos_cloud::HttpsClient, portos_cloud::FileGrantStore, CloudDispatch>;
+
+/// The connection to the Port OS device gateway (architecture plan §8,
+/// §11a). Only a long-running runtime (daemon or embedded app-server)
+/// holds it, and only while the computer is linked and `[device_client]
+/// enabled` is true: a one-shot run never connects, because a second
+/// socket for the same link would replace the daemon's. Local control
+/// never waits for it.
+#[derive(Default)]
+pub struct Connection {
+    held: std::sync::atomic::AtomicBool,
+    running: tokio::sync::Mutex<Option<Running>>,
+}
+
+struct Running {
+    client: Arc<DeviceClient>,
+    stop: tokio_util::sync::CancellationToken,
+    task: tokio::task::JoinHandle<()>,
+    /// The settings it runs with; a change restarts it.
+    config: portos_config::model::DeviceClientSection,
+}
+
+impl Running {
+    async fn stop(self) {
+        self.stop.cancel();
+        let _ = self.task.await;
+    }
+}
+
+/// What the connection should run with now: the `[device_client]`
+/// settings when enabled and linked.
+fn wanted(home: &portos_config::Home) -> Option<portos_config::model::DeviceClientSection> {
+    let config = portos_config::load_config(home).ok()?;
+    let linked = portos_cloud::stored_status(home).ok()?["linked"] == true;
+    (config.device_client.enabled && linked).then_some(config.device_client)
+}
+
+fn state_name(state: portos_cloud::State) -> &'static str {
+    use portos_cloud::State;
+    match state {
+        State::Unlinked => "unlinked",
+        State::LinkedOffline | State::Backoff => "offline",
+        State::Connecting => "connecting",
+        State::Online => "online",
+        State::Revoked => "revoked",
+        State::Refused => "refused",
+    }
+}
+
+impl Connection {
+    /// Lets this runtime hold the connection; then [`sync`](Self::sync).
+    pub async fn hold(&self, rt: &Arc<Runtime>) {
+        self.held.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.sync(rt).await;
+    }
+
+    /// Starts, stops or restarts the connection to match the link and the
+    /// configuration. A connection that ended by itself (revoked, refused)
+    /// stays ended until the settings or the link change.
+    pub async fn sync(&self, rt: &Arc<Runtime>) {
+        if !self.held.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        let mut running = self.running.lock().await;
+        let wanted = wanted(rt.home());
+        if running.as_ref().is_some_and(|r| wanted.as_ref() != Some(&r.config))
+            && let Some(r) = running.take()
+        {
+            r.stop().await;
+            tracing::info!("disconnected from Port OS Cloud");
+        }
+        if running.is_none()
+            && let Some(config) = wanted
+        {
+            match start(rt, config) {
+                Ok(r) => *running = Some(r),
+                Err(e) => tracing::warn!(error = %e.message, "cannot start the Port OS Cloud connection"),
+            }
+        }
+    }
+
+    /// Restarts it, for a new link.
+    pub async fn restart(&self, rt: &Arc<Runtime>) {
+        if let Some(r) = self.running.lock().await.take() {
+            r.stop().await;
+        }
+        self.sync(rt).await;
+    }
+
+    /// Unlinks through the running client, which closes the connection
+    /// first; `None` when none is running.
+    pub async fn unlink(&self) -> Option<Result<portos_cloud::Unlinked, RpcError>> {
+        let r = self.running.lock().await.take()?;
+        let unlinked = r.client.unlink().await;
+        r.stop().await;
+        Some(unlinked)
+    }
+
+    /// Stops it for good (runtime shutdown).
+    pub async fn stop(&self) {
+        self.held.store(false, std::sync::atomic::Ordering::SeqCst);
+        if let Some(r) = self.running.lock().await.take() {
+            r.stop().await;
+        }
+    }
+
+    /// The `connection` field of `cloud/status`: `None` when this runtime
+    /// does not hold one (a one-shot run).
+    pub async fn status(&self, home: &portos_config::Home) -> Option<&'static str> {
+        if !self.held.load(std::sync::atomic::Ordering::SeqCst) {
+            return None;
+        }
+        if let Some(r) = self.running.lock().await.as_ref() {
+            return Some(state_name(*r.client.state().borrow()));
+        }
+        let enabled = portos_config::load_config(home).is_ok_and(|c| c.device_client.enabled);
+        Some(if enabled { "offline" } else { "disabled" })
+    }
+}
+
+fn start(rt: &Arc<Runtime>, config: portos_config::model::DeviceClientSection) -> Result<Running, RpcError> {
+    let home = rt.home();
+    let endpoints = portos_cloud::Endpoints::from_config(&config)?;
+    let gateway = portos_cloud::WsGateway::from_config(&config)?;
+    let tokens =
+        Arc::new(portos_cloud::Tokens::open(portos_cloud::HttpsClient::new()?, endpoints, portos_cloud::FileGrantStore::new(home))?);
+    let replay = portos_cloud::ReplayGuard::open(home)?;
+    let outbox = portos_cloud::Outbox::open(home, portos_cloud::OutboxLimits::default())?;
+    let client = Arc::new(portos_cloud::Client::new(gateway, tokens, CloudDispatch(rt.clone()), replay, outbox));
+    let stop = tokio_util::sync::CancellationToken::new();
+    let task = {
+        let (client, stop) = (client.clone(), stop.clone());
+        tokio::spawn(async move { client.run(stop).await })
+    };
+    tracing::info!("connecting to Port OS Cloud");
+    Ok(Running { client, stop, task, config })
 }

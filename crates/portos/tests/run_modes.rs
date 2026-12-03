@@ -11,7 +11,7 @@ use std::process::{Child, ChildStdin, Command, Output, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use portos_testkit::{FakeTokenService, TestHome, workspace_bin};
+use portos_testkit::{FAKE_AUTH_LINK, FakeGateway, FakeTokenService, TestHome, device_token, workspace_bin};
 use serde_json::{Value, json};
 
 const PORTOS: &str = env!("CARGO_BIN_EXE_portos");
@@ -738,4 +738,93 @@ fn m10_service_install_shows_the_definition_without_changing_anything() {
     assert_eq!(serde_json::from_slice::<Value>(&o.stdout).unwrap()["installed"], false);
     let o = service(&["service", "uninstall"]);
     assert!(o.status.success() && stdout(&o).contains("No Port OS service is installed"), "{}", stderr(&o));
+}
+
+/// Polls `check` until it returns `Some`, or fails the test after `within`.
+fn wait_for<T>(within: Duration, what: &str, mut check: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + within;
+    loop {
+        if let Some(v) = check() {
+            return v;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// M3 end to end: the daemon holds the gateway connection for a linked
+/// home, runs a command the gateway sends to a published route through the
+/// local policy, posts the reply to `/messages`, and drops the connection
+/// on `cloud unlink`. One-shot commands never connect.
+#[test]
+fn m03_the_daemon_holds_the_gateway_connection_and_answers_commands() {
+    let th = home_with_lights();
+    let h = th.home.root();
+    let service = FakeTokenService::start();
+    service.configure(&th);
+    let gateway = FakeGateway::start();
+    gateway.configure(&th);
+    set_device_client(&th, true, None);
+    assert!(run(h, &["cloud", "publish", "lights"]).status.success());
+    let dir = th.home.private_dir().join("cloud");
+    std::fs::create_dir_all(&dir).unwrap();
+    let token = device_token();
+    let seed = format!("{}=", "A".repeat(43));
+    let grant = json!({"accessToken": token, "refreshToken": "secret-rt", "expiresAt": 4_102_444_800u64, "scope": "endpoint:read", "dpopSeed": seed});
+    std::fs::write(dir.join("grant.json"), grant.to_string()).unwrap();
+
+    // A one-shot command does not take the connection from a daemon.
+    let v: Value = serde_json::from_slice(&run(h, &["--json", "cloud", "status"]).stdout).unwrap();
+    assert!(v.get("connection").is_none(), "{v}");
+    assert_eq!(gateway.upgrades(), [], "a one-shot command connected");
+
+    let _daemon = start_daemon(h);
+    let upgrade = wait_for(Duration::from_secs(20), "the upgrade", || gateway.upgrades().into_iter().next());
+    assert_eq!(upgrade.path, format!("/devices/{}", FAKE_AUTH_LINK.replace('/', "%2F")));
+    assert_eq!(upgrade.authorization, Some(format!("Bearer {token}")));
+    wait_for(Duration::from_secs(20), "online", || {
+        let v: Value = serde_json::from_slice(&run(h, &["--json", "cloud", "status"]).stdout).ok()?;
+        (v["connection"] == "online").then_some(())
+    });
+
+    let routes: Value = serde_json::from_slice(&run(h, &["--no-ephemeral", "--json", "devices", "list"]).stdout).unwrap();
+    let kitchen = routes["routes"].as_array().unwrap().iter().find(|r| r["displayName"] == "Kitchen").expect("the Kitchen route");
+    let id = kitchen["localRouteId"].as_str().unwrap().to_owned();
+    gateway.send_command("cmd-1", &id, "power/turn-off", &json!({}));
+    let reply =
+        wait_for(Duration::from_secs(20), "the reply", || service.messages().into_iter().find(|m| m["payload"]["requestId"] == "cmd-1"));
+    assert_eq!(reply["target"], json!({"type": "ROUTE", "value": id}), "{reply}");
+    assert_eq!(reply["payload"]["result"]["outcome"], "completed", "{reply}");
+    let post = service.requests().into_iter().find(|r| r.path == "/messages").unwrap();
+    assert_eq!(post.authorization, Some(format!("Bearer {token}")));
+    assert!(post.idempotency_key.is_some());
+
+    // A route the cloud does not know by its local ID is an error reply.
+    gateway.send_command("cmd-2", "Kitchen", "power/turn-off", &json!({}));
+    let reply = wait_for(Duration::from_secs(20), "the error reply", || {
+        service.messages().into_iter().find(|m| m["payload"]["requestId"] == "cmd-2")
+    });
+    assert!(reply["payload"]["error"].is_object(), "{reply}");
+
+    // Turning the device client off drops the connection; on again reconnects.
+    let connection = || -> Option<Value> {
+        let v: Value = serde_json::from_slice(&run(h, &["--json", "cloud", "status"]).stdout).ok()?;
+        Some(v["connection"].clone())
+    };
+    set_device_client(&th, false, None);
+    wait_for(Duration::from_secs(20), "disabled", || (connection()? == "disabled" && !gateway.is_open()).then_some(()));
+    set_device_client(&th, true, None);
+    wait_for(Duration::from_secs(20), "a second upgrade", || (gateway.upgrades().len() == 2).then_some(()));
+    wait_for(Duration::from_secs(20), "online again", || (connection()? == "online").then_some(()));
+
+    let o = run(h, &["--json", "cloud", "unlink"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(serde_json::from_slice::<Value>(&o.stdout).unwrap()["wasLinked"], true);
+    wait_for(Duration::from_secs(20), "the connection to close", || (!gateway.is_open()).then_some(()));
+    assert!(service.requests().iter().any(|r| r.path == "/auth/revoke"));
+    let v: Value = serde_json::from_slice(&run(h, &["--json", "cloud", "status"]).stdout).unwrap();
+    assert_eq!(v["linked"], false);
+    for o in [run(h, &["cloud", "status"]), run(h, &["status"])] {
+        assert!(!stdout(&o).contains(&token) && !stderr(&o).contains(&token));
+    }
 }

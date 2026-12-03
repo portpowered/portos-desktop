@@ -19,6 +19,8 @@ portos stop                      # from another terminal
 
 While it runs, the daemon applies valid changes to `config/` within about a second.
 
+If this computer is [linked to Port OS Cloud](connect-to-port-os.md) and `[device_client] enabled = true`, the daemon also holds the connection Port OS Cloud uses to reach your shared devices. Commands run without a daemon never open it.
+
 ## As a per-user service
 
 `portos service install` registers `portos daemon` for the current home with your operating system's service manager, using the `portos` binary you ran it with:

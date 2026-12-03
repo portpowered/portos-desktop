@@ -67,6 +67,8 @@ pub async fn daemon(home: Home, service: bool) -> Result<(), Failure> {
     let server = ipc::serve(&home, LocalApi::new(runtime.clone(), stop.clone()), stop.clone())
         .map_err(|e| Failure::new(exit::HOME_BUSY, format!("cannot listen on {}: {e}", ipc::endpoint(&home))))?;
     start(&runtime).await;
+    // After local readiness: the cloud never gates local control.
+    runtime.hold_cloud_connection().await;
     let watcher = watch_config(runtime.clone(), Duration::from_secs(1), stop.clone());
     tracing::info!(home = %home.root().display(), endpoint = %ipc::endpoint(&home), "portos daemon ready; press Ctrl-C to stop");
     tokio::select! {
@@ -89,6 +91,7 @@ pub async fn app_server(home: Home, listen: &str) -> Result<(), Failure> {
     let (lock, runtime) = own(&home)?;
     let stop = CancellationToken::new();
     start(&runtime).await;
+    runtime.hold_cloud_connection().await;
     let peer = Peer::spawn(
         tokio::io::stdin(),
         tokio::io::stdout(),

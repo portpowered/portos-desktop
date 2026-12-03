@@ -1020,6 +1020,8 @@ dependencies = [
 name = "portos-testkit"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "futures-util",
  "portos-config",
  "portos-domain",
  "portos-jsonrpc",
@@ -1028,6 +1030,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-tungstenite",
 ]
 
 [[package]]

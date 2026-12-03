@@ -6,12 +6,15 @@
 //!   installed and instances written.
 //! - [`workspace_bin`]: locates workspace binaries built by `cargo build`.
 //! - [`FakeTokenService`]: the Port OS token service over HTTP on loopback.
+//! - [`FakeGateway`]: the Port OS device gateway over WebSocket on loopback.
 
+mod gateway;
 mod home;
 mod mock_light;
 mod spawner;
 mod token_service;
 
+pub use gateway::{FAKE_AUTH_LINK, FakeGateway, Upgrade as GatewayUpgrade, device_token};
 pub use home::{TestHome, workspace_bin};
 pub use mock_light::MockLight;
 pub use spawner::InMemorySpawner;
