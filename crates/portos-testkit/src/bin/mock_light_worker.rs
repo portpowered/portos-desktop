@@ -2,5 +2,8 @@
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
+    // The host starts workers in their data directory. Tests read this file
+    // to check that no worker outlives its runtime (test plan F23).
+    let _ = std::fs::write("worker.pid", std::process::id().to_string());
     portos_plugin_sdk::run_stdio(portos_testkit::MockLight::default(), "0.1.0").await;
 }

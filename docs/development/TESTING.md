@@ -25,6 +25,8 @@ Why build first: tests that spawn processes find binaries next to the test execu
 | L2 process | `crates/portos-testkit/tests/worker_process.rs` | A real worker subprocess over stdio |
 | L2 process | `crates/portos/tests/run_modes.rs` | The `portos` binary: one-shot, exit codes, config and plugin commands, daemon ownership, concurrent daemons, app-server, MCP |
 | L2 process | `crates/portos/tests/computer_use.rs` | MCP → daemon runtime → computer-use worker process, including image content and the MCP opt-in |
+| L2 process | `crates/portos/tests/no_orphans.rs` | F23: no worker outlives `portos stop`, a hard-killed daemon, or a one-shot command (the mock worker writes `worker.pid` in its data directory) |
+| Docs | `crates/portos/tests/docs.rs` | Every subcommand and exit code is in the CLI guide; relative Markdown links resolve |
 
 Tests named `mNN_…` cover the run-mode scenarios M01–M06 in the architecture plan. When you implement an `Fxx` row from the test plan, put the ID in the test name or a comment so the matrix can be traced.
 

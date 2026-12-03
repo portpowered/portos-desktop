@@ -25,7 +25,7 @@ pub fn workspace_bin(name: &str) -> PathBuf {
 
 /// A temporary home. Unsigned plugins are allowed (test fixtures only).
 pub struct TestHome {
-    dir: tempfile::TempDir,
+    _dir: tempfile::TempDir,
     pub home: Home,
 }
 
@@ -37,12 +37,14 @@ impl TestHome {
         home.init().unwrap_or_else(|e| fail(&e));
         let text = std::fs::read_to_string(home.config_file()).unwrap_or_else(|e| fail(&e));
         std::fs::write(home.config_file(), text.replace("allow_unsigned = false", "allow_unsigned = true")).unwrap_or_else(|e| fail(&e));
-        Self { dir, home }
+        Self { _dir: dir, home }
     }
 
+    /// The home root, for `portos --home`. (The temporary directory that
+    /// contains it is deleted when the `TestHome` is dropped.)
     #[must_use]
     pub fn path(&self) -> &Path {
-        self.dir.path()
+        self.home.root()
     }
 
     /// Installs the mock light plugin from the given worker executable.
