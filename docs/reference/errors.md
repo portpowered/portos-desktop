@@ -28,7 +28,7 @@ Standard JSON-RPC errors carry no `data.type`. Invalid parameters (-32602) exit 
 The instance, helper or device that should handle the request is not running or cannot be reached. Nothing was sent.
 
 - `portos instances list` shows each instance's status. An instance that failed to start is listed with the reason, and `portos doctor` reports missing keys and invalid settings.
-- Reasons: [`SESSION_UNAVAILABLE`](#session_unavailable), [`BRIDGE_UNREACHABLE`](#bridge_unreachable).
+- Reasons: [`SESSION_UNAVAILABLE`](#session_unavailable), [`BRIDGE_UNREACHABLE`](#bridge_unreachable), [`CLOUD_UNREACHABLE`](#cloud_unreachable), [`CLOUD_REJECTED`](#cloud_rejected).
 
 ### `OVERLOADED`
 
@@ -42,11 +42,13 @@ Policy refused the request before anything was done. The message names the rule.
 - a cloud command arrived without `[desktop] remote_control = true`;
 - a plugin refused the request: see the reasons below.
 
-Reasons: [`CONSENT_REQUIRED`](#consent_required), [`TARGET_NOT_ALLOWED`](#target_not_allowed), [`PERMISSION_DENIED`](#permission_denied), [`UNAUTHORIZED`](#unauthorized). See [Policy](../guides/cli.md#policy).
+Reasons: [`CONSENT_REQUIRED`](#consent_required), [`TARGET_NOT_ALLOWED`](#target_not_allowed), [`PERMISSION_DENIED`](#permission_denied), [`UNAUTHORIZED`](#unauthorized), [`LINK_DENIED`](#link_denied), [`GRANT_REVOKED`](#grant_revoked). See [Policy](../guides/cli.md#policy).
 
 ### `TIMEOUT`
 
 A request without side effects, such as a read, took too long. Retrying is safe. A command that times out after it was delivered is reported as [`OUTCOME_UNKNOWN`](#outcome_unknown) instead.
+
+Reasons: [`LINK_EXPIRED`](#link_expired).
 
 ### `INCOMPATIBLE_PROTOCOL`
 
@@ -62,7 +64,7 @@ Reasons: [`PARTIAL`](#partial). Computer use also reports `OUTCOME_UNKNOWN` as t
 
 No device, route or session matches. `portos devices list` shows what exists. A device can disappear when its plugin stops reporting it, for example a light removed from the Hue bridge.
 
-Reasons: [`SESSION_EXPIRED`](#session_expired).
+Reasons: [`SESSION_EXPIRED`](#session_expired), [`NOT_LINKED`](#not_linked).
 
 ### `INVALID_CONFIG`
 
@@ -117,6 +119,34 @@ Type `UNSUPPORTED`. This backend cannot do the operation, or the request asked f
 #### `MEDIA_TOO_LARGE`
 
 Type `UNSUPPORTED`. The image is larger than the 512 KiB inline limit. Observe a smaller window.
+
+### Port OS Cloud
+
+These come from the built-in device client that links this computer to Port OS Cloud. It is in development: `portos cloud link` reports them once the client ships (M3). Unlinking or a revoked link never stops local devices.
+
+#### `NOT_LINKED`
+
+Type `NOT_FOUND`. This computer has no Port OS Cloud link. Run `portos cloud link`.
+
+#### `LINK_DENIED`
+
+Type `DENIED`. The link was declined on the Port OS website. Run `portos cloud link` again to get a new code.
+
+#### `LINK_EXPIRED`
+
+Type `TIMEOUT`. The link code expired before it was approved. Run `portos cloud link` again and approve the new code sooner.
+
+#### `GRANT_REVOKED`
+
+Type `DENIED`. Port OS Cloud no longer accepts this computer's link, for example because it was removed on the website. The stored link is deleted. Run `portos cloud link` again.
+
+#### `CLOUD_UNREACHABLE`
+
+Type `UNAVAILABLE`. No reply from Port OS Cloud: no network, a proxy or a firewall. The link is kept and used again once the network is back.
+
+#### `CLOUD_REJECTED`
+
+Type `UNAVAILABLE`. Port OS Cloud refused the request or sent a reply the client cannot read. `data.oauthError` has the server's error code when there is one.
 
 ### Philips Hue
 

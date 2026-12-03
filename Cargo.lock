@@ -527,6 +527,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "portos-cloud"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "ed25519-dalek",
+ "getrandom 0.4.3",
+ "portos-config",
+ "portos-jsonrpc",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "portos-computer-use"
 version = "0.1.0"
 dependencies = [

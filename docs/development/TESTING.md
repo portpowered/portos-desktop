@@ -55,6 +55,8 @@ Rows of the [test plan](../test-plan.md) that have tests so far. *Partly* means 
 | F06 | `planner_converges`, `config_watcher_applies_changes`, `f06_an_edit_burst_starts_one_worker_with_the_final_config` | |
 | F08 | `f08_a_restart_keeps_identity_routes_and_state`, `installation_id_is_stable` | Partly: no reboot or offline package check until M6 |
 | F09 | `f09_upgrades_keep_data_and_fail_explicitly` | Partly: no data migrations or signed-update verification until M6 |
+| F10 | `f10_link_runs_the_device_code_flow_with_dpop_and_stores_the_grant`, `f10_a_declined_or_expired_link_stores_nothing`, `f10_an_unreachable_cloud_is_a_typed_error`, `the_thumbprint_matches_rfc_8037` | Partly, against a scripted token service: the desktop client ID, scopes and resource; a verified DPoP proof with a fresh `jti` on every request, all from the authorized key; polling intervals and `slow_down`; a private, persisted grant. WSS registration and the real HTTP transport with the rest of M3 |
+| F14 | `f14_concurrent_401s_refresh_once`, `f14_a_token_about_to_expire_is_refreshed_before_use`, `f14_a_failed_refresh_keeps_the_grant_and_a_revoked_one_is_cleared`, `secrets_stay_out_of_debug_output` | Partly, against a scripted token service: one refresh owner, rotation persisted, a network failure keeps the grant, `invalid_grant` removes it, no tokens in logs or status. 401s from the gateway with the rest of M3 |
 | F16 | `remote_close_fails_pending_calls`, `crash_mid_command_is_outcome_unknown`, `crash_is_outcome_unknown_then_restarts_with_backoff` | Partly: the unknown outcome; cloud replay identity with M3 |
 | F18 | `responses_correlate_out_of_order` | |
 | F19 | `reverse_request_does_not_deadlock` | |
