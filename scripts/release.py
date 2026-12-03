@@ -94,6 +94,9 @@ def check_tag(tag: str, root: Path = REPO) -> str:
     return version
 
 
+INSTALLER_KINDS = {".pkg": "pkg", ".msi": "msi"}
+
+
 def collect(out: Path, sources) -> list:
     """Copies archives and merges SHA256SUMS; returns the archive names."""
     out.mkdir(parents=True, exist_ok=True)
@@ -128,7 +131,9 @@ def manifest(out: Path, gates_dir: Path, commit: str, version: str, config_file:
         if deb:
             kind, target = "deb", f"linux-{deb.group(1)}"
         else:
-            kind, target = "archive", next((t for t in config["targets"] if f"-{t}." in name), None)
+            # Installers name their target like archives do; only archives count as the target's archive.
+            kind = INSTALLER_KINDS.get(Path(name).suffix, "archive")
+            target = next((t for t in config["targets"] if f"-{t}." in name), None)
         artifacts.append({"name": name, "kind": kind, "sha256": digest, "target": target, "signed": False})
     results = {}
     for file in sorted(gates_dir.glob("*.json")):
@@ -173,8 +178,8 @@ def release_metadata(out: Path, version: str, expires_days: int, now: float = No
         if not line.strip():
             continue
         digest, name = line.split("  ", 1)
-        if name.endswith(".deb"):
-            continue  # APT updates a package install, not `portos update`
+        if name.endswith((".deb", *INSTALLER_KINDS)):
+            continue  # APT and the installers update their own installs, not `portos update`
         found = re.fullmatch(rf"portos-{re.escape(version)}-([a-z0-9]+-[a-z0-9]+)\.(zip|tar\.gz)", name)
         if not found:
             raise Failed(f"{name} is not a portos {version} archive")

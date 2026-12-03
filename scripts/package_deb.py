@@ -14,6 +14,7 @@ Installs:
 
     /usr/bin/portos
     /usr/lib/portos/plugins/computer-use/   for `portos plugin install --from`
+    /usr/lib/portos/managed                 `portos update` defers to APT
     /usr/lib/systemd/system/portos.service  the daemon as user portos on
                                             /var/lib/portos
     /usr/share/doc/portos/                  README.md and copyright
@@ -53,13 +54,15 @@ def deb_version(version: str) -> str:
 
 
 def contents(build: Path):
-    """(installed path, source, mode) for every file, sorted."""
+    """(installed path, source file or bytes, mode) for every file, sorted."""
     plugin = REPO / "crates/portos-computer-use/plugin"
     files = [
         ("usr/bin/portos", build / "portos", 0o755),
         ("usr/lib/portos/plugins/computer-use/plugin.toml", plugin / "plugin.toml", 0o644),
         ("usr/lib/portos/plugins/computer-use/config.schema.json", plugin / "config.schema.json", 0o644),
         ("usr/lib/portos/plugins/computer-use/bin/portos-computer-use-worker", build / "portos-computer-use-worker", 0o755),
+        # `portos update` leaves an APT install to APT.
+        ("usr/lib/portos/managed", b"deb\n", 0o644),
         ("usr/lib/systemd/system/portos.service", DEBIAN / "portos.service", 0o644),
         ("usr/share/doc/portos/README.md", REPO / "README.md", 0o644),
     ]
@@ -133,7 +136,7 @@ def _ar(members, mtime: int) -> bytes:
 
 
 def build_deb(build: Path, out: Path, version: str, arch: str, mtime: int, maintainer: str) -> Path:
-    files = [(path, source.read_bytes(), mode) for path, source, mode in contents(build)]
+    files = [(path, source if isinstance(source, bytes) else source.read_bytes(), mode) for path, source, mode in contents(build)]
     md5sums = "".join(f"{hashlib.md5(data).hexdigest()}  {path}\n" for path, data, _ in files)  # noqa: S324 (dpkg's format)
     kib = math.ceil(sum(len(data) for _, data, _ in files) / 1024)
     control_entries = [("control", control(version, arch, kib, maintainer).encode(), 0o644), ("md5sums", md5sums.encode(), 0o644)]
@@ -168,7 +171,7 @@ def main(argv=None) -> int:
         print(f"package_deb: Debian packages are built for {', '.join(ARCHES)}, not {name}", file=sys.stderr)
         return 2
     build = args.target_dir / args.profile
-    missing = [str(source) for _, source, _ in contents(build) if not source.is_file()]
+    missing = [str(source) for _, source, _ in contents(build) if not isinstance(source, bytes) and not source.is_file()]
     if missing:
         print(f"package_deb: missing {', '.join(missing)}; run `cargo build --workspace --release` on Linux first", file=sys.stderr)
         return 1

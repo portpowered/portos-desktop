@@ -44,7 +44,7 @@ Policy refused the request before anything was done. The message names the rule.
 - a cloud command arrived without `[desktop] remote_control = true`;
 - a plugin refused the request: see the reasons below.
 
-Reasons: [`CONSENT_REQUIRED`](#consent_required), [`TARGET_NOT_ALLOWED`](#target_not_allowed), [`PERMISSION_DENIED`](#permission_denied), [`UNAUTHORIZED`](#unauthorized), [`LINK_DENIED`](#link_denied), [`GRANT_REVOKED`](#grant_revoked), [`UPDATE_SIGNATURE_INVALID`](#update_signature_invalid), [`UPDATE_EXPIRED`](#update_expired), [`UPDATE_DOWNGRADE`](#update_downgrade), [`UPDATE_CHECKSUM_MISMATCH`](#update_checksum_mismatch). See [Policy](../guides/cli.md#policy), [`UPDATE_TOO_LARGE`](#update_too_large).
+Reasons: [`CONSENT_REQUIRED`](#consent_required), [`TARGET_NOT_ALLOWED`](#target_not_allowed), [`PERMISSION_DENIED`](#permission_denied), [`UNAUTHORIZED`](#unauthorized), [`LINK_DENIED`](#link_denied), [`GRANT_REVOKED`](#grant_revoked), [`UPDATE_SIGNATURE_INVALID`](#update_signature_invalid), [`UPDATE_EXPIRED`](#update_expired), [`UPDATE_DOWNGRADE`](#update_downgrade), [`UPDATE_CHECKSUM_MISMATCH`](#update_checksum_mismatch), [`UPDATE_TOO_LARGE`](#update_too_large), [`UPDATE_MANAGED_INSTALL`](#update_managed_install). See [Policy](../guides/cli.md#policy).
 
 ### `TIMEOUT`
 
@@ -173,6 +173,10 @@ Type `NOT_FOUND`. The release has no archive for this platform, or the file it n
 #### `UPDATE_NO_PREVIOUS`
 
 Type `NOT_FOUND`. `portos update --rollback` found no `portos.old` beside the binary: only an update keeps one, and a rollback replaces it with the newer binary.
+
+#### `UPDATE_MANAGED_INSTALL`
+
+Type `DENIED`. An installer or package manager installed this `portos` (the MSI, the macOS package, the Debian package or Homebrew), so `portos update` and `portos update --rollback` leave it alone: replacing the file would make the installer's record wrong. The message says how to update it, such as `brew upgrade portos` or a newer installer. `portos update check` still reports new releases, with `managedBy` naming the installer. The installers mark their binary with `portos.managed` beside it (the MSI) or `lib/portos/managed` under its prefix.
 
 #### `UPDATE_TOO_LARGE`
 

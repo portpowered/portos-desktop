@@ -1,0 +1,13 @@
+#!/bin/sh
+# Runs as root before the payload is copied. On an upgrade, stops the
+# running daemon so the new binary replaces an idle one; postinstall
+# starts it again. $3 is the target volume.
+set -e
+
+LABEL=com.portoperatingsystem.portos.daemon
+
+if [ "${3:-/}" = / ]; then
+    launchctl bootout "system/$LABEL" >/dev/null 2>&1 || true
+fi
+
+exit 0

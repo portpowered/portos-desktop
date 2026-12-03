@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Port OS daemon, installed by the macOS package (architecture plan §11).
+  Runs at boot as the unprivileged _portos user on the system home.
+  The per-user LaunchAgent from `portos service install` uses the label
+  com.portoperatingsystem.portos; this one is the system daemon.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.portoperatingsystem.portos.daemon</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/portos</string>
+    <string>daemon</string>
+    <string>--home</string>
+    <string>/Library/Application Support/PortOS</string>
+  </array>
+  <key>UserName</key>
+  <string>_portos</string>
+  <key>GroupName</key>
+  <string>_portos</string>
+  <key>WorkingDirectory</key>
+  <string>/Library/Application Support/PortOS</string>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>ThrottleInterval</key>
+  <integer>5</integer>
+  <key>ExitTimeOut</key>
+  <integer>30</integer>
+  <key>Umask</key>
+  <integer>23</integer>
+  <key>StandardOutPath</key>
+  <string>/Library/Logs/PortOS/daemon.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Library/Logs/PortOS/daemon.log</string>
+</dict>
+</plist>

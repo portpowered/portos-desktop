@@ -1,0 +1,64 @@
+#!/bin/sh
+# Runs as root after the payload is copied. Creates the _portos service
+# user and its home, runs `portos init` there, and starts the
+# LaunchDaemon. An upgrade keeps the home. $3 is the target volume: on
+# any volume but the running system's, nothing is registered.
+set -e
+
+LABEL=com.portoperatingsystem.portos.daemon
+PLIST="/Library/LaunchDaemons/$LABEL.plist"
+HOME_DIR="/Library/Application Support/PortOS"
+LOG_DIR=/Library/Logs/PortOS
+NAME=_portos
+
+if [ "${3:-/}" != / ]; then
+    echo "postinstall: installed to $3; start the daemon from that system" >&2
+    exit 0
+fi
+cd /
+
+# The highest id below 500 (the hidden system range) that no user or
+# group has yet.
+free_id() {
+    used=$( { dscl . -list /Users UniqueID; dscl . -list /Groups PrimaryGroupID; } | awk '{ print $2 }')
+    id=499
+    while [ "$id" -ge 300 ]; do
+        if ! printf '%s\n' "$used" | grep -qx "$id"; then
+            echo "$id"
+            return 0
+        fi
+        id=$((id - 1))
+    done
+    echo "postinstall: no free system id for $NAME" >&2
+    return 1
+}
+
+if ! dscl . -read "/Groups/$NAME" >/dev/null 2>&1; then
+    gid=$(free_id)
+    dscl . -create "/Groups/$NAME"
+    dscl . -create "/Groups/$NAME" PrimaryGroupID "$gid"
+    dscl . -create "/Groups/$NAME" RealName "Port OS daemon"
+    dscl . -create "/Groups/$NAME" Password '*'
+fi
+if ! dscl . -read "/Users/$NAME" >/dev/null 2>&1; then
+    gid=$(dscl . -read "/Groups/$NAME" PrimaryGroupID | awk '{ print $2 }')
+    uid=$(free_id)
+    dscl . -create "/Users/$NAME"
+    dscl . -create "/Users/$NAME" UniqueID "$uid"
+    dscl . -create "/Users/$NAME" PrimaryGroupID "$gid"
+    dscl . -create "/Users/$NAME" RealName "Port OS daemon"
+    dscl . -create "/Users/$NAME" NFSHomeDirectory "$HOME_DIR"
+    dscl . -create "/Users/$NAME" UserShell /usr/bin/false
+    dscl . -create "/Users/$NAME" Password '*'
+    dscl . -create "/Users/$NAME" IsHidden 1
+fi
+
+install -d -o "$NAME" -g "$NAME" -m 0750 "$HOME_DIR"
+install -d -o "$NAME" -g "$NAME" -m 0750 "$LOG_DIR"
+sudo -u "$NAME" /usr/local/bin/portos --home "$HOME_DIR" init >/dev/null
+
+launchctl bootout "system/$LABEL" >/dev/null 2>&1 || true
+launchctl enable "system/$LABEL"
+launchctl bootstrap system "$PLIST"
+
+exit 0

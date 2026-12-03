@@ -426,3 +426,32 @@ fn rollback_puts_the_previous_binary_back_and_keeps_this_one() {
     let o = install.portos(None, &["update", "--rollback", "--from", "x"]);
     assert_eq!(o.status.code(), Some(2), "--rollback takes no source: {}", stderr(&o));
 }
+
+#[test]
+fn an_install_owned_by_an_installer_is_left_to_it() {
+    let install = Install::new();
+    let release = Release::new("99.0.0");
+    let key = release.public_key();
+    let channel = Channel::serve(&release.path);
+    std::fs::write(install.exe.with_file_name("portos.managed"), "msi\n").unwrap();
+    let previous = install.exe.with_file_name(format!("portos{EXE}.old"));
+
+    for args in [
+        vec!["update", "--from", release.path.to_str().unwrap()],
+        vec!["update", "--url", &channel.url, "--dry-run"],
+        vec!["update", "--rollback"],
+    ] {
+        let o = install.portos(Some(&key), &args);
+        assert_eq!(o.status.code(), Some(8), "DENIED for {args:?}: {}", stderr(&o));
+        assert!(stderr(&o).contains("was installed by msi; update or roll it back with a newer Port OS installer"), "{}", stderr(&o));
+        install.unchanged();
+        assert!(!previous.exists());
+    }
+    assert_eq!(channel.requests.load(Ordering::SeqCst), 0, "refused before the channel is asked");
+
+    // A check still answers, and says who updates this install.
+    let o = install.portos(Some(&key), &["update", "check", "--url", &channel.url]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let report: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!((report["managedBy"].as_str(), report["updateAvailable"].as_bool()), (Some("msi"), Some(true)), "{report}");
+}

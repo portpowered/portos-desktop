@@ -346,6 +346,49 @@ fn unpack_and_swap(verified: &Verified, exe: &Path, staging: &Path) -> Result<Pa
     Ok(previous)
 }
 
+/// What installed this binary, when an installer or package manager did:
+/// it leaves a marker naming itself, `portos.managed` beside the
+/// executable (the MSI) or `../lib/portos/managed` (the macOS and Debian
+/// packages, Homebrew). The executable's resolved path is tried too, since
+/// a package manager may link it from elsewhere.
+#[must_use]
+pub fn managed_by(exe: &Path) -> Option<String> {
+    let resolved = fs::canonicalize(exe).ok();
+    [Some(exe), resolved.as_deref()].into_iter().flatten().filter_map(Path::parent).find_map(|dir| {
+        [dir.join("portos.managed"), dir.join("../lib/portos/managed")].iter().find_map(|marker| {
+            let text = fs::read_to_string(marker).ok()?;
+            let name = text.trim();
+            let plain = !name.is_empty() && name.len() <= 32 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+            plain.then(|| name.to_owned())
+        })
+    })
+}
+
+/// How to update an install that `manager` owns.
+#[must_use]
+pub fn managed_update_hint(manager: &str) -> &'static str {
+    match manager {
+        "deb" => "your package manager (`sudo apt upgrade portos`)",
+        "homebrew" => "`brew upgrade portos`",
+        "msi" => "a newer Port OS installer (MSI)",
+        "pkg" => "a newer Port OS installer package",
+        _ => "the tool that installed it",
+    }
+}
+
+/// Refuses to replace a binary that an installer or package manager owns:
+/// its files are updated through that channel (test plan §9), or the
+/// manager's record and the file on disk would disagree.
+pub fn refuse_managed(exe: &Path) -> Result<(), RpcError> {
+    match managed_by(exe) {
+        None => Ok(()),
+        Some(manager) => Err(denied(
+            "UPDATE_MANAGED_INSTALL",
+            format!("{} was installed by {manager}; update or roll it back with {}", exe.display(), managed_update_hint(&manager)),
+        )),
+    }
+}
+
 /// No previous binary to roll back to.
 #[must_use]
 pub fn rollback_unavailable(previous: &Path) -> RpcError {
@@ -531,6 +574,37 @@ mod tests {
         for bad in ["1.2", "1.2.3.4", "v1.2.3", "1..3", "1.2.3-", "1.2.3-a..b", "x.y.z"] {
             assert!(Version::parse(bad).is_none(), "{bad}");
         }
+    }
+
+    #[test]
+    fn an_installer_marker_names_the_owner_of_the_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let exe = bin.join("portos");
+        fs::write(&exe, b"x").unwrap();
+        assert_eq!(managed_by(&exe), None, "an archive install has no marker");
+        assert!(refuse_managed(&exe).is_ok());
+
+        // Unix prefixes: <prefix>/lib/portos/managed.
+        fs::create_dir_all(dir.path().join("lib/portos")).unwrap();
+        fs::write(dir.path().join("lib/portos/managed"), "pkg\n").unwrap();
+        assert_eq!(managed_by(&exe).as_deref(), Some("pkg"));
+        let e = refuse_managed(&exe).unwrap_err();
+        assert_eq!(e.code, error_codes::DENIED);
+        assert_eq!(e.data.as_ref().and_then(|d| d["reason"].as_str()), Some("UPDATE_MANAGED_INSTALL"));
+        assert!(e.message.contains("installer package"), "{}", e.message);
+
+        // The MSI: portos.managed beside the executable wins.
+        fs::write(bin.join("portos.managed"), "msi").unwrap();
+        assert_eq!(managed_by(&exe).as_deref(), Some("msi"));
+
+        // Anything but a plain name is not a marker.
+        fs::write(bin.join("portos.managed"), "").unwrap();
+        fs::write(dir.path().join("lib/portos/managed"), "../../etc").unwrap();
+        assert_eq!(managed_by(&exe), None);
+        assert_eq!(managed_update_hint("homebrew"), "`brew upgrade portos`");
+        assert_eq!(managed_update_hint("other"), "the tool that installed it");
     }
 
     #[test]

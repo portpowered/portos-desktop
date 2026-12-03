@@ -92,6 +92,7 @@ class DebTests(unittest.TestCase):
         worker = data["./usr/lib/portos/plugins/computer-use/bin/portos-computer-use-worker"]
         self.assertEqual(worker[0].mode, 0o755)
         self.assertIn("./usr/lib/portos/plugins/computer-use/plugin.toml", data)
+        self.assertEqual(data["./usr/lib/portos/managed"][1], b"deb\n", "`portos update` leaves the install to APT")
         unit = data["./usr/lib/systemd/system/portos.service"][1].decode()
         self.assertIn("User=portos", unit)
         self.assertIn("ExecStart=/usr/bin/portos daemon --home /var/lib/portos", unit)

@@ -135,6 +135,7 @@ async fn update_check(home: &Home, out: &Out, url: Option<String>) -> Result<(),
     let running = env!("CARGO_PKG_VERSION");
     let release = update::verify_metadata(&metadata, &signature, &keys, running, &update::platform(), update::now_secs())?;
     let available = release.order == std::cmp::Ordering::Greater;
+    let managed = std::env::current_exe().ok().and_then(|exe| update::managed_by(&exe));
     if out.json {
         out.value(&json!({
             "running": running,
@@ -143,9 +144,11 @@ async fn update_check(home: &Home, out: &Out, url: Option<String>) -> Result<(),
             "archive": release.name,
             "channel": channel.url(),
             "testTrust": test_trust,
+            "managedBy": managed,
         }));
     } else if available {
-        println!("portos {} is available; this is {running}. Run `portos update` to install it.", release.version);
+        let how = managed.as_deref().map_or("`portos update`", update::managed_update_hint);
+        println!("portos {} is available; this is {running}. Update with {how}.", release.version);
     } else if release.order == std::cmp::Ordering::Less {
         println!("The channel's release, {}, is older than this {running}; there is nothing to update.", release.version);
     } else {
@@ -187,6 +190,7 @@ async fn restart_after_swap(home: &Home, done: &str) -> Result<(bool, bool), Fai
 async fn update_rollback(home: &Home, out: &Out, dry_run: bool) -> Result<(), Failure> {
     let running = env!("CARGO_PKG_VERSION");
     let exe = std::env::current_exe().map_err(|e| Failure::new(exit::FAILURE, format!("cannot find the portos executable: {e}")))?;
+    update::refuse_managed(&exe)?;
     let previous = update::previous_path(&exe);
     let mut report = json!({
         "from": running,
@@ -237,6 +241,7 @@ async fn self_update(home: &Home, out: Out, from: Option<PathBuf>, url: Option<S
     let (keys, test_trust) = update_keys()?;
     let running = env!("CARGO_PKG_VERSION");
     let exe = std::env::current_exe().map_err(|e| Failure::new(exit::FAILURE, format!("cannot find the portos executable: {e}")))?;
+    update::refuse_managed(&exe)?;
     let mut downloads = None;
     let (v, source) = if let Some(dir) = from {
         (update::verify(&dir, &keys, running, &update::platform(), update::now_secs())?, dir.display().to_string())

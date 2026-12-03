@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Port OS per-machine MSI (architecture plan §11, release plan §6), WiX v4
+  or later. Built by scripts/package_msi.py, which stages the files and
+  passes the preprocessor variables:
+
+    Stage         the staged directory (every File Source is under it)
+    Version       the MSI ProductVersion, major.minor.patch
+    Manufacturer  the publisher, passed in by release engineering
+
+  Installs portos.exe, portosw.exe and the computer-use plugin under
+  Program Files\PortOS and puts that directory on the system PATH.
+  portos.managed tells `portos update` that this installer owns the
+  binary. Not yet: the SCM service `PortOS` (the daemon has no service
+  host yet); until then `portos service install` registers the per-user
+  logon task, which uninstalling does not remove.
+
+  The UpgradeCode never changes: it is how a newer MSI finds and replaces
+  an older one.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+    Name="Port OS"
+    Manufacturer="$(var.Manufacturer)"
+    Version="$(var.Version)"
+    UpgradeCode="3793FB18-9A39-4646-B791-7D26384BC349"
+    Scope="perMachine"
+    Language="1033"
+    Compressed="yes">
+    <!-- A pre-release and its release share major.minor.patch, so the
+         same version upgrades too. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of Port OS is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <Property Id="ARPURLINFOABOUT" Value="https://portoperatingsystem.com" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="PortOS">
+        <Directory Id="PluginsFolder" Name="plugins">
+          <Directory Id="ComputerUseFolder" Name="computer-use">
+            <Directory Id="ComputerUseBinFolder" Name="bin" />
+          </Directory>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="Port OS" Level="1">
+      <ComponentGroupRef Id="Binaries" />
+      <ComponentGroupRef Id="ComputerUsePlugin" />
+      <ComponentRef Id="SystemPath" />
+    </Feature>
+  </Package>
+
+  <Fragment>
+    <ComponentGroup Id="Binaries" Directory="INSTALLFOLDER">
+      <Component>
+        <File Id="portos.exe" Source="$(var.Stage)\portos.exe" KeyPath="yes" />
+      </Component>
+      <Component>
+        <File Id="portosw.exe" Source="$(var.Stage)\portosw.exe" KeyPath="yes" />
+      </Component>
+      <Component>
+        <File Id="portos.managed" Source="$(var.Stage)\portos.managed" KeyPath="yes" />
+      </Component>
+      <Component>
+        <File Id="README.md" Source="$(var.Stage)\README.md" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+
+  <Fragment>
+    <ComponentGroup Id="ComputerUsePlugin">
+      <Component Directory="ComputerUseFolder">
+        <File Id="plugin.toml" Source="$(var.Stage)\plugins\computer-use\plugin.toml" KeyPath="yes" />
+      </Component>
+      <Component Directory="ComputerUseFolder">
+        <File Id="config.schema.json" Source="$(var.Stage)\plugins\computer-use\config.schema.json" KeyPath="yes" />
+      </Component>
+      <Component Directory="ComputerUseBinFolder">
+        <File Id="portos_computer_use_worker.exe" Source="$(var.Stage)\plugins\computer-use\bin\portos-computer-use-worker.exe" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+
+  <Fragment>
+    <!-- Appends Program Files\PortOS to the system PATH; uninstalling
+         removes it again. -->
+    <Component Id="SystemPath" Directory="INSTALLFOLDER" Guid="225316CA-3755-46DB-9950-7E962FA21F03">
+      <Environment Id="PATH" Name="PATH" Value="[INSTALLFOLDER]" Action="set" Part="last" System="yes" Permanent="no" />
+      <RegistryValue Root="HKLM" Key="Software\PortOS" Name="InstallFolder" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+    </Component>
+  </Fragment>
+</Wix>

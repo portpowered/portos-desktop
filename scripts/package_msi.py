@@ -1,0 +1,140 @@
+"""Builds the `portos` Windows installer (MSI) from a Windows cargo build
+(architecture plan §11, release plan §6). Stages the files that
+``packaging/windows/portos.wxs`` names with the standard library, then
+runs the WiX toolset (v4 or later, `wix` on PATH), which is not bundled.
+
+    cargo build --workspace --release
+    python scripts/package_msi.py --profile release --manufacturer NAME
+
+Writes ``dist/portos-<version>-windows-x64.msi`` and adds its line to
+``dist/SHA256SUMS``. Like the archives it is unsigned: Authenticode
+signing is release engineering's. ``--stage-only`` stops after staging,
+on any host, and prints the staging directory. The manufacturer (the
+publisher shown in Apps & features) is passed in, never assumed.
+
+Exit codes: 0 written, 1 a build output is missing or WiX failed, 2 usage
+(including no `wix` on PATH).
+"""
+
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import package  # noqa: E402
+
+REPO = package.REPO
+WXS = REPO / "packaging" / "windows" / "portos.wxs"
+PLATFORM = "windows-x64"
+
+
+def msi_version(version: str) -> str:
+    """The MSI ProductVersion: major.minor.patch, within MSI's limits. A
+    pre-release shares its release's (the MSI allows same-version
+    upgrades)."""
+    m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.]+)?", version)
+    if not m:
+        raise ValueError(f"{version!r} is not a release version like 1.2.3 or 1.2.3-rc.1")
+    major, minor, patch = (int(g) for g in m.groups()[:3])
+    if major > 255 or minor > 255 or patch > 65535:
+        raise ValueError(f"{version!r} is outside the MSI version range (255.255.65535)")
+    return f"{major}.{minor}.{patch}"
+
+
+def contents(build: Path):
+    """(staged path, source file or bytes) for every file, sorted."""
+    plugin = REPO / "crates/portos-computer-use/plugin"
+    files = [
+        ("portos.exe", build / "portos.exe"),
+        ("portosw.exe", build / "portosw.exe"),
+        ("portos.managed", b"msi\n"),
+        ("README.md", REPO / "README.md"),
+        ("plugins/computer-use/plugin.toml", plugin / "plugin.toml"),
+        ("plugins/computer-use/config.schema.json", plugin / "config.schema.json"),
+        ("plugins/computer-use/bin/portos-computer-use-worker.exe", build / "portos-computer-use-worker.exe"),
+    ]
+    return sorted(files, key=lambda f: f[0])
+
+
+def stage(build: Path, work: Path) -> Path:
+    if work.exists():
+        shutil.rmtree(work)
+    for path, source in contents(build):
+        target = work / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(source if isinstance(source, bytes) else source.read_bytes())
+    return work
+
+
+def wix_command(stage_dir: Path, version: str, manufacturer: str, out: Path) -> list:
+    if not manufacturer.strip() or any(ord(c) < 32 for c in manufacturer):
+        raise ValueError("--manufacturer must be a non-empty single line")
+    return [
+        "wix",
+        "build",
+        "-arch",
+        "x64",
+        "-d",
+        f"Stage={stage_dir}",
+        "-d",
+        f"Version={msi_version(version)}",
+        "-d",
+        f"Manufacturer={manufacturer}",
+        "-o",
+        str(out),
+        str(WXS),
+    ]
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description="Build the portos Windows installer.")
+    parser.add_argument("--profile", default="release", help="cargo profile to package (default release)")
+    parser.add_argument("--target-dir", type=Path, default=Path(os.environ.get("CARGO_TARGET_DIR", REPO / "target")))
+    parser.add_argument("--out", type=Path, default=REPO / "dist", help="output directory (default dist)")
+    parser.add_argument("--version", help="the version to record (default: ask the built portos)")
+    parser.add_argument(
+        "--manufacturer", default=os.environ.get("PORTOS_MSI_MANUFACTURER"), help="the publisher (default $PORTOS_MSI_MANUFACTURER)"
+    )
+    parser.add_argument("--stage-only", action="store_true", help="stage the files, then stop")
+    args = parser.parse_args(argv)
+
+    if not args.stage_only:
+        if not args.manufacturer:
+            print("package_msi: pass --manufacturer NAME (or set PORTOS_MSI_MANUFACTURER)", file=sys.stderr)
+            return 2
+        if shutil.which("wix") is None:
+            print("package_msi: the WiX toolset (`wix`, v4 or later) is not on PATH; use --stage-only without it", file=sys.stderr)
+            return 2
+    build = args.target_dir / args.profile
+    missing = [str(source) for _, source in contents(build) if not isinstance(source, bytes) and not source.is_file()]
+    if missing:
+        print(f"package_msi: missing {', '.join(missing)}; run `cargo build --workspace --release` on Windows first", file=sys.stderr)
+        return 1
+    staged = stage(build, args.target_dir / "msi" / PLATFORM)
+    if args.stage_only:
+        print(staged)
+        return 0
+    version = args.version or subprocess.run([str(build / "portos.exe"), "--version"], capture_output=True, text=True, check=True).stdout.split()[-1]
+    args.out.mkdir(parents=True, exist_ok=True)
+    msi = args.out / f"portos-{version}-{PLATFORM}.msi"
+    try:
+        command = wix_command(staged, version, args.manufacturer, msi)
+    except ValueError as e:
+        print(f"package_msi: {e}", file=sys.stderr)
+        return 2
+    result = subprocess.run(command, capture_output=True, text=True)
+    if result.returncode != 0:
+        print(f"package_msi: wix build failed: {(result.stdout + result.stderr).strip()}", file=sys.stderr)
+        return 1
+    digest = package.record_checksum(args.out / "SHA256SUMS", msi)
+    print(msi)
+    print(f"package_msi: sha256 {digest}", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

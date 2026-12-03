@@ -188,6 +188,32 @@ class CollectAndManifest(unittest.TestCase):
         evidence = release.manifest(only_deb, self.gates, "abc123", "1.2.0")
         self.assertIn("no archive for linux-amd64", evidence["problems"])
 
+    def test_installers_are_recorded_by_kind_but_are_not_archives(self):
+        windows, macos = self.sources[0], self.sources[1]
+        for directory, name in ((windows, "portos-1.2.0-windows-x64.msi"), (macos, "portos-1.2.0-macos-arm64.pkg")):
+            (directory / name).write_bytes(name.encode())
+            self.assertIn(f"{name} is not listed in SHA256SUMS", release.package.verify(directory))
+            release.package.record_checksum(directory / "SHA256SUMS", directory / name)
+        release.collect(self.dist, self.sources)
+        for target in self.targets:
+            self.write_gates(target)
+        evidence = release.manifest(self.dist, self.gates, "abc123", "1.2.0")
+        self.assertTrue(evidence["passed"], evidence["problems"])
+        kinds = {a["name"]: (a["kind"], a["target"]) for a in evidence["artifacts"]}
+        self.assertEqual(kinds["portos-1.2.0-windows-x64.msi"], ("msi", "windows-x64"))
+        self.assertEqual(kinds["portos-1.2.0-macos-arm64.pkg"], ("pkg", "macos-arm64"))
+        metadata = release.release_metadata(self.dist, "1.2.0", 30, now=0)
+        self.assertEqual(metadata["archives"]["windows-x64"]["name"], "portos-1.2.0-windows-x64.zip")
+        self.assertEqual(metadata["archives"]["macos-arm64"]["name"], "portos-1.2.0-macos-arm64.zip")
+
+        # An installer alone does not stand in for the target's archive.
+        only = self.root / "only-installer"
+        only.mkdir()
+        shutil.copyfile(macos / "portos-1.2.0-macos-arm64.pkg", only / "portos-1.2.0-macos-arm64.pkg")
+        release.package.record_checksum(only / "SHA256SUMS", only / "portos-1.2.0-macos-arm64.pkg")
+        evidence = release.manifest(only, self.gates, "abc123", "1.2.0")
+        self.assertIn("no archive for macos-arm64", evidence["problems"])
+
     def test_a_skipped_failed_or_missing_gate_fails_the_release(self):
         release.collect(self.dist, self.sources[:2])
         self.write_gates("windows-x64", **{"python-tests": "skip"})

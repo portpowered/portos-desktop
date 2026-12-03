@@ -37,13 +37,20 @@ Otherwise stop a running daemon with `portos stop`.
 
 ## Remove the program
 
-Delete the `portos` binary (and `portosw.exe` on Windows), the `portos.old` binary a `portos update` kept beside it (if any), and the `plugins/computer-use` folder that came with it in the archive. The MSI and PKG installers arrive with M4 and will have their own uninstaller, which keeps the home in the same way.
+Delete the `portos` binary (and `portosw.exe` on Windows), the `portos.old` binary a `portos update` kept beside it (if any), and the `plugins/computer-use` folder that came with it in the archive. The MSI arrives with M4 and will have its own uninstaller, which keeps the home in the same way.
 
 For the Debian package, `sudo apt remove portos` stops and disables the service and removes the program, keeping `/var/lib/portos` and the `portos` user. `sudo apt purge portos` also deletes `/var/lib/portos` and the `portos` user and group. Purging does not contact Port OS Cloud, so unlink first:
 
 ```sh
 sudo -u portos portos --home /var/lib/portos cloud unlink
 sudo apt purge portos
+```
+
+A macOS package has no uninstaller of its own, so the Port OS package installs one. `sudo /usr/local/lib/portos/uninstall.sh` stops the LaunchDaemon and removes the program, keeping `/Library/Application Support/PortOS` and the `_portos` user. `--purge` also deletes that home, `/Library/Logs/PortOS` and the `_portos` user and group. Unlink first:
+
+```sh
+sudo -u _portos portos --home "/Library/Application Support/PortOS" cloud unlink
+sudo /usr/local/lib/portos/uninstall.sh --purge
 ```
 
 ## Remove your data

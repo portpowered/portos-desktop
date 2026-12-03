@@ -6,7 +6,7 @@
 |---|---|---|---|
 | In a terminal: `portos daemon` | When you run it | Ctrl-C or `portos stop` | Trying things out, development |
 | Per-user service: `portos service install` | At login, and again after a crash | `portos service uninstall` | A computer you use every day; a Raspberry Pi with lingering enabled |
-| Installed service (Debian package, installers) | At boot | The OS service manager | Linux servers and Raspberry Pi (`.deb`); desktop app customers (MSI and PKG arrive with the installers, M4) |
+| Installed service (Debian or macOS package, installers) | At boot | The OS service manager | Linux servers and Raspberry Pi (`.deb`); Macs (`.pkg`); desktop app customers (the MSI and the app arrive with M4) |
 
 All three run the same runtime on the same home, so you can move between them without losing configuration, plugin secrets, the installation identity or the Port OS Cloud link. Only one can own a home at a time: stop one before starting another.
 
@@ -81,6 +81,30 @@ sudo -u portos portos --home /var/lib/portos plugin install --from /usr/lib/port
 
 The service uses its own home, so a per-user service from `portos service install` on the same computer is a separate installation. Stop the system service with `sudo systemctl stop portos`; removing the package is covered in [uninstalling and your data](uninstall-and-data.md#remove-the-program).
 
+## From the macOS package
+
+The macOS package (`portos-<version>-macos-<arch>.pkg`) installs `/usr/local/bin/portos` and a LaunchDaemon, `com.portoperatingsystem.portos.daemon`, that runs at boot without anyone logged in. Release builds do not publish it yet, and it is not signed or notarized, so Gatekeeper will warn about it.
+
+```sh
+sudo installer -pkg portos-0.1.0-macos-arm64.pkg -target /
+sudo launchctl print system/com.portoperatingsystem.portos.daemon
+```
+
+Installing it:
+
+- creates a hidden system user and group, `_portos`, with no login shell;
+- creates the home `/Library/Application Support/PortOS`, readable only by `_portos` (mode 0750), and runs `portos init` on it as that user;
+- starts the LaunchDaemon, which runs `portos daemon` on that home as `_portos` and restarts it after a crash. An upgrade stops it, replaces the program and starts it again, keeping the home.
+
+The computer-use plugin comes in `/usr/local/lib/portos/plugins/computer-use`. Run commands as the service user, on its home:
+
+```sh
+sudo -u _portos portos --home "/Library/Application Support/PortOS" status
+sudo -u _portos portos --home "/Library/Application Support/PortOS" plugin install --from /usr/local/lib/portos/plugins/computer-use
+```
+
+As with the Debian package, a per-user service from `portos service install` is a separate installation. Update the program by installing a newer package: `portos update` refuses an installed copy and says so. Removing the package is covered in [uninstalling and your data](uninstall-and-data.md#remove-the-program).
+
 ## Logs
 
 | How it runs | Where the logs go |
@@ -88,6 +112,7 @@ The service uses its own home, so a per-user service from `portos service instal
 | In a terminal | The terminal (stderr) |
 | Linux user service | The journal: `journalctl --user -u portos` |
 | Linux system service (`.deb`) | The journal: `journalctl -u portos` |
+| macOS system daemon (`.pkg`) | `/Library/Logs/PortOS/daemon.log` |
 | macOS LaunchAgent | `<home>/logs/daemon.log` |
 | Windows logon task | `<home>\logs\daemon.log` |
 
