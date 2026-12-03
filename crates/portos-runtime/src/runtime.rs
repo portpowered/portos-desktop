@@ -240,8 +240,10 @@ impl Runtime {
         }
         let manifest = &desired.plugin.manifest;
         let data_dir = self.home.instance_data_dir(&id);
-        if let Err(e) = std::fs::create_dir_all(&data_dir) {
-            let message = format!("cannot create data directory {}: {e}", data_dir.display());
+        let ready = desired.plugin.reverify(&portos_config::Trust::of_home(&self.home).keys).and_then(|()| {
+            std::fs::create_dir_all(&data_dir).map_err(|e| format!("cannot create data directory {}: {e}", data_dir.display()))
+        });
+        if let Err(message) = ready {
             if let Some(r) = self.records.write().await.get_mut(&id) {
                 r.status = InstanceStatus::Degraded;
                 r.last_error = Some(message.clone());

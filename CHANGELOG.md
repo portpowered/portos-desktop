@@ -23,6 +23,7 @@ Development builds only. Nothing has been released yet.
 
 ### Security and privacy
 
+- A plugin release is verified again (signature and `[artifacts]` digests) before every worker start, including restarts after a crash, so files changed after loading never run.
 - Desktop computer use is off for MCP clients until `[mcp] allow_computer_use = true`. Cloud control needs `[desktop] remote_control = true`. Both default to off.
 - The Hue plugin declares `local_network` and talks only to the configured `bridge_host`, never to the Hue cloud. Discovery sends mDNS queries only when you run `pair.py`.
 - Plugin secrets, such as the Hue application key, are stored as files under `private/secrets/` in the Port OS home until operating-system key stores are supported. Anyone who can read the home can read them.

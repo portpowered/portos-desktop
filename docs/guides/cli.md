@@ -181,6 +181,8 @@ A plugin release may carry a `plugin.sig` file: an Ed25519 signature over the SH
 
 A signature that does not match the files is always refused: a file was changed, added or removed after signing. `portos plugin list` shows each release as `trusted`, `untrusted` or `unsigned`.
 
+The release is checked again each time a worker starts, including a restart after a crash. If its files changed since the configuration was applied, the instance stays stopped as `degraded` with the reason in `portos status`; reinstall the plugin and run `portos config apply`. Workers already running are not stopped.
+
 To sign plugins you build:
 
 ```sh

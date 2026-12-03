@@ -590,3 +590,70 @@ async fn f21_events_from_an_old_generation_are_ignored() {
     assert_eq!(e.spawner.spawns(), 2);
     e.rt.shutdown().await;
 }
+
+/// Pins the mock worker's digest in its manifest; returns the worker path.
+fn pin_worker_digest(th: &TestHome) -> std::path::PathBuf {
+    let pdir = th.home.plugin_dir("mock-light", "0.1.0");
+    let exe = format!("bin/portos-mock-light-worker{}", std::env::consts::EXE_SUFFIX);
+    let digest = portos_config::artifact_digest(&pdir.join(&exe)).unwrap();
+    let manifest = pdir.join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(&manifest, format!("{text}\n[artifacts]\n\"{exe}\" = \"{digest}\"\n")).unwrap();
+    pdir.join(exe)
+}
+
+fn tamper(file: &std::path::Path) {
+    let mut bytes = std::fs::read(file).unwrap();
+    bytes.push(0);
+    std::fs::write(file, bytes).unwrap();
+}
+
+/// F32: tampering with an installed plugin is caught before execution: the
+/// running worker keeps serving (last known good), and a fresh runtime on
+/// the home refuses to start the instance.
+#[tokio::test]
+async fn f32_a_tampered_plugin_never_runs_and_the_known_good_one_keeps_serving() {
+    let e = env();
+    let worker = pin_worker_digest(&e.th);
+    e.th.add_mock_instance("lights", "");
+    assert!(e.rt.reconcile(None).await.unwrap().all_ok());
+
+    tamper(&worker);
+    let issues = e.rt.reconcile(None).await.unwrap_err();
+    assert!(issues.to_string().contains("digest mismatch"), "{issues}");
+    assert_eq!(e.rt.instances().await[0].status, InstanceStatus::Ready);
+    assert_eq!(e.rt.dispatch("kitchen", off(), json!({}), Origin::Local, None).await.unwrap().outcome, Outcome::Completed);
+    assert_eq!(e.spawner.spawns(), 1);
+    e.rt.shutdown().await;
+
+    let spawner = Arc::new(InMemorySpawner::default());
+    let deps = RuntimeDeps { spawner: spawner.clone(), secrets: Arc::new(FileSecrets::new(&e.th.home)), ids: Arc::new(UuidIds) };
+    let rt = Runtime::open(e.th.home.clone(), deps).unwrap();
+    assert!(rt.reconcile(None).await.is_err());
+    assert_eq!(spawner.spawns(), 0);
+    rt.shutdown().await;
+}
+
+/// F32: a worker that crashes after its release was tampered with is not
+/// restarted from the changed files; the instance is degraded instead.
+#[tokio::test]
+async fn f32_a_crash_never_restarts_a_tampered_plugin() {
+    let e = env();
+    let worker = pin_worker_digest(&e.th);
+    e.th.add_mock_instance("lights", "[config]\nexit_on_dispatch = true\n");
+    assert!(e.rt.reconcile(None).await.unwrap().all_ok());
+    tamper(&worker);
+    let err = e.rt.dispatch("kitchen", off(), json!({}), Origin::Local, Some(2000)).await.unwrap_err();
+    assert_eq!(err.kind(), Some("OUTCOME_UNKNOWN"), "{err}");
+    let rt = e.rt.clone();
+    eventually("the restart refused", || {
+        let rt = rt.clone();
+        async move {
+            let info = rt.instances().await.remove(0);
+            info.status == InstanceStatus::Degraded && info.last_error.is_some_and(|m| m.contains("changed on disk"))
+        }
+    })
+    .await;
+    assert_eq!(e.spawner.spawns(), 1);
+    e.rt.shutdown().await;
+}

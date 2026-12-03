@@ -62,6 +62,25 @@ pub struct InstalledPlugin {
 }
 
 impl InstalledPlugin {
+    /// Checks the release on disk again, right before it runs (test plan
+    /// F32): the manifest, artifact digests and signature must still be what
+    /// was loaded. A restart long after loading otherwise runs whatever is on
+    /// disk now. Without `[artifacts]` or a signature there is nothing to
+    /// compare beyond the manifest.
+    pub fn reverify(&self, trusted_keys: &[ed25519_dalek::VerifyingKey]) -> Result<(), String> {
+        let changed = |why: &str| {
+            format!(
+                "plugin {} {} changed on disk since it was loaded ({why}); reinstall it, then run `portos config apply`",
+                self.manifest.plugin.id, self.manifest.plugin.version
+            )
+        };
+        match read_plugin(&self.dir, trusted_keys) {
+            Ok(fresh) if &fresh == self => Ok(()),
+            Ok(_) => Err(changed("manifest or signature differs")),
+            Err(e) => Err(changed(&e)),
+        }
+    }
+
     /// Signed by a key this installation trusts.
     #[must_use]
     pub fn trusted(&self) -> bool {
