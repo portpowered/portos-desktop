@@ -43,11 +43,13 @@ pub use crate::remote::{RemoteBackend, serve_backend};
 
 pub const ROUTE_ID: &str = "computer";
 /// Every `computer-use` operation the engine implements.
-pub const OPERATIONS: [&str; 14] = [
+pub const OPERATIONS: [&str; 16] = [
     "start-session",
     "end-session",
     "list-applications",
     "list-windows",
+    "launch-application",
+    "focus-window",
     "observe",
     "click",
     "move-pointer",
@@ -305,6 +307,24 @@ impl<B: ComputerBackend> Engine<B> {
                 let list: Vec<Value> =
                     windows.into_iter().map(|w| json!({"windowId": w.window_id, "appId": w.app_id, "title": w.title})).collect();
                 Ok(json!({"windows": list}))
+            }
+            "launch-application" => {
+                let (sid, s) = self.session(body).await?;
+                let app = str_field(body, "appId")?;
+                if !s.allowed.contains(app) {
+                    return Err(fail(error_codes::DENIED, "TARGET_NOT_ALLOWED", format!("{app} is not allowed in this session")));
+                }
+                let _writer = self.input.lock().await;
+                self.backend.launch(app).await.map_err(backend_error)?;
+                Ok(json!({"sessionId": sid, "appId": app, "status": "executed"}))
+            }
+            "focus-window" => {
+                let (sid, s) = self.session(body).await?;
+                let (app, window) = Self::target(body, &s)?;
+                let _writer = self.input.lock().await;
+                let live = self.live_window(&app, &window).await?;
+                self.backend.focus(&live.window_id).await.map_err(backend_error)?;
+                Ok(json!({"sessionId": sid, "target": {"appId": app, "windowId": window}, "status": "executed"}))
             }
             "observe" => self.observe(body).await,
             "wait" => self.wait(body).await,

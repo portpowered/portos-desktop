@@ -179,6 +179,12 @@ pub trait ComputerBackend: Send + Sync + 'static {
     /// Captures the whole display (`snapshot/get-snapshot`).
     fn capture_display(&self) -> impl Future<Output = BackendResult<NativeObservation>> + Send;
     fn act(&self, action: ValidatedAction) -> impl Future<Output = BackendResult<()>> + Send;
+    /// Starts an application by its stable identity. The plugin has already
+    /// checked it against the session's allowlist; a backend never takes a
+    /// path or arguments from the caller.
+    fn launch(&self, app_id: &str) -> impl Future<Output = BackendResult<()>> + Send;
+    /// Brings a window to the front.
+    fn focus(&self, window_id: &str) -> impl Future<Output = BackendResult<()>> + Send;
     /// Releases held keys and buttons (session end, error, revoke).
     fn release_input(&self) -> impl Future<Output = BackendResult<()>> + Send;
 }

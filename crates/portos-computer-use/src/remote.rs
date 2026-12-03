@@ -181,6 +181,14 @@ impl ComputerBackend for RemoteBackend {
         self.call_unit("backend/act", params, SLOW).await
     }
 
+    async fn launch(&self, app_id: &str) -> BackendResult<()> {
+        self.call_unit("backend/launch", json!({"appId": app_id}), SLOW).await
+    }
+
+    async fn focus(&self, window_id: &str) -> BackendResult<()> {
+        self.call_unit("backend/focus", json!({"windowId": window_id}), QUICK).await
+    }
+
     async fn release_input(&self) -> BackendResult<()> {
         self.call_unit("backend/release-input", Value::Null, QUICK).await
     }
@@ -221,6 +229,14 @@ impl<B: ComputerBackend> Handler for HelperHandler<B> {
                 "backend/act" => {
                     let action: ValidatedAction = serde_json::from_value(params).map_err(|e| RpcError::invalid_params(e.to_string()))?;
                     b.act(action).await.map_err(to_rpc)?;
+                    Ok(json!({}))
+                }
+                "backend/launch" => {
+                    b.launch(param(&params, "appId")?).await.map_err(to_rpc)?;
+                    Ok(json!({}))
+                }
+                "backend/focus" => {
+                    b.focus(param(&params, "windowId")?).await.map_err(to_rpc)?;
                     Ok(json!({}))
                 }
                 "backend/release-input" => {

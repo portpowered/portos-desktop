@@ -148,6 +148,7 @@ async fn bad_input_is_rejected_before_reaching_the_backend() {
         ("perform-element-action", json!({"elementId": "e0-name", "action": "set-value"})),
         ("set-element-value", json!({"elementId": "e0-increment", "value": "x"})),
         ("set-element-value", json!({"elementId": "e0-name"})),
+        ("launch-application", json!({})),
         ("wait", json!({"durationMs": 0})),
         ("wait", json!({"durationMs": 60_000})),
     ] {
@@ -307,4 +308,26 @@ async fn c08_two_sessions_never_inject_at_once() {
     };
     tokio::join!(clicks(a, oa), clicks(b, ob));
     assert_eq!(fake.with_state(|s| (s.counter, s.most_injecting)), (6, 1));
+}
+
+/// C06: launch and focus only approved targets, by identity, never by path.
+#[tokio::test]
+async fn c06_launch_and_focus_only_approved_targets() {
+    let (e, fake) = engine(allowed()).await;
+    let sid = session(&e).await;
+    let r = e.computer_use("launch-application", &json!({"sessionId": sid, "appId": FIXTURE_APP})).await.unwrap();
+    assert_eq!(r["status"], "executed");
+    let r = e.computer_use("focus-window", &json!({"sessionId": sid, "target": target()})).await.unwrap();
+    assert_eq!(r["status"], "executed");
+    assert_eq!(fake.with_state(|s| s.effects.clone()), [format!("Launch({FIXTURE_APP})"), "Focus(win-1)".to_owned()]);
+
+    for app in [OTHER_APP, "/bin/sh", r"C:\Windows\System32\cmd.exe"] {
+        let err = e.computer_use("launch-application", &json!({"sessionId": sid, "appId": app})).await.unwrap_err();
+        assert_eq!(reason(&err), "TARGET_NOT_ALLOWED", "{app}");
+    }
+    let other = json!({"sessionId": sid, "target": {"appId": OTHER_APP, "windowId": "win-2"}});
+    assert_eq!(reason(&e.computer_use("focus-window", &other).await.unwrap_err()), "TARGET_NOT_ALLOWED");
+    let gone = json!({"sessionId": sid, "target": {"appId": FIXTURE_APP, "windowId": "win-9"}});
+    assert_eq!(reason(&e.computer_use("focus-window", &gone).await.unwrap_err()), "STALE_OBSERVATION");
+    assert_eq!(fake.with_state(|s| s.effects.len()), 2, "nothing else reached the backend");
 }

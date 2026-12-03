@@ -174,7 +174,7 @@ MCP clients are refused computer use (exit code 8, or an MCP tool error) until `
 
 The plugin's `computer-use` messages are:
 - **Sessions:** `start-session` and `end-session`.
-- **Targets:** `list-applications`, `list-windows` and `observe`.
+- **Targets:** `list-applications`, `list-windows`, `observe`, `launch-application` and `focus-window`. Launching takes an allowed app ID, never a path or arguments.
 - **Input:** `click` (left, right or middle, `clickCount` 1–3), `move-pointer`, `drag` (a `path` of 2–64 positions), `scroll` (`deltaX`/`deltaY` in lines, up to 100; positive is right and down), `press-key`, `type-text`, `perform-element-action` (an action the element lists) and `set-element-value`.
 - **Waiting:** `wait` (`durationMs` up to 10000). It does not block other messages, and it fails if the session ends meanwhile.
 

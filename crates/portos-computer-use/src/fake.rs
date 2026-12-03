@@ -210,6 +210,22 @@ impl ComputerBackend for FakeBackend {
         })
     }
 
+    async fn launch(&self, app_id: &str) -> BackendResult<()> {
+        if app_id != FIXTURE_APP && app_id != OTHER_APP {
+            return Err(not_found("application"));
+        }
+        self.with_state(|s| s.effects.push(format!("Launch({app_id})")));
+        Ok(())
+    }
+
+    async fn focus(&self, window_id: &str) -> BackendResult<()> {
+        if window_id != "win-1" && window_id != "win-2" {
+            return Err(not_found("window"));
+        }
+        self.with_state(|s| s.effects.push(format!("Focus({window_id})")));
+        Ok(())
+    }
+
     async fn release_input(&self) -> BackendResult<()> {
         self.with_state(|s| s.effects.push("release".into()));
         Ok(())

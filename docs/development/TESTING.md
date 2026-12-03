@@ -80,7 +80,7 @@ Rows of the [test plan](../test-plan.md) that have tests so far. *Partly* means 
 | C02 | `display_snapshot_is_off_by_default_and_base64_only`, `mcp_observe_act_observe_with_image_blocks` | Fake backend, local MCP only |
 | C04 | `observe_click_observe_loop`, `the_engine_runs_observe_act_observe_through_a_helper_process` | Fake backend |
 | C05 | `c05_every_baseline_operation_reaches_the_backend`, `c05_an_unsupported_operation_is_a_typed_error`, `bad_input_is_rejected_before_reaching_the_backend`, `wait_does_not_hold_the_session` | Fake backend, in-process and over the helper protocol; modifiers and native OS mapping with the native backends |
-| C06 | `observe_click_observe_loop`, `targets_outside_the_allowlist_are_denied`, `c05_every_baseline_operation_reaches_the_backend` | Partly, fake backend: only allowed apps are listed, and element actions and set-value are checked against the observation; launch and focus are not implemented |
+| C06 | `observe_click_observe_loop`, `targets_outside_the_allowlist_are_denied`, `c05_every_baseline_operation_reaches_the_backend`, `c06_launch_and_focus_only_approved_targets` | Fake backend: only allowed apps are listed, launched or focused, and element actions and set-value are checked against the observation; native accessibility trees with the native backends |
 | C07 | `stale_observations_are_rejected_and_nothing_is_applied` | Fake backend |
 | C08 | `c08_two_sessions_never_inject_at_once`, `wait_does_not_hold_the_session`, `reverse_request_does_not_deadlock` | Partly, fake backend: one writer per computer across sessions; local against cloud input with M3 |
 | C09 | `targets_outside_the_allowlist_are_denied`, `sessions_end_expire_and_are_bounded` | Fake backend |
