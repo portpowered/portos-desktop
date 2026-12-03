@@ -91,12 +91,20 @@ Tracked as an issue template in the repo (`.github/ISSUE_TEMPLATE/release.md`), 
 |---|---|---|
 | Windows x64 MSI (app + service + `portos` on PATH) | stable | stable |
 | macOS arm64 PKG (app + LaunchDaemon/Agent + `portos`) | stable | stable |
-| `portos` archives: windows-x64 `.zip`, macos-arm64 `.tar.gz`, linux-amd64/arm64 `.tar.gz` | beta (preview) | stable for passing targets |
+| `portos` archives: windows-x64 `.zip`, macos-arm64 `.tar.gz`, linux-amd64/arm64 `.tar.gz` (built by `scripts/package.py`, unsigned so far; see below) | beta (preview) | stable for passing targets |
 | Linux `.deb` + signed APT repo | — | stable for passing targets |
 | winget / Homebrew manifests | — | stable once install tests pass |
 | Signed plugin catalog (`computer-use` metadata; `philips-hue`, runtime builds in Release 2) | yes | yes |
 | `SHA256SUMS`, signatures, SBOM, provenance, evidence manifest | yes | yes |
 | Release notes, upgrade notes, versioned docs snapshot | yes | yes |
+
+**Archive layout (implemented, unsigned).** `scripts/package.py` builds `portos-<version>-<platform>.{zip,tar.gz}` from a cargo build on the target system. It contains one top-level directory holding:
+
+- `portos`;
+- `plugins/computer-use/` (manifest, schema and `bin/portos-computer-use-worker`), for `portos plugin install --from`;
+- `README.md` and any `LICENSE*` file.
+
+It also adds the archive's line to `SHA256SUMS`. Entries are sorted and stamped with `SOURCE_DATE_EPOCH`, so rebuilding the same binaries gives the same bytes. `tests/python/test_package.py` checks the layout, the checksum and reproducibility, then installs from the extracted archive and controls the plugin on each CI OS. Still to do: signing and notarization, SBOM, provenance, the desktop helper once it is native, and a release workflow that publishes.
 
 ## 7. Versioning and compatibility rules
 

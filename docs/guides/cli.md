@@ -13,6 +13,8 @@ cargo build --release
 # binaries: target/release/portos and target/release/portos-computer-use-worker
 ```
 
+To make the standalone archive that releases will publish, run `python scripts/package.py` after the build. It writes `dist/portos-<version>-<platform>.zip` on Windows, or `.tar.gz` elsewhere, and records its checksum in `dist/SHA256SUMS`. The archive holds `portos` and, under `plugins/computer-use/`, the bundled plugin, ready for `portos plugin install --from`. It is unsigned, so plugins from it load only with `allow_unsigned = true`, as below.
+
 The build also produces `portos-computer-use-helper`. Until the native user-session helper ships, it serves only the fake backend (`--backend fake`, optionally registering a login session with the broker via `--session`) and is used by tests.
 
 ## The home directory

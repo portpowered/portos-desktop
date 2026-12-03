@@ -1,0 +1,141 @@
+"""The standalone CLI archive (`scripts/package.py`, release plan §6).
+
+The archive must be reproducible, and its checksum must be recorded. A
+reader must be able to install from it: extract it, `portos init`,
+install the bundled plugin and control it with the extracted binary. That
+is the archive half of the docs-driven install test (test plan §8a),
+without signing.
+
+Needs a cargo build (`cargo build --workspace`); skipped without one.
+"""
+
+import contextlib
+import hashlib
+import io
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "scripts"))
+import package  # noqa: E402
+
+TARGET = Path(os.environ.get("CARGO_TARGET_DIR", REPO / "target"))
+PROFILE = "debug"
+BUILT = all((TARGET / PROFILE / f"{name}{package.EXE}").is_file() for name in ("portos", "portos-computer-use-worker"))
+
+
+def run_package(*args):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = package.main(list(args))
+    return code, out.getvalue(), err.getvalue()
+
+
+@unittest.skipUnless(BUILT, "run `cargo build --workspace` first")
+class PackageTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def build(self, out):
+        code, stdout, err = run_package("--profile", PROFILE, "--target-dir", str(TARGET), "--out", str(out))
+        self.assertEqual(code, 0, err)
+        archive = Path(stdout.strip())
+        self.assertTrue(archive.is_file(), stdout)
+        return archive
+
+    def extract(self, archive, into):
+        if archive.suffix == ".zip":
+            with zipfile.ZipFile(archive) as z:
+                z.extractall(into)
+        else:
+            with tarfile.open(archive) as t:
+                if hasattr(tarfile, "data_filter"):
+                    t.extractall(into, filter="data")
+                else:
+                    t.extractall(into)
+        roots = list(into.iterdir())
+        self.assertEqual(len(roots), 1, roots)
+        return roots[0]
+
+    def test_layout_checksum_and_reproducibility(self):
+        first = self.build(self.tmp / "a")
+        second = self.build(self.tmp / "b")
+        self.assertEqual(first.read_bytes(), second.read_bytes(), "the archive is not reproducible")
+        self.assertRegex(first.name, r"^portos-\d+\.\d+\.\d+.*-[a-z]+-[a-z0-9]+\.(zip|tar\.gz)$")
+        digest = hashlib.sha256(first.read_bytes()).hexdigest()
+        self.assertEqual((self.tmp / "a" / "SHA256SUMS").read_text(encoding="utf-8"), f"{digest}  {first.name}\n")
+
+        root = self.extract(first, self.tmp / "x")
+        self.assertIn(first.name, (root.name + ".zip", root.name + ".tar.gz"))
+        names = sorted(str(p.relative_to(root)).replace(os.sep, "/") for p in root.rglob("*") if p.is_file())
+        exe = package.EXE
+        expected = [f"portos{exe}", "README.md", "plugins/computer-use/config.schema.json", "plugins/computer-use/plugin.toml"]
+        expected.append(f"plugins/computer-use/bin/portos-computer-use-worker{exe}")
+        expected += [p.name for p in REPO.glob("LICENSE*") if p.is_file()]
+        self.assertEqual(names, sorted(expected))
+        if os.name != "nt":
+            self.assertTrue(os.access(root / "portos", os.X_OK))
+            self.assertTrue(os.access(root / "plugins/computer-use/bin/portos-computer-use-worker", os.X_OK))
+
+    def test_rebuilding_replaces_the_checksum_line(self):
+        out = self.tmp / "dist"
+        (out).mkdir()
+        (out / "SHA256SUMS").write_text("0" * 64 + "  other.zip\n", encoding="utf-8")
+        archive = self.build(out)
+        self.build(out)
+        lines = (out / "SHA256SUMS").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(sorted(line.split("  ")[1] for line in lines), sorted([archive.name, "other.zip"]))
+
+    def test_install_and_control_from_the_archive(self):
+        root = self.extract(self.build(self.tmp / "dist"), self.tmp / "x")
+        home = self.tmp / "home"
+        env = dict(os.environ, PORTOS_HOME=str(home), PORTOS_LOG="warn")
+
+        def portos(*args):
+            done = subprocess.run([str(root / f"portos{package.EXE}"), *args], env=env, capture_output=True, text=True, timeout=120)
+            self.assertEqual(done.returncode, 0, f"portos {' '.join(args)}\n{done.stdout}{done.stderr}")
+            return done.stdout
+
+        portos("init")
+        config = home / "config" / "portos.toml"
+        config.write_text(config.read_text(encoding="utf-8").replace("allow_unsigned = false", "allow_unsigned = true"), encoding="utf-8")
+        portos("plugin", "install", "--from", str(root / "plugins" / "computer-use"))
+        (home / "config" / "instances.d" / "computer.toml").write_text(
+            'schema_version = 1\n[instance]\nid = "computer"\nplugin = "computer-use"\nversion = "0.1.0"\n'
+            '[config]\nbackend = "fake"\nallowed_apps = ["fixture-app"]\n',
+            encoding="utf-8",
+        )
+        self.assertIn("Configuration is valid (1 instance)", portos("config", "validate"))
+        self.assertIn("computer", portos("devices", "list"))
+        portos("devices", "control", "computer", "computer-use", "start-session")
+
+
+class UsageTests(unittest.TestCase):
+    def test_unknown_platform_is_a_usage_error(self):
+        code, _, err = run_package("--platform", "plan9-mips")
+        self.assertEqual(code, 2)
+        self.assertIn("unknown platform", err)
+
+    def test_another_systems_platform_is_refused(self):
+        other = "linux-amd64" if package.host_platform().startswith("windows") else "windows-x64"
+        code, _, err = run_package("--platform", other)
+        self.assertEqual(code, 2)
+        self.assertIn("build and package on that system", err)
+
+    def test_missing_build_names_the_command(self):
+        with tempfile.TemporaryDirectory() as empty:
+            code, _, err = run_package("--target-dir", empty, "--profile", "release", "--out", empty)
+        self.assertEqual(code, 1)
+        self.assertIn("cargo build --workspace --release", err)
+
+
+if __name__ == "__main__":
+    unittest.main()
