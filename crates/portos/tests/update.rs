@@ -392,3 +392,37 @@ fn a_tampered_or_missing_download_or_an_insecure_channel_changes_nothing() {
     assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
     install.unchanged();
 }
+
+#[test]
+fn rollback_puts_the_previous_binary_back_and_keeps_this_one() {
+    let install = Install::new();
+    let previous = install.exe.with_file_name(format!("portos{EXE}.old"));
+
+    // Nothing to roll back to yet.
+    let o = install.portos(None, &["update", "--rollback"]);
+    assert_eq!(o.status.code(), Some(7), "NOT_FOUND: {}", stderr(&o));
+    assert!(stderr(&o).contains("only `portos update` keeps one"), "{}", stderr(&o));
+    install.unchanged();
+
+    // As an update leaves it: the earlier binary beside this one.
+    let earlier = std::fs::read(workspace_bin("portos-mock-light-worker")).unwrap();
+    std::fs::write(&previous, &earlier).unwrap();
+
+    let dry = install.portos(None, &["update", "--rollback", "--dry-run"]);
+    assert!(dry.status.success(), "{}", stderr(&dry));
+    assert_eq!(std::fs::read(&install.exe).unwrap(), install.original, "a dry run changes nothing");
+    assert_eq!(std::fs::read(&previous).unwrap(), earlier);
+
+    let o = install.portos(None, &["update", "--rollback"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let report: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!((report["rolledBack"].as_bool(), report["serviceRestarted"].as_bool()), (Some(true), Some(false)), "{report}");
+    assert_eq!(std::fs::read(&install.exe).unwrap(), earlier, "the earlier binary is back");
+    assert_eq!(std::fs::read(&previous).unwrap(), install.original, "the newer one is kept, so the rollback can be undone");
+    assert!(!install.exe.with_file_name(".portos-rollback").exists(), "nothing left aside");
+
+    // The installed binary is now the stand-in; put portos back to check usage.
+    std::fs::write(&install.exe, &install.original).unwrap();
+    let o = install.portos(None, &["update", "--rollback", "--from", "x"]);
+    assert_eq!(o.status.code(), Some(2), "--rollback takes no source: {}", stderr(&o));
+}

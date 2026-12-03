@@ -346,6 +346,50 @@ fn unpack_and_swap(verified: &Verified, exe: &Path, staging: &Path) -> Result<Pa
     Ok(previous)
 }
 
+/// No previous binary to roll back to.
+#[must_use]
+pub fn rollback_unavailable(previous: &Path) -> RpcError {
+    fail(
+        error_codes::NOT_FOUND,
+        "UPDATE_NO_PREVIOUS",
+        format!("there is no previous binary at {}; only `portos update` keeps one", previous.display()),
+    )
+}
+
+/// Puts the previous binary (`<name>.old`, kept by the last update) back in
+/// place and keeps the current one as `<name>.old`, so a second rollback
+/// undoes the first. The previous binary is the one this install ran
+/// before, so it is not verified again. Returns the `.old` path.
+pub fn rollback(exe: &Path) -> Result<PathBuf, RpcError> {
+    let previous = previous_path(exe);
+    if !fs::symlink_metadata(&previous).is_ok_and(|m| m.is_file()) {
+        return Err(rollback_unavailable(&previous));
+    }
+    let dir = exe.parent().ok_or_else(|| failed("the executable has no directory", exe.display()))?;
+    let aside = dir.join(".portos-rollback");
+    if fs::symlink_metadata(&aside).is_ok() {
+        fs::remove_file(&aside).map_err(|e| failed(&format!("cannot remove {}", aside.display()), e))?;
+    }
+    if cfg!(windows) {
+        // A running .exe can be renamed but not replaced.
+        fs::rename(exe, &aside).map_err(|e| failed("cannot move the running binary aside", e))?;
+        if let Err(e) = fs::rename(&previous, exe) {
+            let _ = fs::rename(&aside, exe);
+            return Err(failed("cannot put the previous binary in place", e));
+        }
+    } else {
+        // Copy, then replace atomically: there is always a binary.
+        fs::copy(exe, &aside).map_err(|e| failed("cannot keep the current binary", e))?;
+        if let Err(e) = fs::rename(&previous, exe) {
+            let _ = fs::remove_file(&aside);
+            return Err(failed("cannot put the previous binary in place", e));
+        }
+    }
+    fs::rename(&aside, &previous)
+        .map_err(|e| failed(&format!("rolled back, but cannot keep the newer binary as {}", previous.display()), e))?;
+    Ok(previous)
+}
+
 /// The release channel: a base URL serving `release.json`,
 /// `release.json.sig` and the archives, as `scripts/release.py` lays them
 /// out. Fetching is read-only; nothing is trusted until the signature

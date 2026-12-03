@@ -95,7 +95,8 @@ pub async fn run(cli: Cli) -> Result<(), Failure> {
         Command::Cloud(CloudCmd::Publish { instance }) => publication(&home, ne, &out, &instance, true).await,
         Command::Cloud(CloudCmd::Unpublish { instance }) => publication(&home, ne, &out, &instance, false).await,
         Command::Update { check: Some(UpdateCmd::Check { url }), .. } => update_check(&home, &out, url).await,
-        Command::Update { check: None, from, url, dry_run } => self_update(&home, out, from, url, dry_run).await,
+        Command::Update { check: None, rollback: true, dry_run, .. } => update_rollback(&home, &out, dry_run).await,
+        Command::Update { check: None, from, url, dry_run, .. } => self_update(&home, out, from, url, dry_run).await,
     }
 }
 
@@ -153,6 +154,76 @@ async fn update_check(home: &Home, out: &Out, url: Option<String>) -> Result<(),
     Ok(())
 }
 
+/// After the binary was swapped: a registered per-user service for this
+/// home and binary restarts on the new one; anything else keeps running
+/// the old one. Returns (restarted, a daemon still runs the old binary).
+async fn restart_after_swap(home: &Home, done: &str) -> Result<(bool, bool), Failure> {
+    let restart = match service_definition(home) {
+        Ok(d) if std::fs::read(&d.path).is_ok_and(|c| c == d.bytes()) => Some(d),
+        _ => None,
+    };
+    let restarted = match &restart {
+        Some(d) => {
+            let failed =
+                |e: String| Failure::new(exit::FAILURE, format!("{done}, but restarting the service failed: {e}; restart it yourself"));
+            if cfg!(windows) {
+                stop_daemon(home).await.map_err(|f| failed(f.message))?;
+            }
+            // Unloading a service that is not running may fail; loading must not.
+            for c in &d.unload {
+                if let Err(e) = service::run(c) {
+                    tracing::warn!("{e}");
+                }
+            }
+            d.load.iter().try_for_each(|c| service::run(c)).map_err(failed)?;
+            true
+        }
+        None => false,
+    };
+    let daemon_running = !restarted && matches!(ipc::connect(home).await, Ok(Some(_)));
+    Ok((restarted, daemon_running))
+}
+
+async fn update_rollback(home: &Home, out: &Out, dry_run: bool) -> Result<(), Failure> {
+    let running = env!("CARGO_PKG_VERSION");
+    let exe = std::env::current_exe().map_err(|e| Failure::new(exit::FAILURE, format!("cannot find the portos executable: {e}")))?;
+    let previous = update::previous_path(&exe);
+    let mut report = json!({
+        "from": running,
+        "executable": exe.display().to_string(),
+        "previous": previous.display().to_string(),
+        "dryRun": dry_run,
+        "rolledBack": false,
+    });
+    if dry_run {
+        if !previous.is_file() {
+            return Err(update::rollback_unavailable(&previous).into());
+        }
+        if out.json {
+            out.value(&report);
+        } else {
+            println!("Would put {} back in place of {} ({running}).", previous.display(), exe.display());
+        }
+        return Ok(());
+    }
+    update::rollback(&exe)?;
+    report["rolledBack"] = json!(true);
+    let (restarted, daemon_running) = restart_after_swap(home, "rolled back").await?;
+    report["serviceRestarted"] = json!(restarted);
+    report["daemonStillOld"] = json!(daemon_running);
+    if out.json {
+        out.value(&report);
+    } else {
+        println!("Rolled back {} from {running}; {running} is kept as {}.", exe.display(), previous.display());
+        if restarted {
+            println!("Restarted the service.");
+        } else if daemon_running {
+            println!("The running daemon still runs {running}: stop it with `portos stop` and start it again.");
+        }
+    }
+    Ok(())
+}
+
 /// Removes the download directory however the update ends.
 struct Downloads(PathBuf);
 
@@ -206,36 +277,8 @@ async fn self_update(home: &Home, out: Out, from: Option<PathBuf>, url: Option<S
     let previous = update::install(&v, &exe)?;
     report["updated"] = json!(true);
     report["previous"] = json!(previous.display().to_string());
-    // A registered per-user service for this home and binary restarts on
-    // the new version; anything else keeps running the old one.
-    let restart = match service_definition(home) {
-        Ok(d) if std::fs::read(&d.path).is_ok_and(|c| c == d.bytes()) => Some(d),
-        _ => None,
-    };
-    let restarted = match &restart {
-        Some(d) => {
-            let failed = |e: String| {
-                Failure::new(
-                    exit::FAILURE,
-                    format!("updated to {}, but restarting the service failed: {e}; restart it yourself", v.version),
-                )
-            };
-            if cfg!(windows) {
-                stop_daemon(home).await.map_err(|f| failed(f.message))?;
-            }
-            // Unloading a service that is not running may fail; loading must not.
-            for c in &d.unload {
-                if let Err(e) = service::run(c) {
-                    tracing::warn!("{e}");
-                }
-            }
-            d.load.iter().try_for_each(|c| service::run(c)).map_err(failed)?;
-            true
-        }
-        None => false,
-    };
+    let (restarted, daemon_running) = restart_after_swap(home, &format!("updated to {}", v.version)).await?;
     report["serviceRestarted"] = json!(restarted);
-    let daemon_running = !restarted && matches!(ipc::connect(home).await, Ok(Some(_)));
     report["daemonStillOld"] = json!(daemon_running);
     if out.json {
         out.value(&report);

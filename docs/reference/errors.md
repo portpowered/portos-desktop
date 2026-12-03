@@ -66,7 +66,7 @@ Reasons: [`PARTIAL`](#partial), [`INTERRUPTED`](#interrupted). Computer use also
 
 No device, route or session matches. `portos devices list` shows what exists. A device can disappear when its plugin stops reporting it, for example a light removed from the Hue bridge.
 
-Reasons: [`SESSION_EXPIRED`](#session_expired), [`NOT_LINKED`](#not_linked), [`UPDATE_NOT_A_RELEASE`](#update_not_a_release), [`UPDATE_NO_ARCHIVE`](#update_no_archive).
+Reasons: [`SESSION_EXPIRED`](#session_expired), [`NOT_LINKED`](#not_linked), [`UPDATE_NOT_A_RELEASE`](#update_not_a_release), [`UPDATE_NO_ARCHIVE`](#update_no_archive), [`UPDATE_NO_PREVIOUS`](#update_no_previous).
 
 ### `INVALID_CONFIG`
 
@@ -156,7 +156,7 @@ Type `DENIED`. The release metadata has expired, which stops an old release bein
 
 #### `UPDATE_DOWNGRADE`
 
-Type `DENIED`. The release is older than the running version. Roll back with the `portos.old` binary the last update kept, or the documented rollback path.
+Type `DENIED`. The release is older than the running version. To go back to the version before the last update, run `portos update --rollback`.
 
 #### `UPDATE_CHECKSUM_MISMATCH`
 
@@ -169,6 +169,10 @@ Type `NOT_FOUND`. The directory or release channel has no `release.json` or `rel
 #### `UPDATE_NO_ARCHIVE`
 
 Type `NOT_FOUND`. The release has no archive for this platform, or the file it names is missing.
+
+#### `UPDATE_NO_PREVIOUS`
+
+Type `NOT_FOUND`. `portos update --rollback` found no `portos.old` beside the binary: only an update keeps one, and a rollback replaces it with the newer binary.
 
 #### `UPDATE_TOO_LARGE`
 

@@ -225,7 +225,7 @@ PORTOS_HOME/                         # portable/dev override
   logs/                              # bounded/redacted, or OS logging
 ```
 
-Use `C:\ProgramData\PortOS` for Windows machine data and a restricted service identity; macOS system data `/Library/Application Support/PortOS`; Linux `/etc/portos` config, `/var/lib/portos` state, `/var/cache/portos` cache, package-owned binary paths. Per-user installations use OS application-data directories. Separate config, mutable state, secret storage and cache with explicit ACLs. Config is authoritative desired state; SQLite is not the only source of configuration. A UI edit and CLI edit go through the same validation and atomic write API. Service account owns protected directories; ordinary users cannot replace executable packages or point the service at arbitrary executables.
+Use `C:\ProgramData\PortOS` for Windows machine data and a restricted service identity; macOS system data `/Library/Application Support/PortOS`; Linux `/etc/portos` config, `/var/lib/portos` state, `/var/cache/portos` cache, package-owned binary paths. (Not yet: the home is one directory, so the Debian package keeps configuration and cache under `/var/lib/portos`; see the [release plan §6](release-plan.md#6-artifacts-per-release).) Per-user installations use OS application-data directories. Separate config, mutable state, secret storage and cache with explicit ACLs. Config is authoritative desired state; SQLite is not the only source of configuration. A UI edit and CLI edit go through the same validation and atomic write API. Service account owns protected directories; ordinary users cannot replace executable packages or point the service at arbitrary executables.
 
 ```toml
 # portos.toml — proposed v1

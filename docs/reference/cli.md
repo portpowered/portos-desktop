@@ -604,6 +604,7 @@ Options:
       --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
       --json          Print machine-readable JSON
       --url <URL>     The release channel to download from (default: `[update] url` in portos.toml)
+      --rollback      Put back the binary the last update replaced (`portos.old`), keeping this one as `portos.old`
       --dry-run       Verify the release and say what would change, without changing anything
   -h, --help          Print help
 ```
