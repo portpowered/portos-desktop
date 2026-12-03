@@ -11,6 +11,10 @@ publish = false
 name = "portos-computer-use-worker"
 path = "src/bin/worker.rs"
 
+[[bin]]
+name = "portos-computer-use-helper"
+path = "src/bin/helper.rs"
+
 [dependencies]
 portos-domain.workspace = true
 portos-jsonrpc.workspace = true
