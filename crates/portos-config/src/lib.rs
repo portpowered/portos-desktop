@@ -7,9 +7,12 @@
 //! - [`plan`]: the pure reconcile planner (desired vs observed → actions).
 //! - [`atomic_write`]: temp-write, fsync, rename.
 //! - [`set_instance_publish`]: edits an instance file, keeping its comments.
+//! - [`save_last_known_good`]: the last accepted configuration, for a start
+//!   with a bad edit.
 
 mod edit;
 mod home;
+mod known_good;
 mod load;
 pub mod model;
 mod plan;
@@ -19,6 +22,7 @@ mod write;
 
 pub use edit::set_instance_publish;
 pub use home::{DEFAULT_DIR_NAME, HOME_ENV, Home, LAYOUT_FILE, LayoutError};
+pub use known_good::{last_known_good_dir, load_last_known_good, save_last_known_good};
 pub use load::{
     ConfigIssue, ConfigIssues, DesiredInstance, DesiredState, InstalledPlugin, Launch, Trust, artifact_digest, find_system_python,
     load_config, load_snapshot, read_plugin,

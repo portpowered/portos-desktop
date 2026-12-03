@@ -978,6 +978,47 @@ async fn the_device_client_settings_are_the_accepted_ones() {
     e.rt.shutdown().await;
 }
 
+/// A daemon that starts with an invalid configuration runs the last one
+/// accepted on its home, with nothing shared with Port OS Cloud, until the
+/// configuration is fixed.
+#[tokio::test]
+async fn a_bad_configuration_at_start_runs_the_last_known_good_one_unshared() {
+    let e = env();
+    set_device_client(&e, true);
+    e.th.add_mock_instance("lights", "[cloud]\npublish = true\n");
+    assert!(e.rt.reconcile(None).await.unwrap().all_ok());
+    e.rt.shutdown().await;
+    // A bad edit while the daemon is stopped.
+    e.th.add_mock_instance("lights", "[cloud]\npublish = true\n[config]\nno_such_setting = 1\n");
+
+    let deps = RuntimeDeps {
+        media: None,
+        spawner: Arc::new(InMemorySpawner::default()),
+        secrets: Arc::new(FileSecrets::new(&e.th.home)),
+        ids: Arc::new(SequentialIds::default()),
+    };
+    let rt = Runtime::open(e.th.home.clone(), deps).unwrap();
+    assert!(rt.reconcile(None).await.is_err());
+    assert!(rt.reconcile_last_known_good().await.unwrap().unwrap().all_ok());
+    assert!(rt.running_last_known_good());
+    assert_eq!(rt.status().await["lastKnownGood"], true);
+    assert_eq!(rt.instances().await[0].status, InstanceStatus::Ready);
+    assert!(rt.dispatch("lights/kitchen", off(), json!({}), Origin::Local, None).await.is_ok());
+    // Nothing is shared from it.
+    assert!(!rt.device_client().await.unwrap().enabled);
+    assert_eq!(rt.shared_snapshot().await, []);
+    let route = rt.resolve("lights/kitchen").await.unwrap().local_route_id;
+    let err = rt.dispatch(&route, off(), json!({}), Origin::Cloud, None).await.unwrap_err();
+    assert_eq!(err.kind(), Some("DENIED"));
+
+    // Fixed: the configuration as written applies again.
+    e.th.add_mock_instance("lights", "[cloud]\npublish = true\n");
+    assert!(rt.reconcile(None).await.unwrap().all_ok());
+    assert!(!rt.running_last_known_good());
+    assert!(rt.device_client().await.unwrap().enabled);
+    rt.shutdown().await;
+}
+
 /// F15: a remote command reaches only a published instance, by local route
 /// ID, and remote desktop control needs `[desktop] remote_control`; local
 /// control works whatever the cloud settings are.

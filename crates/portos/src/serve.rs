@@ -34,7 +34,15 @@ async fn start(runtime: &Runtime) {
                 tracing::warn!(instance = step.action.instance(), error = step.error.as_deref().unwrap_or(""), "instance did not start");
             }
         }
-        Err(issues) => tracing::error!("configuration is invalid; no instances started until it is fixed:\n{issues}"),
+        Err(issues) => match runtime.reconcile_last_known_good().await {
+            Some(Ok(_)) => tracing::error!(
+                "configuration is invalid; running the last known good configuration, with nothing shared with Port OS Cloud, until it is fixed:\n{issues}"
+            ),
+            Some(Err(old)) => tracing::error!(
+                "configuration is invalid; no instances started until it is fixed:\n{issues}\nThe last known good configuration is no longer valid either:\n{old}"
+            ),
+            None => tracing::error!("configuration is invalid; no instances started until it is fixed:\n{issues}"),
+        },
     }
 }
 

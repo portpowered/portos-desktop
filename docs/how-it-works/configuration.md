@@ -71,11 +71,12 @@ A configuration snapshot is accepted whole or not at all. If any file is invalid
 
 Fix the file, and the next valid snapshot is applied as usual. `portos config validate` shows what is still wrong.
 
-The last accepted state lives only in the running runtime; it is not saved. If a daemon starts, or restarts, while the configuration is invalid, it serves the local API and logs the problems, but starts no instance until the configuration is fixed. One-shot commands that need instances, such as `portos devices list`, exit with code 3.
+Each configuration a daemon or app-server accepts is also copied to `state/last-known-good/`, once the copy loads to the same state. If a daemon or an app-server starts while the configuration is invalid, it logs the problems and runs that copy instead, checked again against the plugins installed now, but with nothing shared: as if `[device_client] enabled`, every instance's `[cloud] publish`, `[desktop] remote_control` and `[mcp] allow_computer_use` were `false`. The bad edit may have been taking one of those away, so the copy never gives it back. `portos status` says so, and `daemon/status` has `lastKnownGood: true`, until the configuration is valid again and applied. Without a copy, or when the copy is no longer valid either, no instance starts until the configuration is fixed. One-shot commands never use the copy: those that need instances, such as `portos devices list`, exit with code 3.
 
-Two things do not follow the last accepted state:
+The Port OS Cloud connection follows the last accepted state too: an invalid `portos.toml` does not close it.
 
-- **The Port OS Cloud connection** reads `[device_client]` from `portos.toml` each time the daemon notices a change. If `portos.toml` cannot be read, the daemon closes the connection until it can; local control is not affected.
+One thing does not follow the last accepted state:
+
 - **Plugin releases** are checked again each time a worker starts. A release changed on disk leaves that instance `degraded` at its next start, as described in [plugins](plugins.md#trust-and-signatures).
 
 ## File watching in the daemon
@@ -85,12 +86,13 @@ Only `portos daemon`, which includes the services, watches the files. It does no
 - the configuration directory, two levels deep (`portos.toml`, `instances.d/` and `policies.d/`), comparing each file's size, modification time and content; and
 - the installed releases, `plugins/<id>/<version>/`, comparing the size and modification time of the files at the top of each release.
 
-When a scan differs from the last applied one, the daemon waits for the next scan. If nothing changed in between, it reconciles; otherwise it waits again. A change is therefore applied a second or two after the last write. If a scan catches a file half-written, that snapshot is rejected like any bad edit, and the finished file is applied at the next change. Because each scan reads everything, a missed event cannot leave the daemon behind. After each change it notices, the daemon also brings the Port OS Cloud connection in line with `[device_client]`.
+When a scan differs from the last applied one, the daemon waits for the next scan. If nothing changed in between, it reconciles; otherwise it waits again. A change is therefore applied a second or two after the last write. If a scan catches a file half-written, that snapshot is rejected like any bad edit, and the finished file is applied at the next change. Because each scan reads everything, a missed event cannot leave the daemon behind. After each change it applies, the daemon also brings the Port OS Cloud connection in line with `[device_client]`.
 
 Other modes do not watch. An embedded app-server applies changes when its parent calls `config/apply`, and a one-shot command reads the files when it starts. To apply a change at once, without waiting for the scan, run `portos config apply`.
 
 ## Not there yet
 
 - `policies.d/` is reserved for access policies; policy is set in `portos.toml` for now.
-- The architecture plan's saved last-known-good copy of the configuration (`state/last-known-good/`) and state database are not implemented; the last accepted state is kept in memory, as described above.
+- The architecture plan's state database is not implemented.
+- Filesystem notifications: the daemon scans instead, as described above.
 - Commands that edit instances, such as enabling, disabling or restarting one, do not exist yet; edit the files and run `portos config apply`.

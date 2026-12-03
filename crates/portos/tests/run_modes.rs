@@ -443,6 +443,29 @@ fn m01_m04_m06_daemon_serves_one_shots_and_owns_the_home() {
     assert_eq!(stdout(&o).trim(), "power = off");
 }
 
+/// F04: a daemon that starts after a bad edit runs the last configuration
+/// it accepted, says so, and goes back to the files once they are fixed.
+#[test]
+fn f04_a_daemon_started_with_a_bad_edit_runs_the_last_known_good_configuration() {
+    let th = home_with_lights();
+    let h = th.home.root();
+    let mut daemon = start_daemon(h);
+    assert!(run(h, &["stop"]).status.success());
+    assert_eq!(wait_exit(&mut daemon.0, Duration::from_secs(20)), Some(0));
+
+    th.add_mock_instance("lights", "[config]\nno_such_setting = 1\n");
+    let _daemon = start_daemon(h);
+    let o = run(h, &["status"]);
+    assert!(stdout(&o).contains("running the last known good one"), "{}", stdout(&o));
+    let o = run(h, &["--no-ephemeral", "devices", "control", "Living room", "power", "turn-off"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+
+    th.add_mock_instance("lights", "");
+    assert!(run(h, &["config", "apply"]).status.success());
+    let v: Value = serde_json::from_slice(&run(h, &["--json", "status"]).stdout).unwrap();
+    assert_eq!(v["lastKnownGood"], false, "{v}");
+}
+
 #[test]
 fn m06_concurrent_daemons_have_one_owner() {
     let th = home_with_lights();

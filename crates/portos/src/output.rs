@@ -75,6 +75,9 @@ impl Out {
             println!("daemon:        not running");
         }
         println!("instances:     {} configured, {} ready", v["instances"]["configured"], v["instances"]["ready"]);
+        if v["lastKnownGood"] == true {
+            println!("configuration: invalid; running the last known good one, nothing shared (see `portos config validate`)");
+        }
         if daemon {
             println!("devices:       {}", v["routes"]);
         }

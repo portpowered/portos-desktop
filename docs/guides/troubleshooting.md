@@ -67,7 +67,7 @@ portos config validate
 
 It names each file and what is wrong with it. Unknown keys are errors, so a typo shows up here; the [configuration reference](../reference/config.md) lists every key.
 
-A running daemon is not stopped by an invalid change. It keeps running the last configuration it accepted, logs the problem, and applies the configuration as soon as it is valid again, within about a second of the fix or at once with `portos config apply`. That last accepted configuration is kept only while the daemon runs: a daemon that starts with an invalid configuration starts no instances until you fix it.
+A running daemon is not stopped by an invalid change. It keeps running the last configuration it accepted, logs the problem, and applies the configuration as soon as it is valid again, within about a second of the fix or at once with `portos config apply`. A daemon that starts with an invalid configuration runs the last one it accepted on this home instead, with nothing shared with Port OS Cloud, and `portos status` says so; with no such copy it starts no instances until you fix it. See [when a bad edit lands](../how-it-works/configuration.md#when-a-bad-edit-lands).
 
 If the home's `layout.toml` cannot be read, has an unknown key or a relative path, every command exits with code 3 and names the file; see [the home directory](cli.md#the-home-directory).
 

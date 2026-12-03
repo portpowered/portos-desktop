@@ -324,3 +324,25 @@ fn planner_converges() {
     let p = plan(&desired, &BTreeMap::new(), Some(&only));
     assert_eq!(p.actions, vec![Action::Start { instance: "lazy".into() }]);
 }
+
+/// The last known good copy is taken only of files that still load to what
+/// was accepted, and reloads to the same state.
+#[test]
+fn the_last_known_good_copy_is_what_was_accepted() {
+    let f = fixture(true);
+    write_instance(&f, "a.toml", &instance("lights", "[cloud]\npublish = true\n"));
+    let accepted = load_snapshot(&f.home).unwrap();
+    assert!(crate::load_last_known_good(&f.home).is_none());
+    assert!(crate::save_last_known_good(&f.home, &accepted).unwrap());
+    let copy = crate::load_last_known_good(&f.home).unwrap().unwrap();
+    assert_eq!(copy.instances["lights"].revision, accepted.instances["lights"].revision);
+    assert!(copy.instances["lights"].spec.cloud.publish);
+
+    // Edited after it was accepted: the copy is not replaced.
+    write_instance(&f, "a.toml", &instance("lights", "enabled = false\n"));
+    write_instance(&f, "b.toml", &instance("porch", ""));
+    assert!(!crate::save_last_known_good(&f.home, &accepted).unwrap());
+    let copy = crate::load_last_known_good(&f.home).unwrap().unwrap();
+    assert_eq!(copy.instances.keys().collect::<Vec<_>>(), ["lights"]);
+    assert!(!f.home.state_dir().join("last-known-good.new").exists());
+}

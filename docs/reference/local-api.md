@@ -18,7 +18,7 @@ This page is written by hand. A drift test (`crates/portos/tests/docs.rs`) fails
 |---|---|---|
 | `initialize` | `{clientInfo}` | `{protocolVersion, serverInfo, installationId}` |
 | `initialized` | — | `null` (optional acknowledgement) |
-| `daemon/status`, `daemon/health` | — | status object, `{status: "ok"}` |
+| `daemon/status`, `daemon/health` | — | status object, `{status: "ok"}`. In the status, `lastKnownGood` is `true` while a runtime that started with an invalid configuration runs the last one it accepted ([configuration](../how-it-works/configuration.md#when-a-bad-edit-lands)) |
 | `config/validate`, `config/plan` | — | validation, plan |
 | `config/apply` (alias `config/reload`) | — | reconcile report |
 | `instances/list` | — | `{instances}` |

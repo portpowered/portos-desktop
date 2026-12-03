@@ -138,6 +138,9 @@ pub struct Runtime {
     events_tx: mpsc::Sender<WorkerEvent>,
     shared_tx: broadcast::Sender<SharedAttributes>,
     shutting_down: AtomicBool,
+    /// Running `state/last-known-good/` because the configuration was
+    /// invalid at start.
+    known_good: AtomicBool,
     started: Instant,
     linker: crate::cloud::Linker,
     connection: crate::cloud::Connection,
@@ -175,6 +178,7 @@ impl Runtime {
             events_tx,
             shared_tx: broadcast::channel(256).0,
             shutting_down: AtomicBool::new(false),
+            known_good: AtomicBool::new(false),
             started: Instant::now(),
             linker: crate::cloud::Linker::default(),
             connection: crate::cloud::Connection::default(),
@@ -288,6 +292,56 @@ impl Runtime {
     pub async fn reconcile(&self, only: Option<&BTreeSet<String>>) -> Result<ReconcileReport, ConfigIssues> {
         let serial = self.reconcile_lock.lock().await;
         let desired = load_snapshot(&self.home)?;
+        if only.is_none() {
+            match portos_config::save_last_known_good(&self.home, &desired) {
+                Ok(true) => {}
+                Ok(false) => tracing::debug!("the configuration changed while it was applied; the last known good copy is kept"),
+                Err(e) => tracing::warn!(error = %e, "cannot keep a copy of the accepted configuration"),
+            }
+        }
+        self.known_good.store(false, Ordering::SeqCst);
+        let report = self.apply(desired, only).await;
+        // `[device_client]` may have changed. Outside the lock: stopping the
+        // connection waits for its remote commands, which may need it.
+        drop(serial);
+        self.sync_cloud_connection().await;
+        Ok(report)
+    }
+
+    /// Starts from the last configuration accepted on this home
+    /// (`state/last-known-good/`), for a daemon or app-server whose
+    /// configuration is invalid when it starts. Nothing is shared from it:
+    /// the device client, every instance's `[cloud] publish`, remote
+    /// desktop control and desktop control for MCP clients are off, so a
+    /// permission the bad edit may have been taking away is never given
+    /// back. `None` when the home has no copy.
+    pub async fn reconcile_last_known_good(&self) -> Option<Result<ReconcileReport, ConfigIssues>> {
+        let serial = self.reconcile_lock.lock().await;
+        let mut desired = match portos_config::load_last_known_good(&self.home)? {
+            Ok(desired) => desired,
+            Err(issues) => return Some(Err(issues)),
+        };
+        desired.config.device_client.enabled = false;
+        desired.config.desktop.remote_control = false;
+        desired.config.mcp.allow_computer_use = false;
+        for inst in desired.instances.values_mut() {
+            inst.spec.cloud.publish = false;
+        }
+        self.known_good.store(true, Ordering::SeqCst);
+        let report = self.apply(desired, None).await;
+        drop(serial);
+        Some(Ok(report))
+    }
+
+    /// Whether the runtime runs the last known good configuration.
+    #[must_use]
+    pub fn running_last_known_good(&self) -> bool {
+        self.known_good.load(Ordering::SeqCst)
+    }
+
+    /// Converges running instances onto `desired`. The caller holds the
+    /// reconcile lock.
+    async fn apply(&self, desired: DesiredState, only: Option<&BTreeSet<String>>) -> ReconcileReport {
         let the_plan = plan(&desired, &self.observed().await, only);
         let mut results = Vec::new();
         for action in the_plan.actions {
@@ -341,11 +395,7 @@ impl Runtime {
                     .is_some_and(|d| r.status != InstanceStatus::Idle || (on_demand(d) && d.revision == r.desired.revision))
         });
         *self.last_desired.write().await = Some(desired);
-        // `[device_client]` may have changed. Outside the lock: stopping the
-        // connection waits for its remote commands, which may need it.
-        drop(serial);
-        self.sync_cloud_connection().await;
-        Ok(ReconcileReport { results })
+        ReconcileReport { results }
     }
 
     async fn observed(&self) -> BTreeMap<String, ObservedInstance> {
@@ -813,6 +863,7 @@ impl Runtime {
             "name": config.as_ref().map(|c| c.daemon.name.clone()),
             "uptimeSeconds": self.started.elapsed().as_secs(),
             "instances": {"configured": instances.len(), "ready": ready},
+            "lastKnownGood": self.running_last_known_good(),
             "routes": self.routes().await.len(),
             "cloud": {
                 "enabled": config.as_ref().is_some_and(|c| c.device_client.enabled),
