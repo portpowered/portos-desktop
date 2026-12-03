@@ -16,7 +16,9 @@ use serde_json::{Map, Value, json};
 ///
 /// Config: `lights = [{id, name}]` (default: living-room, kitchen),
 /// `fail_start`, `exit_on_dispatch` (simulates a crash mid-command),
-/// `dispatch_delay_ms`. While a file `unhealthy` exists in the data
+/// `dispatch_delay_ms`, `event_on_dispatch` (an `interface/event` name the
+/// light publishes with `message/publish` after each command; a refusal
+/// fails the command). While a file `unhealthy` exists in the data
 /// directory, `instance/health` reports `degraded` with its text.
 #[derive(Default)]
 pub struct MockLight {
@@ -34,6 +36,7 @@ struct Started {
     exit_on_dispatch: bool,
     delay: Duration,
     revision: u64,
+    event: Option<String>,
 }
 
 fn power_ns() -> String {
@@ -77,6 +80,7 @@ impl Plugin for MockLight {
             exit_on_dispatch: cfg.get("exit_on_dispatch").and_then(Value::as_bool) == Some(true),
             delay: Duration::from_millis(cfg.get("dispatch_delay_ms").and_then(Value::as_u64).unwrap_or(0)),
             revision: 1,
+            event: cfg.get("event_on_dispatch").and_then(Value::as_str).map(str::to_owned),
         };
         *self.state.lock().map_err(|_| RpcError::internal("state poisoned"))? = Some(started);
         Ok(())
@@ -122,7 +126,7 @@ impl Plugin for MockLight {
             "turn-off" => false,
             other => return Err(RpcError::new(error_codes::UNSUPPORTED, format!("unsupported message power/{other}"))),
         };
-        let (ctx, revision) = self.with(|s| {
+        let (ctx, revision, event) = self.with(|s| {
             if !s.power.contains_key(&params.local_route_id) {
                 return Err(RpcError::new(error_codes::NOT_FOUND, format!("no light {:?}", params.local_route_id)));
             }
@@ -130,9 +134,12 @@ impl Plugin for MockLight {
             s.revision += 1;
             let text = serde_json::to_string(&s.power).map_err(|e| RpcError::internal(e.to_string()))?;
             std::fs::write(&s.state_file, text).map_err(|e| RpcError::internal(e.to_string()))?;
-            Ok((s.ctx.clone(), s.revision))
+            Ok((s.ctx.clone(), s.revision, s.event.clone()))
         })?;
         ctx.publish_attributes(&params.local_route_id, revision, attrs(on)).await;
+        if let Some(name) = event {
+            ctx.publish_event(&params.local_route_id, &name, json!({ "on": on })).await?;
+        }
         Ok(completed())
     }
 

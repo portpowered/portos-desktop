@@ -93,7 +93,11 @@ impl RuntimeDeps {
     /// What a worker is offered.
     #[must_use]
     pub fn host_services(&self) -> HostServices {
-        HostServices { secrets: self.secrets.clone(), media: self.media.clone().map(|m| Arc::new(StoreHost(m)) as Arc<dyn MediaHost>) }
+        HostServices {
+            secrets: self.secrets.clone(),
+            media: self.media.clone().map(|m| Arc::new(StoreHost(m)) as Arc<dyn MediaHost>),
+            events: None,
+        }
     }
 }
 

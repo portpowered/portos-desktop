@@ -242,6 +242,14 @@ Type `OUTCOME_UNKNOWN`. Port OS stopped while it was running this remote command
 
 Type `OVERLOADED`. Too many events are waiting to be sent to Port OS Cloud while it is unreachable. Newer values replace older ones for the same attribute, and the oldest values are dropped first. Only events that must not be dropped get this error.
 
+#### `NOT_SHARED`
+
+Type `DENIED`. A plugin published an event (`message/publish`) for an instance that is not shared with Port OS Cloud. The event was not kept. Share the instance with `portos cloud publish <instance>` if Port OS Cloud should receive its events.
+
+#### `NOT_CONNECTED`
+
+Type `UNAVAILABLE`. A plugin published an event while this runtime holds no Port OS Cloud connection: a one-shot command, or a home that is not linked or has `[device_client] enabled = false`. The event was not kept. Run the daemon, or an app-server, with the device client enabled.
+
 ### Philips Hue
 
 These come from the [Philips Hue plugin](../guides/philips-hue.md#troubleshooting).

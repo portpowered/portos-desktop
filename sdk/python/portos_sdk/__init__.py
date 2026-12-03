@@ -206,6 +206,14 @@ class Context:
         """Tells the host to enumerate routes again."""
         self._conn.notify("routes/changed", {"instanceId": self.instance_id, "revision": revision})
 
+    async def publish_event(self, native_id: str, name: str, body: Any = None) -> None:
+        """Publishes an event of one route that must not be lost, named
+        ``interface/event``. Returns once the host has stored it for
+        delivery to Port OS Cloud; raises :class:`RpcError` if it was not
+        kept (for example ``DENIED`` when the instance is not shared)."""
+        params = {"instanceId": self.instance_id, "nativeId": native_id, "name": name, "body": body if body is not None else {}}
+        await self._conn.request("message/publish", params, timeout=10.0)
+
     async def secret(self, name: str) -> str:
         """Reads a secret the manifest declares in ``permissions.secrets``."""
         result = await self._conn.request("secret/get", {"instanceId": self.instance_id, "name": name}, timeout=10.0)

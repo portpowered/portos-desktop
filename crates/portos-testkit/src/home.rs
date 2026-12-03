@@ -163,6 +163,7 @@ pub const MOCK_SCHEMA: &str = r#"{
       "properties": {"id": {"type": "string"}, "name": {"type": "string"}}}},
     "fail_start": {"type": "boolean"},
     "exit_on_dispatch": {"type": "boolean"},
-    "dispatch_delay_ms": {"type": "integer", "minimum": 0}
+    "dispatch_delay_ms": {"type": "integer", "minimum": 0},
+    "event_on_dispatch": {"type": "string"}
   }
 }"#;

@@ -131,4 +131,3 @@ Large images, such as screenshots, do not travel inline. A worker asks for a fil
 
 - `lifecycle.mode = "on-demand"` starts the instance with the runtime, like `always`; `user-session` arrives with the installed service (M4).
 - The runtime does not send `plugin/describe` or `config/validate`; settings are checked against the plugin's JSON Schema by the runtime.
-- `message/publish` is refused with `UNSUPPORTED` until the durable event outbox exists.

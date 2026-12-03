@@ -770,6 +770,24 @@ async fn publishing_an_instance_keeps_its_worker() {
     e.rt.shutdown().await;
 }
 
+/// `message/publish` from a worker: refused for an instance that is not
+/// shared, and refused, not kept, while this runtime holds no cloud
+/// connection to deliver it.
+#[tokio::test]
+async fn a_published_event_needs_a_shared_instance_and_a_connection() {
+    let e = env();
+    e.th.add_mock_instance("private", "[config]\nevent_on_dispatch = \"power/changed\"\n");
+    e.th.add_mock_instance("shared", "[cloud]\npublish = true\n[config]\nevent_on_dispatch = \"power/changed\"\n");
+    assert!(e.rt.reconcile(None).await.unwrap().all_ok());
+    let err = e.rt.dispatch("private/kitchen", off(), json!({}), Origin::Local, None).await.unwrap_err();
+    assert_eq!(err.data.as_ref().unwrap()["reason"], "NOT_SHARED", "{err:?}");
+    let err = e.rt.dispatch("shared/kitchen", off(), json!({}), Origin::Local, None).await.unwrap_err();
+    assert_eq!((err.kind(), err.data.as_ref().unwrap()["reason"].as_str()), (Some("UNAVAILABLE"), Some("NOT_CONNECTED")), "{err:?}");
+    let err = e.rt.publish_event("shared", "porch", "power/changed".into(), json!({})).await.unwrap_err();
+    assert_eq!(err.kind(), Some("NOT_FOUND"));
+    e.rt.shutdown().await;
+}
+
 /// Pins the mock worker's digest in its manifest; returns the worker path.
 fn pin_worker_digest(th: &TestHome) -> std::path::PathBuf {
     let pdir = th.home.plugin_dir("mock-light", "0.1.0");

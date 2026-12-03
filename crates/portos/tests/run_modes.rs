@@ -830,6 +830,12 @@ fn m03_the_daemon_holds_the_gateway_connection_and_answers_commands() {
     let gateway = FakeGateway::start();
     gateway.configure(&th);
     set_device_client(&th, true, None);
+    th.add_mock_instance(
+        "lights",
+        "[config]
+event_on_dispatch = \"power/changed\"
+",
+    );
     assert!(run(h, &["cloud", "publish", "lights"]).status.success());
     let dir = th.home.private_dir().join("cloud");
     std::fs::create_dir_all(&dir).unwrap();
@@ -870,6 +876,11 @@ fn m03_the_daemon_holds_the_gateway_connection_and_answers_commands() {
     assert_eq!(reply["target"], json!({"type": "ROUTE", "value": id}), "{reply}");
     assert_eq!(reply["payload"]["result"]["outcome"], "completed", "{reply}");
     wait_for(Duration::from_secs(20), "the change event", || report("off"));
+    // An event the plugin publishes goes up the same way, under its name.
+    let event = wait_for(Duration::from_secs(20), "the published event", || {
+        service.messages().into_iter().find(|m| m["header"]["name"] == "changed" && m["target"]["value"] == id.as_str())
+    });
+    assert_eq!(event["payload"], json!({"on": false}), "{event}");
     let post = service.requests().into_iter().find(|r| r.path == "/messages").unwrap();
     assert_eq!(post.authorization, Some(format!("Bearer {token}")));
     assert!(post.idempotency_key.is_some());

@@ -143,6 +143,19 @@ pub struct DispatchResult {
     pub response: Option<Message>,
 }
 
+/// `message/publish`: an event of one route that must not be lost, named
+/// `interface/event`. The host answers once the event is stored for
+/// delivery, or with a typed error.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessagePublishParams {
+    pub instance_id: String,
+    pub native_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub body: Value,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SecretGetParams {

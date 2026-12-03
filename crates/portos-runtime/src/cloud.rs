@@ -12,6 +12,25 @@ use serde_json::Value;
 
 use crate::{Origin, Runtime};
 
+/// Where a worker's `message/publish` goes: [`Runtime::publish_event`].
+pub struct RuntimeEvents(pub std::sync::Weak<Runtime>);
+
+impl portos_plugin_host::EventPublisher for RuntimeEvents {
+    fn publish(
+        &self,
+        instance_id: String,
+        native_id: String,
+        name: String,
+        body: Value,
+    ) -> portos_jsonrpc::BoxFuture<Result<(), RpcError>> {
+        let rt = self.0.clone();
+        Box::pin(async move {
+            let rt = rt.upgrade().ok_or_else(|| RpcError::new(error_codes::UNAVAILABLE, "the runtime is shutting down"))?;
+            rt.publish_event(&instance_id, &native_id, name, body).await
+        })
+    }
+}
+
 /// [`portos_cloud::LocalDispatch`] for a [`Runtime`].
 #[derive(Clone)]
 pub struct CloudDispatch(pub Arc<Runtime>);
@@ -244,6 +263,22 @@ impl Connection {
         let unlinked = r.client.unlink().await;
         r.stop().await;
         Some(unlinked)
+    }
+
+    /// Queues an event in the running client's outbox, which stores it
+    /// before this returns. Without a running client (not linked, the
+    /// device client off, or a one-shot run) nothing would deliver it, so
+    /// it is refused rather than kept.
+    pub async fn publish(&self, event: portos_cloud::Event) -> Result<(), RpcError> {
+        let running = self.running.lock().await;
+        let Some(r) = running.as_ref() else {
+            return Err(RpcError::new(
+                error_codes::UNAVAILABLE,
+                "this runtime holds no Port OS Cloud connection (not linked, [device_client] off, or a one-shot run); the event was not kept",
+            )
+            .with_data("reason", serde_json::json!("NOT_CONNECTED")));
+        };
+        r.client.publish(event)
     }
 
     /// Stops it for good (runtime shutdown).

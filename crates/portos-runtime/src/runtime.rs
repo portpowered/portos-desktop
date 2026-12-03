@@ -310,6 +310,35 @@ impl Runtime {
             .collect()
     }
 
+    fn host_services(&self) -> portos_plugin_host::HostServices {
+        let mut services = self.deps.host_services();
+        services.events = Some(Arc::new(crate::cloud::RuntimeEvents(self.weak.clone())));
+        services
+    }
+
+    /// Queues an important event of one route for Port OS Cloud
+    /// (`message/publish`). It is accepted only for a route of a shared
+    /// instance, and only while this runtime holds the cloud connection;
+    /// once this returns, the event is stored and survives a restart.
+    pub async fn publish_event(&self, instance_id: &str, native_id: &str, name: String, body: Value) -> Result<(), RpcError> {
+        let route = {
+            let records = self.records.read().await;
+            let r = records.get(instance_id).ok_or_else(|| RpcError::new(error_codes::NOT_FOUND, "instance not running"))?;
+            if !r.desired.spec.cloud.publish {
+                return Err(RpcError::new(
+                    error_codes::DENIED,
+                    format!("instance {instance_id} is not shared with Port OS Cloud; the event was not kept"),
+                )
+                .with_data("reason", json!("NOT_SHARED")));
+            }
+            if !r.routes.iter().any(|wr| wr.native_id == native_id) {
+                return Err(RpcError::new(error_codes::NOT_FOUND, format!("instance {instance_id} has no route {native_id:?}")));
+            }
+            local_route_id(&self.installation_id, instance_id, native_id)
+        };
+        self.connection.publish(portos_cloud::Event::Important { route, name, body }).await
+    }
+
     /// Takes the settings a running instance's revision does not cover
     /// (`[cloud]`), so a change to them applies to the next command without
     /// replacing the worker. A newly shared instance's current attributes go
@@ -388,8 +417,7 @@ impl Runtime {
             config: desired.config.clone(),
         };
         let started =
-            Worker::start(self.deps.spawner.as_ref(), spec, generation.clone(), start, self.events_tx.clone(), self.deps.host_services())
-                .await;
+            Worker::start(self.deps.spawner.as_ref(), spec, generation.clone(), start, self.events_tx.clone(), self.host_services()).await;
         let mut records = self.records.write().await;
         let Some(record) = records.get_mut(&id).filter(|r| r.generation.as_deref() == Some(generation.as_str())) else {
             // Superseded while starting (stopped or replaced): discard.

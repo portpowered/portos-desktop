@@ -51,6 +51,24 @@ impl Context {
         }
     }
 
+    /// Publishes an event of one route that must not be lost, named
+    /// `interface/event` (`message/publish`). Returns once the host has
+    /// stored it for delivery to Port OS Cloud; an error means it was not
+    /// kept.
+    pub async fn publish_event(&self, native_id: &str, name: &str, body: Value) -> Result<(), RpcError> {
+        let params = portos_domain::protocol::MessagePublishParams {
+            instance_id: self.instance_id.clone(),
+            native_id: native_id.to_owned(),
+            name: name.to_owned(),
+            body,
+        };
+        self.peer
+            .request(methods::MESSAGE_PUBLISH, json!(params), Some(Duration::from_secs(10)))
+            .await
+            .map_err(CallError::into_rpc_error)?;
+        Ok(())
+    }
+
     /// Drops the host connection immediately, as a crash would. For tests
     /// and unrecoverable errors; prefer returning typed errors.
     pub async fn abort(&self) {

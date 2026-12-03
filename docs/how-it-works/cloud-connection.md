@@ -125,7 +125,6 @@ If the computer is removed from your account on the Port OS website instead, thi
 
 - Port OS Cloud accepting this app's links at the gateway. Until then the connection is `refused`.
 - Declaring routes to Port OS Cloud. Publishing is only a local rule.
-- Important events from plugins (`message/publish`). Only attribute values are sent.
 - Messages from the device over the socket. Replies use `POST /messages` only.
 - Images for Port OS Cloud by URL. The media relay is not built; a remote caller must ask for inline (`BASE64`) images. See [computer use](computer-use.md#snapshots-and-media).
 - Keeping the link in the operating system's key store.

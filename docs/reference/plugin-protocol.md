@@ -153,7 +153,18 @@ Refuse what you cannot do with a typed error (see [errors](errors.md)): `UNSUPPO
 
 ### `message/publish`
 
-Worker → host, request. Reserved for events that must not be lost. The host refuses it with `UNSUPPORTED` until the durable event outbox exists.
+Worker → host, request: an event that must not be lost, such as a doorbell press, for Port OS Cloud. Attribute changes go in `attributes/changed` instead. The host answers only once the event is stored in the cloud outbox on disk, so the answer is a durable receipt: the event goes out when the connection is up, after a restart if need be.
+
+| Params field | Type | Meaning |
+|---|---|---|
+| `instanceId` | string | The worker's instance. |
+| `nativeId` | string | The route the event is about. |
+| `name` | string | `interface/event`, such as `doorbell/pressed`. |
+| `body` | any, optional | The event's payload. The SDKs send `{}` when there is none. |
+
+The result is `{accepted: true}`. Port OS Cloud receives it as a message in the `capability/<interface>` namespace, named after the event, with the route as its target.
+
+Errors: `DENIED` with reason `NOT_SHARED` when the instance is not shared (`[cloud] publish`); `UNAVAILABLE` with reason `NOT_CONNECTED` when the runtime holds no cloud connection (a one-shot command, or the device client is off or unlinked); `OVERLOADED` with reason `OUTBOX_FULL` when too many events wait; `NOT_FOUND` for an unknown route; `INVALID_PARAMS` for a name that is not `interface/event`; `DENIED` for another instance's ID. In each case the event was not kept, and the worker decides whether it still matters.
 
 ### `request/progress`, `request/cancel`
 

@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use portos_domain::protocol::{
     AttributesChanged, AttributesQueryParams, DispatchParams, DispatchResult, HealthResult, InitializeParams, InitializeResult,
-    InstanceRef, InstanceStartParams, MediaCommitParams, MediaCreateParams, MediaCreateResult, MediaObject, PROTOCOL_VERSION,
-    RoutesChanged, RoutesEnumerateResult, SecretGetParams, methods,
+    InstanceRef, InstanceStartParams, MediaCommitParams, MediaCreateParams, MediaCreateResult, MediaObject, MessagePublishParams,
+    PROTOCOL_VERSION, RoutesChanged, RoutesEnumerateResult, SecretGetParams, methods,
 };
 use portos_jsonrpc::{BoxFuture, CallError, Handler, Peer, RpcError, error_codes};
 use serde::Serialize;
@@ -49,6 +49,13 @@ pub trait MediaHost: Send + Sync + 'static {
     fn commit(&self, instance_id: &str, media_id: &str, sha256: &str) -> Result<MediaObject, RpcError>;
 }
 
+/// Where `message/publish` events go (architecture plan §8). The host has
+/// already checked the instance binding and the name; `publish` answers
+/// once the event is stored for delivery, or fails.
+pub trait EventPublisher: Send + Sync + 'static {
+    fn publish(&self, instance_id: String, native_id: String, name: String, body: Value) -> BoxFuture<Result<(), RpcError>>;
+}
+
 /// What the host offers a worker besides the protocol itself.
 #[derive(Clone)]
 pub struct HostServices {
@@ -56,13 +63,15 @@ pub struct HostServices {
     /// `None`: `hostCapabilities.media` is false and media calls are
     /// refused.
     pub media: Option<Arc<dyn MediaHost>>,
+    /// `None`: `message/publish` is refused with `UNSUPPORTED`.
+    pub events: Option<Arc<dyn EventPublisher>>,
 }
 
 impl HostServices {
-    /// Secrets only, no media store.
+    /// Secrets only, no media store and no events.
     #[must_use]
     pub fn secrets(secrets: Arc<dyn SecretResolver>) -> Self {
-        Self { secrets, media: None }
+        Self { secrets, media: None, events: None }
     }
 }
 
@@ -105,6 +114,7 @@ impl Worker {
             events: events.clone(),
             secrets: services.secrets,
             media: services.media.clone(),
+            publisher: services.events,
         });
         let peer = Peer::spawn(io.reader, io.writer, "host", handler, spec.limits);
         tokio::spawn({
@@ -263,9 +273,29 @@ struct HostHandler {
     events: mpsc::Sender<WorkerEvent>,
     secrets: Arc<dyn SecretResolver>,
     media: Option<Arc<dyn MediaHost>>,
+    publisher: Option<Arc<dyn EventPublisher>>,
 }
 
 impl HostHandler {
+    fn publish_request(&self, params: Value) -> BoxFuture<Result<Value, RpcError>> {
+        let checked =
+            serde_json::from_value::<MessagePublishParams>(params).map_err(|e| RpcError::invalid_params(e.to_string())).and_then(|p| {
+                self.check_binding(&p.instance_id)?;
+                if !p.name.split_once('/').is_some_and(|(i, e)| !i.is_empty() && !e.is_empty() && !e.contains('/')) {
+                    return Err(RpcError::invalid_params(format!("event name {:?} is not interface/event", p.name)));
+                }
+                let publisher = self.publisher.clone().ok_or_else(|| {
+                    RpcError::new(error_codes::UNSUPPORTED, "this host does not deliver events; it holds no Port OS Cloud connection")
+                })?;
+                Ok((publisher, p))
+            });
+        Box::pin(async move {
+            let (publisher, p) = checked?;
+            publisher.publish(p.instance_id, p.native_id, p.name, p.body).await?;
+            Ok(json!({"accepted": true}))
+        })
+    }
+
     fn check_binding(&self, claimed: &str) -> Result<(), RpcError> {
         if claimed == self.instance_id {
             Ok(())
@@ -312,6 +342,9 @@ impl Handler for HostHandler {
         if method == methods::MEDIA_CREATE || method == methods::MEDIA_COMMIT {
             return self.media_request(method, params);
         }
+        if method == methods::MESSAGE_PUBLISH {
+            return self.publish_request(params);
+        }
         let result = match method.as_str() {
             methods::SECRET_GET => {
                 serde_json::from_value::<SecretGetParams>(params).map_err(|e| RpcError::invalid_params(e.to_string())).and_then(|p| {
@@ -325,10 +358,6 @@ impl Handler for HostHandler {
                     self.secrets.get(&p.instance_id, &p.name).map(|v| json!({ "value": v }))
                 })
             }
-            methods::MESSAGE_PUBLISH => Err(RpcError::new(
-                error_codes::UNSUPPORTED,
-                "message/publish needs the durable event outbox, which arrives with the device client (M3)",
-            )),
             other => Err(RpcError::method_not_found(other)),
         };
         Box::pin(async move { result })
@@ -391,7 +420,40 @@ mod tests {
             events,
             secrets: Arc::new(EchoSecrets),
             media: None,
+            publisher: None,
         }
+    }
+
+    /// Keeps what it is given.
+    #[derive(Default)]
+    struct KeptEvents(std::sync::Mutex<Vec<(String, String, String, Value)>>);
+    impl EventPublisher for KeptEvents {
+        fn publish(&self, instance_id: String, native_id: String, name: String, body: Value) -> BoxFuture<Result<(), RpcError>> {
+            self.0.lock().unwrap().push((instance_id, native_id, name, body));
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    /// `message/publish` is bound to the worker's instance, needs an
+    /// `interface/event` name, and is refused when the host delivers no
+    /// events.
+    #[tokio::test]
+    async fn publish_requests_are_bound_and_checked() {
+        let event = json!({"instanceId": "a", "nativeId": "door", "name": "contact/opened", "body": {"at": 1}});
+        let err = media_call(&handler(), methods::MESSAGE_PUBLISH, event.clone()).await.unwrap_err();
+        assert_eq!(err.kind(), Some("UNSUPPORTED"), "{err:?}");
+
+        let kept = Arc::new(KeptEvents::default());
+        let h = HostHandler { publisher: Some(kept.clone()), ..handler() };
+        assert_eq!(media_call(&h, methods::MESSAGE_PUBLISH, event).await.unwrap(), json!({"accepted": true}));
+        assert_eq!(*kept.0.lock().unwrap(), [("a".into(), "door".into(), "contact/opened".into(), json!({"at": 1}))]);
+        let other = json!({"instanceId": "b", "nativeId": "door", "name": "contact/opened"});
+        assert_eq!(media_call(&h, methods::MESSAGE_PUBLISH, other).await.unwrap_err().kind(), Some("DENIED"));
+        for name in ["opened", "/opened", "contact/", "a/b/c"] {
+            let bad = json!({"instanceId": "a", "nativeId": "door", "name": name});
+            assert_eq!(media_call(&h, methods::MESSAGE_PUBLISH, bad).await.unwrap_err().code, error_codes::INVALID_PARAMS, "{name}");
+        }
+        assert_eq!(kept.0.lock().unwrap().len(), 1);
     }
 
     /// Records whose media calls reach the store.

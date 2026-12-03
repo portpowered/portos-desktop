@@ -12,4 +12,4 @@ mod spawn;
 mod worker;
 
 pub use spawn::{ProcessSpawner, Spawner, WorkerIo, WorkerProcess, WorkerSpec};
-pub use worker::{HostServices, MediaHost, SecretResolver, Worker, WorkerError, WorkerEvent};
+pub use worker::{EventPublisher, HostServices, MediaHost, SecretResolver, Worker, WorkerError, WorkerEvent};
