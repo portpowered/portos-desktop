@@ -75,14 +75,14 @@ When a worker exits on its own, the runtime marks the instance `degraded` and it
 
 | Restart | Wait |
 |---|---|
-| 1st | 1 s |
-| 2nd | 2 s |
-| 3rd | 4 s |
-| 4th | 8 s |
-| 5th | 16 s |
-| 6th and later | 30 s |
+| 1st | 0.5–1 s |
+| 2nd | 1–2 s |
+| 3rd | 2–4 s |
+| 4th | 4–8 s |
+| 5th | 8–16 s |
+| 6th to 10th | 15–30 s |
 
-A worker that ran for more than a minute before exiting starts the count again at 1 second. With `restart = "never"`, the instance stays `degraded`.
+Each wait is a random point in its range, so instances that crash together do not all restart at the same moment. A worker that ran for more than a minute before exiting starts the count again. After ten restarts in a row, each of which exited within a minute, the runtime stops restarting it: the instance stays `degraded` with an error that says so, until `portos config apply` or a change to its configuration starts it afresh. With `restart = "never"`, the instance stays `degraded` after the first exit.
 
 Each worker process is a new generation with its own `generationId`. Answers and notifications from an old generation do not affect its replacement. A shutdown, a stop or a configuration change wins over a pending restart.
 

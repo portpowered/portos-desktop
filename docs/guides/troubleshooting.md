@@ -73,7 +73,7 @@ If the home's `layout.toml` cannot be read, has an unknown key or a relative pat
 
 ### A plugin keeps restarting
 
-When a plugin worker exits unexpectedly, `portos instances list` shows its instance as `backoff`, with the error `worker exited unexpectedly`, and its devices become unavailable. The runtime starts it again after 1 second, then waits twice as long after each further crash, up to 30 seconds. A worker that ran for more than a minute before it crashed starts the count again. It keeps trying until you stop it.
+When a plugin worker exits unexpectedly, `portos instances list` shows its instance as `backoff`, with the error `worker exited unexpectedly`, and its devices become unavailable. The runtime starts it again after about a second, then waits about twice as long after each further crash, up to 30 seconds. A worker that ran for more than a minute before it crashed starts the count again. After ten quick crashes in a row it stops trying: the instance shows `degraded` with the error "the worker exited 10 times in a row". Fix the cause, such as the plugin's settings or the device it talks to, then run `portos config apply` to start it again.
 
 A command that was running on the worker when it stopped fails with [`OUTCOME_UNKNOWN`](../reference/errors.md#outcome_unknown): check the device's state before you retry.
 

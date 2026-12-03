@@ -137,6 +137,11 @@ pub struct Runtime {
 
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
 const HEALTHY_RESET: Duration = Duration::from_secs(60);
+/// Restarts in a row, each after a worker that ran less than
+/// [`HEALTHY_RESET`], before the runtime stops restarting it (the circuit
+/// breaker of architecture plan §6). Applying the configuration again
+/// starts it afresh.
+const MAX_RESTARTS: u32 = 10;
 const DEFAULT_DISPATCH_TIMEOUT_MS: u64 = 30_000;
 
 impl Runtime {
@@ -260,10 +265,10 @@ impl Runtime {
         let mut results = Vec::new();
         for action in the_plan.actions {
             let outcome = match &action {
-                Action::Start { instance } => self.start_instance(desired.instances[instance].clone()).await,
+                Action::Start { instance } => self.start_instance(desired.instances[instance].clone(), true).await,
                 Action::Replace { instance } => {
                     self.stop_instance(instance, false).await;
-                    self.start_instance(desired.instances[instance].clone()).await
+                    self.start_instance(desired.instances[instance].clone(), true).await
                 }
                 Action::Stop { instance, .. } => {
                     let removed = !desired.instances.contains_key(instance);
@@ -297,12 +302,14 @@ impl Runtime {
             .collect()
     }
 
-    async fn start_instance(&self, desired: DesiredInstance) -> Result<(), String> {
+    /// Starts a new generation. `fresh` (a start from the configuration,
+    /// not a restart after a crash) also resets the restart count.
+    async fn start_instance(&self, desired: DesiredInstance, fresh: bool) -> Result<(), String> {
         let id = desired.id().to_owned();
         let generation = self.deps.ids.next("gen");
         {
             let mut records = self.records.write().await;
-            let restarts = records.get(&id).map_or(0, |r| r.restarts);
+            let restarts = if fresh { 0 } else { records.get(&id).map_or(0, |r| r.restarts) };
             records.insert(
                 id.clone(),
                 Record {
@@ -661,10 +668,18 @@ impl Runtime {
             if r.started_at.is_some_and(|t| t.elapsed() > HEALTHY_RESET) {
                 r.restarts = 0;
             }
+            if r.restarts >= MAX_RESTARTS {
+                let message = format!(
+                    "the worker exited {MAX_RESTARTS} times in a row, each within a minute of starting; it is not restarted again until the configuration is applied"
+                );
+                tracing::error!(instance = %id, "{message}");
+                r.last_error = Some(message);
+                return;
+            }
             r.restarts += 1;
             r.status = InstanceStatus::Backoff;
-            let exp = r.restarts.saturating_sub(1).min(5);
-            Duration::from_secs(1u64 << exp).min(MAX_BACKOFF)
+            let [a, b, ..] = *uuid::Uuid::new_v4().as_bytes();
+            restart_delay(r.restarts, u16::from_le_bytes([a, b]))
         };
         tracing::warn!(instance = %id, ?delay, "worker exited; restarting after backoff");
         let weak = self.weak.clone();
@@ -689,8 +704,19 @@ impl Runtime {
                 _ => return,
             }
         };
-        let _ = self.start_instance(desired).await;
+        let _ = self.start_instance(desired, false).await;
     }
+}
+
+/// The wait before restart number `restarts` (from 1): doubling from 1 s
+/// up to [`MAX_BACKOFF`], then a random point in its upper half (`jitter`
+/// out of `u16::MAX`), so instances that crash together do not restart in
+/// step.
+fn restart_delay(restarts: u32, jitter: u16) -> Duration {
+    let exp = restarts.saturating_sub(1).min(5);
+    let ceiling = Duration::from_secs(1u64 << exp).min(MAX_BACKOFF);
+    let half = ceiling / 2;
+    half + half.mul_f64(f64::from(jitter) / f64::from(u16::MAX))
 }
 
 fn info(

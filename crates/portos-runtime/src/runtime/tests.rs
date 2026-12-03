@@ -157,6 +157,38 @@ async fn crash_is_outcome_unknown_then_restarts_with_backoff() {
     e.rt.shutdown().await;
 }
 
+#[test]
+fn restart_waits_double_up_to_30_s_with_jitter_in_the_upper_half() {
+    let secs = |n, j| restart_delay(n, j).as_secs_f64();
+    assert_eq!([secs(1, 0), secs(1, u16::MAX)], [0.5, 1.0]);
+    assert_eq!([secs(2, 0), secs(3, u16::MAX), secs(5, u16::MAX)], [1.0, 4.0, 16.0]);
+    assert_eq!([secs(6, 0), secs(6, u16::MAX), secs(40, u16::MAX)], [15.0, 30.0, 30.0]);
+    assert!((secs(4, u16::MAX / 2) - 6.0).abs() < 0.01);
+}
+
+/// The circuit breaker: after `MAX_RESTARTS` quick crashes in a row the
+/// instance stays degraded and is not restarted; applying the
+/// configuration starts it again with a fresh count.
+#[tokio::test]
+async fn a_crash_loop_stops_restarting_until_the_configuration_is_applied() {
+    let e = env();
+    e.th.add_mock_instance("lights", "");
+    assert!(e.rt.reconcile(None).await.unwrap().all_ok());
+    let generation = e.rt.instances().await[0].generation_id.clone().unwrap();
+    e.rt.records.write().await.get_mut("lights").unwrap().restarts = MAX_RESTARTS;
+    e.rt.on_event(WorkerEvent::Exited { instance_id: "lights".into(), generation_id: generation }).await;
+    let info = e.rt.instances().await.remove(0);
+    assert_eq!(info.status, InstanceStatus::Degraded);
+    assert!(info.last_error.as_deref().unwrap().contains("10 times in a row"), "{info:?}");
+    assert_eq!(e.spawner.spawns(), 1, "a tripped instance was restarted");
+
+    assert!(e.rt.reconcile(None).await.unwrap().all_ok());
+    assert_eq!(e.rt.instances().await[0].status, InstanceStatus::Ready);
+    assert_eq!(e.rt.records.read().await["lights"].restarts, 0);
+    assert_eq!(e.spawner.spawns(), 2);
+    e.rt.shutdown().await;
+}
+
 #[tokio::test]
 async fn names_must_be_unambiguous() {
     let e = env();
