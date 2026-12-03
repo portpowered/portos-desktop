@@ -1344,6 +1344,52 @@ async fn diagnostics_report_a_failed_instance() {
     e.rt.shutdown().await;
 }
 
+/// A subscriber that stops reading is not waited for: once it reads again
+/// it gets one `gap` item saying how many it missed, then later items.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_subscriber_that_falls_behind_is_told_how_much_it_missed() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    async fn next_frame<R: tokio::io::AsyncBufRead + Unpin>(lines: &mut tokio::io::Lines<R>) -> Value {
+        let line = tokio::time::timeout(Duration::from_secs(5), lines.next_line()).await.expect("a line in time").unwrap().expect("open");
+        serde_json::from_str(&line).unwrap()
+    }
+    let e = env();
+    let (server_io, client_io) = tokio::io::duplex(4096);
+    let (sr, sw) = tokio::io::split(server_io);
+    let api = LocalApi::new(e.rt.clone(), CancellationToken::new());
+    let limits = portos_jsonrpc::Limits { outbound_queue: 1, ..portos_jsonrpc::Limits::default() };
+    let server = portos_jsonrpc::Peer::spawn(sr, sw, "server", Arc::new(api), limits);
+    // A raw client, so it can stop reading.
+    let (cr, mut cw) = tokio::io::split(client_io);
+    let mut lines = tokio::io::BufReader::new(cr).lines();
+    cw.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"logs/subscribe\"}\n").await.unwrap();
+    let reply = next_frame(&mut lines).await;
+    assert!(reply["result"]["subscription"].is_string(), "{reply}");
+
+    // Not reading: the subscription's sender soon waits on the stream, and
+    // the lines pass it by.
+    for n in 0..crate::logs::LOG_BUFFER * 3 {
+        crate::logs::publish(&format!("gap-test line {n}"));
+    }
+    let missed = loop {
+        let n = next_frame(&mut lines).await;
+        assert_eq!(n["method"], "logs/line", "{n}");
+        if n["params"]["line"]["type"] == "gap" {
+            break n["params"]["line"]["missed"].as_u64().unwrap();
+        }
+    };
+    assert!(missed > 0);
+    crate::logs::publish("gap-test after");
+    loop {
+        let n = next_frame(&mut lines).await;
+        if n["params"]["line"]["text"] == "gap-test after" {
+            break;
+        }
+    }
+    server.close().await;
+    e.rt.shutdown().await;
+}
+
 /// Collects `events/event` notifications.
 struct Collect(tokio::sync::mpsc::UnboundedSender<Value>);
 

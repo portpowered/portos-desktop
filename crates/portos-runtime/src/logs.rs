@@ -65,16 +65,27 @@ mod tests {
 
     #[test]
     fn lines_reach_subscribers_without_colour_codes() {
-        let (mut rx, before) = subscribe();
-        // Other tests in this process may log meanwhile.
-        publish("\u{1b}[32m INFO\u{1b}[0m lines-test-marker ready\n");
-        let line = loop {
-            let line = rx.try_recv().unwrap();
-            if line["text"].as_str().unwrap().contains("lines-test-marker") {
-                break line;
+        use tokio::sync::broadcast::error::TryRecvError;
+        // Other tests in this process publish too, some of them more than
+        // the buffer holds; try again if the marker was crowded out.
+        for _ in 0..10 {
+            let (mut rx, before) = subscribe();
+            publish("\u{1b}[32m INFO\u{1b}[0m lines-test-marker ready\n");
+            loop {
+                match rx.try_recv() {
+                    Ok(line) if line["text"].as_str().unwrap().contains("lines-test-marker") => {
+                        assert_eq!(line["text"], " INFO lines-test-marker ready");
+                        assert!(line["seq"].as_u64().unwrap() > before);
+                        return;
+                    }
+                    Ok(_) | Err(TryRecvError::Lagged(_)) => {}
+                    Err(e) => {
+                        assert!(matches!(e, TryRecvError::Empty), "{e:?}");
+                        break;
+                    }
+                }
             }
-        };
-        assert_eq!(line["text"], " INFO lines-test-marker ready");
-        assert!(line["seq"].as_u64().unwrap() > before);
+        }
+        panic!("the marker line never arrived");
     }
 }
