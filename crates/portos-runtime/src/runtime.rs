@@ -471,6 +471,11 @@ impl Runtime {
                 deny("desktop control is not offered to local MCP clients; set [mcp] allow_computer_use = true to allow it")
             }
             Origin::Cloud if !published => deny("this instance is not shared with Port OS Cloud"),
+            // Publication and the device client must both allow it
+            // (architecture plan §8).
+            Origin::Cloud if !config.as_ref().is_some_and(|c| c.device_client.enabled) => {
+                deny("the Port OS device client is turned off; set [device_client] enabled = true to allow it")
+            }
             Origin::Cloud if desktop && !config.as_ref().is_some_and(|c| c.desktop.remote_control) => {
                 deny("remote computer control is turned off")
             }

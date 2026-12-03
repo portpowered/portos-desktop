@@ -16,7 +16,7 @@ A drift test (`crates/portos-config/tests/reference_docs.rs`) fails if a key in 
 | `runtimes.python.manager` | string | `"uv"` | Python environment manager (Release 2, M6). |
 | `runtimes.python.default_version` | string | `"3.13"` | Python version for plugins that do not pin one (M6). |
 | `runtimes.python.allow_system_python` | bool | `false` | Run Python plugins with the `python3` or `python` on `PATH`. Required for Python plugins until the managed runtime arrives (M6). For development: the system Python is not pinned, so `runtime.python` is only a minimum. |
-| `device_client.enabled` | bool | `false` | Run the built-in Port OS device client (M3). It makes no network connection until `portos cloud link`. |
+| `device_client.enabled` | bool | `false` | Run the built-in Port OS device client (M3). It makes no network connection until `portos cloud link`. While it is `false`, every command from Port OS Cloud is refused, even for a published instance. |
 | `device_client.provider` | string | `"portos"` | The cloud provider the device client links to. |
 | `desktop.enabled` | bool | `true` | Master switch for plugins that declare `permissions.desktop`, such as computer use. When `false`, every request to them is refused (`DENIED`), local ones included. |
 | `desktop.remote_control` | bool | `false` | Allow Port OS Cloud to control desktop plugins. Cloud requests also need the instance's `cloud.publish`. |

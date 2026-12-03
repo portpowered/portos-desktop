@@ -735,6 +735,16 @@ fn cloud(e: &Env) -> crate::cloud::CloudDispatch {
     crate::cloud::CloudDispatch(e.rt.clone())
 }
 
+/// Sets `[device_client] enabled` in the home's config.
+fn set_device_client(e: &Env, enabled: bool) {
+    let cfg = e.th.home.config_file();
+    let text = std::fs::read_to_string(&cfg).unwrap();
+    let start = text.find("[device_client]").unwrap();
+    let key = start + text[start..].find("enabled = ").unwrap();
+    let end = key + text[key..].find('\n').unwrap();
+    std::fs::write(&cfg, format!("{}enabled = {enabled}{}", &text[..key], &text[end..])).unwrap();
+}
+
 /// F15: a remote command reaches only a published instance, by local route
 /// ID, and remote desktop control needs `[desktop] remote_control`; local
 /// control works whatever the cloud settings are.
@@ -752,6 +762,11 @@ async fn f15_remote_commands_follow_local_policy() {
     e.rt.dispatch(&route, off(), json!({}), Origin::Local, None).await.unwrap();
 
     e.th.add_mock_instance("lights", "[cloud]\npublish = true\n");
+    e.rt.reconcile(None).await.unwrap();
+    // Published, but the device client is off (the default).
+    let err = cloud(&e).dispatch(&route, "power/turn-on", json!({})).await.unwrap_err();
+    assert!(err.message.contains("[device_client] enabled"), "{}", err.message);
+    set_device_client(&e, true);
     e.rt.reconcile(None).await.unwrap();
     let report = cloud(&e).dispatch(&route, "power/turn-on", json!({})).await.unwrap();
     assert_eq!(report["outcome"], json!(Outcome::Completed));
@@ -790,6 +805,7 @@ async fn f12_local_and_remote_commands_to_one_route_are_serialized() {
     use portos_cloud::LocalDispatch;
     let e = env();
     e.th.add_mock_instance("lights", "[cloud]\npublish = true\n[config]\ndispatch_delay_ms = 60000\n");
+    set_device_client(&e, true);
     e.rt.reconcile(None).await.unwrap();
     let route = e.rt.resolve("kitchen").await.unwrap().local_route_id;
     let remote = {
