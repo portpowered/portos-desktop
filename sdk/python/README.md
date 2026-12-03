@@ -2,6 +2,8 @@
 
 `portos_sdk` lets you write a Port OS plugin worker in Python. It handles the plugin protocol: newline-delimited JSON-RPC 2.0 on stdio, the handshake, instance binding, concurrent requests, host requests such as secrets, and shutdown. It uses only the standard library and needs Python 3.9 or newer.
 
+Start with the [plugin-authoring guide](../../docs/guides/plugin-authoring.md), which builds, installs and controls a plugin step by step.
+
 > **Status.** The SDK runs with the system Python for development (`[runtimes.python] allow_system_python = true`). The managed, locked `uv` runtime and wheel distribution arrive in M6.
 
 ## A plugin
@@ -16,12 +18,12 @@ class Light(Instance):
         self.on = True
 
     async def enumerate_routes(self):
-        return [route("lamp", "Lamp", {"power": "1.0"}, attributes={"power": "on" if self.on else "off"})]
+        return [route("lamp", "Lamp", {"power": "1.0"}, attributes={"power": {"value": "ON" if self.on else "OFF"}})]
 
     @message("power/turn-off")
     async def turn_off(self, native_id, msg):
         self.on = False
-        await self.ctx.publish_attributes(native_id, 2, {"power": "off"})
+        await self.ctx.publish_attributes(native_id, 2, {"power": {"value": "OFF"}})
 
 
 if __name__ == "__main__":

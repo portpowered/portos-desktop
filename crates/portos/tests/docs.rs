@@ -442,8 +442,13 @@ fn toml_examples_in_the_docs_are_valid() {
     let stdout = String::from_utf8(out.stdout).unwrap();
     let public_key = stdout.lines().find(|l| l.starts_with("ed25519:")).expect("keygen printed no public key").to_owned();
 
-    let blocks: Vec<Block> = fenced_blocks(&user_docs()).into_iter().filter(|b| b.info.split_whitespace().next() == Some("toml")).collect();
-    assert!(blocks.len() >= 8, "found only {} TOML examples; is the fence parser broken?", blocks.len());
+    // Walkthrough files (`toml file=<path>`) are checked by running their
+    // walkthrough instead (DOC03), because they depend on the steps before.
+    let blocks: Vec<Block> = fenced_blocks(&user_docs())
+        .into_iter()
+        .filter(|b| b.info.split_whitespace().next() == Some("toml") && !b.info.contains("file="))
+        .collect();
+    assert!(blocks.len() >= 5, "found only {} TOML examples; is the fence parser broken?", blocks.len());
     let failures: Vec<String> =
         blocks.iter().filter_map(|b| check_toml_example(b, &public_key).err().map(|e| format!("{}: {e}", b.at))).collect();
     assert!(failures.is_empty(), "invalid TOML examples in the docs:\n{}", failures.join("\n\n"));
@@ -495,69 +500,120 @@ fn shell_words(line: &str) -> Result<(Vec<String>, Option<String>), String> {
 }
 
 /// Runs one guide's tagged blocks in order, as a reader would, starting
-/// from an empty home and an empty working directory:
+/// from an empty home and a working directory that looks like a checkout
+/// of this repository:
 ///
-/// - `sh test`: each line runs the real `portos` with `PORTOS_HOME` set to
-///   the home and must exit 0. A trailing `# -> text` comment asserts that
-///   stdout contains `text` (runs of spaces compare equal).
-/// - `toml file=<path>`: written to `<path>` under the home, or merged into
-///   it when the file exists, as the guide tells the reader to.
+/// - `sh test`: each line runs and must exit 0. `portos` is the real binary
+///   with `PORTOS_HOME` set to the home. `mkdir <dir>` and `cp -r <src>
+///   <dest>` (`<src>/.` copies the contents) work on the working directory.
+///   A trailing `# -> text` comment asserts that stdout contains `text`
+///   (runs of spaces compare equal).
+/// - `<lang> file=<path>`: the block is the file's content. A path starting
+///   with `./` is in the working directory, any other is in the home. A TOML
+///   block for a file that already exists is merged into it, the way a
+///   guide says "add this to `portos.toml`".
 ///
-/// The working directory holds the fixture plugin releases the guides
-/// install: `./computer-use` (the bundled plugin with its fake backend).
+/// The working directory holds `sdk/python/portos_sdk` and
+/// `plugins/philips-hue` from this repository, and `./computer-use`, a
+/// release of the bundled plugin with its fake backend.
 fn run_walkthrough(blocks: &[&Block]) -> Result<usize, String> {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     let work = dir.path().join("work");
     install_plugin_release(&work.join("computer-use"));
+    for path in ["sdk/python/portos_sdk", "plugins/philips-hue"] {
+        copy_tree(&repo().join(path), &work.join(path));
+    }
     let squash = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut commands = 0;
     for block in blocks {
         let mut info = block.info.split_whitespace();
-        match (info.next(), info.next()) {
-            (Some("sh"), Some("test")) => {
-                for line in block.body.lines() {
-                    let (words, comment) = shell_words(line).map_err(|e| format!("{}: {e}", block.at))?;
-                    let Some((program, args)) = words.split_first() else { continue };
-                    if program != "portos" {
-                        return Err(format!("{}: only `portos` commands can run in test blocks: {line}", block.at));
+        let lang = info.next().unwrap_or("");
+        let tag = info.next().unwrap_or("");
+        if lang == "sh" && tag == "test" {
+            for line in block.body.lines() {
+                let (words, comment) = shell_words(line).map_err(|e| format!("{}: {e}", block.at))?;
+                let Some((program, args)) = words.split_first() else { continue };
+                let stdout = match (program.as_str(), args) {
+                    ("portos", _) => {
+                        let out = Command::new(env!("CARGO_BIN_EXE_portos"))
+                            .args(args)
+                            .current_dir(&work)
+                            .env("PORTOS_HOME", &home)
+                            .env("PORTOS_LOG", "warn")
+                            .output()
+                            .unwrap();
+                        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+                        if !out.status.success() {
+                            let stderr = String::from_utf8_lossy(&out.stderr);
+                            return Err(format!("{}: `{line}` exited with {}:\n{stdout}{stderr}", block.at, out.status));
+                        }
+                        stdout
                     }
-                    let out = Command::new(env!("CARGO_BIN_EXE_portos"))
-                        .args(args)
-                        .current_dir(&work)
-                        .env("PORTOS_HOME", &home)
-                        .env("PORTOS_LOG", "warn")
-                        .output()
-                        .unwrap();
-                    let stdout = String::from_utf8_lossy(&out.stdout);
-                    if !out.status.success() {
+                    ("mkdir", [path]) => {
+                        std::fs::create_dir(work.join(path)).map_err(|e| format!("{}: `{line}`: {e}", block.at))?;
+                        String::new()
+                    }
+                    ("cp", [flag, from, to]) if flag == "-r" => {
+                        let (from, into) = match from.strip_suffix("/.") {
+                            Some(contents) => (work.join(contents), work.join(to)),
+                            None if work.join(to).is_dir() => (work.join(from), work.join(to).join(Path::new(from).file_name().unwrap())),
+                            None => (work.join(from), work.join(to)),
+                        };
+                        if !from.is_dir() {
+                            return Err(format!("{}: `{line}`: no directory {}", block.at, from.display()));
+                        }
+                        copy_tree(&from, &into);
+                        String::new()
+                    }
+                    _ => {
                         return Err(format!(
-                            "{}: `{line}` exited with {}:\n{stdout}{}",
-                            block.at,
-                            out.status,
-                            String::from_utf8_lossy(&out.stderr)
+                            "{}: test blocks can run only `portos`, `mkdir <dir>` and `cp -r <src> <dest>`: {line}",
+                            block.at
                         ));
                     }
-                    if let Some(expected) = comment.as_deref().and_then(|c| c.strip_prefix("->"))
-                        && !squash(&stdout).contains(&squash(expected))
-                    {
-                        return Err(format!("{}: `{line}` should print `{}`, but printed:\n{stdout}", block.at, expected.trim()));
-                    }
-                    commands += 1;
+                };
+                if let Some(expected) = comment.as_deref().and_then(|c| c.strip_prefix("->"))
+                    && !squash(&stdout).contains(&squash(expected))
+                {
+                    return Err(format!("{}: `{line}` should print `{}`, but printed:\n{stdout}", block.at, expected.trim()));
                 }
+                commands += 1;
             }
-            (Some("toml"), Some(file)) if file.starts_with("file=") => {
-                let path = home.join(&file["file=".len()..]);
+        } else if let Some(file) = tag.strip_prefix("file=") {
+            let path = match file.strip_prefix("./") {
+                Some(relative) => work.join(relative),
+                None => home.join(file),
+            };
+            let content = if lang == "toml" && path.exists() {
                 let table: toml::Table = toml::from_str(&block.body).map_err(|e| format!("{}: not valid TOML: {e}", block.at))?;
-                let mut content = if path.exists() { read_toml(&path) } else { toml::Table::new() };
+                let mut content = read_toml(&path);
                 merge(&mut content, table);
-                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-                std::fs::write(&path, toml::to_string(&content).unwrap()).unwrap();
-            }
-            _ => {}
+                toml::to_string(&content).unwrap()
+            } else {
+                block.body.clone()
+            };
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, content).unwrap();
         }
     }
     Ok(commands)
+}
+
+/// Copies a directory tree, skipping `__pycache__`.
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            if entry.file_name() != "__pycache__" {
+                copy_tree(&entry.path(), &target);
+            }
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
 }
 
 /// The computer-use plugin as a release directory (`plugin.toml`,

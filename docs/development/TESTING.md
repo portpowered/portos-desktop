@@ -70,12 +70,12 @@ L3 covers the Python SDK with the system Python; the locked `uv` environment arr
   - a manifest fragment (`[runtime]`, `[permissions]` or `[plugin]`) is checked merged into the Python mock light's manifest;
   - anything else is checked merged into `portos.toml`.
 
-  Blocks with `[mcp_servers]` belong to another program and are skipped. A documented `ed25519:...` placeholder is replaced with a real key. A guide that uses a new plugin needs a line in `install_plugin`.
+  Blocks with `[mcp_servers]` belong to another program and are skipped. So are walkthrough files (`file=`), which their walkthrough checks. A documented `ed25519:...` placeholder is replaced with a real key. A guide that uses a new plugin needs a line in `install_plugin`.
 - **Walkthroughs (DOC03).** Tag the blocks a reader follows in order:
-  - ```` ```sh test ```` lines run the real `portos`, with `PORTOS_HOME` set to a fresh home, and must exit 0. End a line with `# -> text` to also require `text` in its output.
-  - ```` ```toml file=config/portos.toml ```` blocks are merged into that file in the home, or written if it does not exist yet.
+  - ```` ```sh test ```` lines must exit 0. `portos` runs the real binary with `PORTOS_HOME` set to a fresh home. `mkdir <dir>` and `cp -r <src> <dest>` work in the working directory; `<src>/.` copies a directory's contents. End a line with `# -> text` to also require `text` in its output.
+  - ```` ```<lang> file=<path> ```` blocks are the content of that file. `./path` is in the working directory, and any other path is in the home. A TOML block for a file that already exists is merged into it, for example ```` ```toml file=config/portos.toml ```` after `portos init`.
 
-  The working directory holds `./computer-use`, a release of the bundled plugin. Test blocks may only contain plain `portos` commands: no pipes, variables or other programs. Leave untagged anything that needs a daemon, the network or hardware.
+  The working directory looks like a checkout. It holds `sdk/python/portos_sdk` and `plugins/philips-hue`, and `./computer-use`, a release of the bundled plugin. Pipes, variables and other programs are refused. Leave untagged anything that needs a daemon, the network or hardware. The CLI quickstart, the [plugin-authoring guide](../guides/plugin-authoring.md) (which runs a Python worker) and the Hue guide's install step are tagged.
 
 ## Flaky tests
 

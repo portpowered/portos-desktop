@@ -8,7 +8,7 @@ The `philips-hue` plugin makes every light on a Hue bridge a Port OS device. You
 
 From a checkout of this repository, put the plugin and the Port OS Python SDK together in one release directory, then install it:
 
-```sh
+```sh test
 portos init
 mkdir hue-release
 cp -r plugins/philips-hue/. hue-release/
@@ -18,7 +18,7 @@ portos plugin install --from hue-release
 
 Development builds run only plugins you allow. In `config/portos.toml`, allow unsigned plugins (or [sign the release](cli.md#plugin-signatures)) and the system Python:
 
-```toml
+```toml file=config/portos.toml
 [plugins]
 allow_unsigned = true
 
