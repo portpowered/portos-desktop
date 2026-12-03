@@ -375,7 +375,20 @@ async fn daemon_stop_always_replies_before_the_server_ends() {
     let e = env();
     for round in 0..30 {
         let stop = CancellationToken::new();
-        let server = crate::ipc::serve(&e.th.home, LocalApi::new(e.rt.clone(), stop.clone()), stop.clone()).unwrap();
+        // On Windows the last round's unused pipe instance closes once the
+        // I/O driver sees its cancelled connect, a moment after that server
+        // ended; until then a new first instance of the name is refused.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let server = loop {
+            match crate::ipc::serve(&e.th.home, LocalApi::new(e.rt.clone(), stop.clone()), stop.clone()) {
+                Ok(server) => break server,
+                Err(err) if round > 0 && std::time::Instant::now() < deadline => {
+                    tracing::debug!(%err, "pipe still held; retrying");
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Err(err) => panic!("round {round}: cannot serve: {err}"),
+            }
+        };
         // An idle client holds the server for at most the grace period.
         let idle = if round == 0 { crate::ipc::connect(&e.th.home).await.unwrap() } else { None };
         let client = crate::ipc::connect(&e.th.home).await.unwrap().expect("daemon reachable");
