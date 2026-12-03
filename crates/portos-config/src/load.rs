@@ -137,6 +137,19 @@ impl Trust {
     }
 }
 
+/// Loads `portos.toml` alone, for commands that do not need the instances.
+pub fn load_config(home: &Home) -> Result<PortosConfig, String> {
+    match std::fs::read_to_string(home.config_file()) {
+        Ok(text) => match toml::from_str::<PortosConfig>(&text) {
+            Ok(c) if c.schema_version == SCHEMA_VERSION => Ok(c),
+            Ok(c) => Err(format!("unsupported schema_version {}; expected {SCHEMA_VERSION}", c.schema_version)),
+            Err(e) => Err(e.message().to_owned()),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err("missing; run `portos init`".to_owned()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 /// One configured instance, fully validated.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DesiredInstance {
@@ -211,24 +224,10 @@ pub struct DesiredState {
 pub fn load_snapshot(home: &Home) -> Result<DesiredState, ConfigIssues> {
     let mut issues = ConfigIssues::default();
     let config_file = home.config_file();
-    let config = match std::fs::read_to_string(&config_file) {
-        Ok(text) => match toml::from_str::<PortosConfig>(&text) {
-            Ok(c) if c.schema_version == SCHEMA_VERSION => Some(c),
-            Ok(c) => {
-                issues.push(&config_file, format!("unsupported schema_version {}; expected {SCHEMA_VERSION}", c.schema_version));
-                None
-            }
-            Err(e) => {
-                issues.push(&config_file, e.message().to_owned());
-                None
-            }
-        },
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            issues.push(&config_file, "missing; run `portos init`");
-            None
-        }
+    let config = match load_config(home) {
+        Ok(c) => Some(c),
         Err(e) => {
-            issues.push(&config_file, e.to_string());
+            issues.push(&config_file, e);
             None
         }
     };

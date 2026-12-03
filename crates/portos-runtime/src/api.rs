@@ -80,12 +80,15 @@ impl LocalApi {
                 };
                 Ok(json!(rt.dispatch(&p.target, mref, body, origin, p.timeout_ms).await?))
             }
-            // The stored link. No client connects yet (M3), so these read and
-            // change the home; with the transport they go through the client.
+            // The stored link. The gateway client is not running in the
+            // daemon yet (M3), so these read and change the home directly.
             "cloud/status" => portos_cloud::stored_status(rt.home()),
             "cloud/unlink" => {
-                let was_linked = portos_cloud::forget(rt.home())?;
-                Ok(json!({"linked": false, "wasLinked": was_linked, "revokedAtServer": false}))
+                let config = portos_config::load_config(rt.home())
+                    .map_err(|e| RpcError::new(error_codes::INVALID_CONFIG, format!("portos.toml: {e}")))?;
+                let endpoints = portos_cloud::Endpoints::from_config(&config.device_client)?;
+                let u = portos_cloud::unlink_home(rt.home(), &portos_cloud::HttpsClient::new()?, &endpoints).await?;
+                Ok(json!({"linked": false, "wasLinked": u.was_linked, "revokedAtServer": u.revoked_at_server}))
             }
             "cloud/publication/update" => {
                 let p: PublicationParams = parse(params)?;
@@ -106,7 +109,7 @@ impl LocalApi {
             }
             "cloud/link" => Err(RpcError::new(
                 error_codes::UNSUPPORTED,
-                "linking to Port OS Cloud arrives in M3 (`portos cloud link` will use the device-code flow)",
+                "link from a terminal with `portos cloud link`; linking through the local API arrives with the app (M13)",
             )),
             other => Err(RpcError::method_not_found(other)),
         }

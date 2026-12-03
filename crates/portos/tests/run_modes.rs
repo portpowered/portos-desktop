@@ -11,7 +11,7 @@ use std::process::{Child, ChildStdin, Command, Output, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use portos_testkit::{TestHome, workspace_bin};
+use portos_testkit::{FakeTokenService, TestHome, workspace_bin};
 use serde_json::{Value, json};
 
 const PORTOS: &str = env!("CARGO_BIN_EXE_portos");
@@ -503,6 +503,8 @@ fn log_level_in_portos_toml_sets_the_default_filter() {
 #[test]
 fn cloud_status_and_unlink_use_the_stored_link() {
     let th = TestHome::new();
+    let service = FakeTokenService::start();
+    use_token_service(&th, &service);
     let h = th.home.root();
     let status = |args: &[&str]| -> Value { serde_json::from_slice(&run(h, args).stdout).unwrap() };
     assert_eq!(status(&["--json", "cloud", "status"])["linked"], false);
@@ -522,16 +524,74 @@ fn cloud_status_and_unlink_use_the_stored_link() {
         assert!(!stdout(&o).contains("secret") && !stderr(&o).contains("secret"));
     }
 
+    // The refresh token is revoked at the server (RFC 7009), without DPoP.
     let o = run(h, &["--json", "cloud", "unlink"]);
-    assert!(o.status.success());
+    assert!(o.status.success(), "{}", stderr(&o));
     let v: Value = serde_json::from_slice(&o.stdout).unwrap();
-    assert_eq!(v, json!({"linked": false, "wasLinked": true, "revokedAtServer": false}));
+    assert_eq!(v, json!({"linked": false, "wasLinked": true, "revokedAtServer": true}));
+    let revoke = service.requests().into_iter().find(|r| r.path == "/auth/revoke").expect("a revocation request");
+    assert_eq!(revoke.form.get("token").map(String::as_str), Some("secret-rt"));
+    assert_eq!(revoke.form.get("client_id").map(String::as_str), Some("port1/systems/zero/oauth-clients/desktop"));
+    assert!(!revoke.dpop);
     assert!(!grant.exists());
     assert_eq!(status(&["--json", "cloud", "status"])["linked"], false);
     assert_eq!(status(&["--json", "cloud", "unlink"])["wasLinked"], false);
 
+    // A server that cannot revoke does not keep the grant here, and is not
+    // reported as having revoked it.
+    std::fs::write(&grant, stored.to_string()).unwrap();
+    service.set_revoke_status(503);
+    assert_eq!(status(&["--json", "cloud", "unlink"]), json!({"linked": false, "wasLinked": true, "revokedAtServer": false}));
+    assert!(!grant.exists());
+}
+
+/// M13: `portos cloud link` runs the device-code flow in the terminal: the
+/// code on stderr, the link state on stdout, never a token on either.
+#[test]
+fn m13_cloud_link_runs_the_device_code_flow() {
+    let th = TestHome::new();
+    let service = FakeTokenService::start();
+    use_token_service(&th, &service);
+    let h = th.home.root();
+
+    let o = run(h, &["--json", "cloud", "link"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["linked"], true);
+    assert!(stderr(&o).contains("TEST-CODE") && stderr(&o).contains(&format!("{}/device", service.url())));
+    assert!(stderr(&o).contains("[device_client] enabled = true"), "the device client is off in a new home");
+    for text in [stdout(&o), stderr(&o)] {
+        assert!(!text.contains("at-test") && !text.contains("rt-test") && !text.contains("dc-test"));
+    }
+    let paths: Vec<_> = service.requests().into_iter().map(|r| (r.path, r.dpop)).collect();
+    assert_eq!(paths, [("/auth/device-authorization".to_owned(), true), ("/auth/token".to_owned(), true)]);
+    assert!(th.home.private_dir().join("cloud").join("grant.json").exists());
+    assert_eq!(serde_json::from_slice::<Value>(&run(h, &["--json", "cloud", "status"]).stdout).unwrap()["linked"], true);
+
     let o = run(h, &["cloud", "link"]);
-    assert_eq!(o.status.code(), Some(1), "UNSUPPORTED until the transport lands");
+    assert_eq!(o.status.code(), Some(7), "already linked: {}", stderr(&o));
+    assert!(stderr(&o).contains("cloud unlink"));
+    assert_eq!(service.requests().len(), 2, "a second link makes no request");
+}
+
+/// Points `[device_client]` at a fake token service on loopback.
+fn use_token_service(th: &TestHome, service: &FakeTokenService) {
+    let file = th.home.config_file();
+    let text = std::fs::read_to_string(&file).unwrap();
+    let url = service.url();
+    let text = text.replacen(
+        "[device_client]
+",
+        &format!(
+            "[device_client]
+auth_url = \"{url}\"
+api_url = \"{url}\"
+"
+        ),
+        1,
+    );
+    assert!(text.contains(url), "portos.toml has a [device_client] table");
+    std::fs::write(&file, text).unwrap();
 }
 
 /// `portos cloud publish` and `unpublish` edit the instance file without a

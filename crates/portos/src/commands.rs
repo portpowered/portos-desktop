@@ -86,7 +86,7 @@ pub async fn run(cli: Cli) -> Result<(), Failure> {
         Command::Doctor => doctor(&home, out).await,
         Command::Secrets(SecretsCmd::Set { instance, name }) => set_secret(&home, &instance, &name, out),
         Command::Cloud(CloudCmd::Status) => one_shot(&home, ne, Need::Nothing, "cloud/status", Value::Null, |v, _| out.value(v)).await,
-        Command::Cloud(CloudCmd::Link) => one_shot(&home, ne, Need::Nothing, "cloud/link", Value::Null, |v, _| out.value(v)).await,
+        Command::Cloud(CloudCmd::Link) => link(&home, out).await,
         Command::Cloud(CloudCmd::Unlink) => one_shot(&home, ne, Need::Nothing, "cloud/unlink", Value::Null, |v, _| out.value(v)).await,
         Command::Cloud(CloudCmd::Publish { instance }) => publication(&home, ne, &out, &instance, true).await,
         Command::Cloud(CloudCmd::Unpublish { instance }) => publication(&home, ne, &out, &instance, false).await,
@@ -112,6 +112,36 @@ async fn one_shot(
 async fn publication(home: &Home, ne: bool, out: &Out, instance: &str, publish: bool) -> Result<(), Failure> {
     let params = json!({"instance": instance, "publish": publish});
     one_shot(home, ne, Need::Nothing, "cloud/publication/update", params, |v, _| out.value(v)).await
+}
+
+/// The device-code link runs here, in the terminal the user is at: the
+/// code is shown on stderr and the result printed on stdout.
+async fn link(home: &Home, out: Out) -> Result<(), Failure> {
+    let config = portos_config::load_config(home).map_err(|e| Failure::new(exit::INVALID_CONFIG, format!("portos.toml: {e}")))?;
+    let endpoints = portos_cloud::Endpoints::from_config(&config.device_client)?;
+    let tokens = portos_cloud::Tokens::open(portos_cloud::HttpsClient::new()?, endpoints, portos_cloud::FileGrantStore::new(home))?;
+    if tokens.is_linked().await {
+        return Err(portos_jsonrpc::RpcError::new(
+            portos_jsonrpc::error_codes::CONFLICT,
+            "this computer is already linked to Port OS Cloud; run `portos cloud unlink` first to link it again",
+        )
+        .with_data("reason", json!("ALREADY_LINKED"))
+        .into());
+    }
+    tokens
+        .link(|auth| {
+            eprintln!("To link this computer to Port OS Cloud, open {} and enter the code {}", auth.verification_uri, auth.user_code);
+            if let Some(complete) = &auth.verification_uri_complete {
+                eprintln!("(or open {complete})");
+            }
+            eprintln!("Waiting for approval...");
+        })
+        .await?;
+    if !config.device_client.enabled {
+        eprintln!("Linked. Port OS Cloud cannot reach your devices until you set [device_client] enabled = true in portos.toml.");
+    }
+    out.value(&tokens.status().await);
+    Ok(())
 }
 
 /// A temporary runtime starts only the instance a target names, when it

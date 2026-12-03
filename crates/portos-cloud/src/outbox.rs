@@ -107,6 +107,12 @@ impl Outbox {
         self.persist()
     }
 
+    /// Drops every waiting event (the link they were for is gone).
+    pub fn clear(&mut self) -> Result<(), RpcError> {
+        self.stored.entries.clear();
+        self.persist()
+    }
+
     #[must_use]
     pub fn len(&self) -> usize {
         self.stored.entries.len()

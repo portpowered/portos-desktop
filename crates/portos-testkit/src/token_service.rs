@@ -1,0 +1,175 @@
+//! A fake Port OS token service over real HTTP on `127.0.0.1`, for testing
+//! the `portos` binary's cloud commands end to end without the internet.
+//! It approves the device code on the first poll and records every
+//! request. DPoP proofs and form rules are verified by `portos-cloud`'s own
+//! scripted service; this one checks only what the binary must send.
+
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+
+use serde_json::{Value, json};
+
+/// One request the service received.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Request {
+    pub path: String,
+    pub form: BTreeMap<String, String>,
+    pub dpop: bool,
+}
+
+#[derive(Default)]
+struct State {
+    requests: Vec<Request>,
+    revoke_status: Option<u16>,
+}
+
+/// The running service; stopped when dropped.
+pub struct FakeTokenService {
+    url: String,
+    state: Arc<Mutex<State>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl FakeTokenService {
+    /// Listens on an ephemeral port.
+    ///
+    /// # Panics
+    /// If it cannot bind.
+    #[must_use]
+    #[allow(clippy::panic)] // a test fixture that cannot start fails the test
+    pub fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| panic!("bind: {e}"));
+        let url = format!("http://{}", listener.local_addr().unwrap_or_else(|e| panic!("addr: {e}")));
+        let state = Arc::new(Mutex::new(State::default()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread = {
+            let (state, stop, url) = (state.clone(), stop.clone(), url.clone());
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    if stop.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    if let Ok(stream) = stream {
+                        let _ = serve(stream, &state, &url);
+                    }
+                }
+            })
+        };
+        Self { url, state, stop, thread: Some(thread) }
+    }
+
+    /// `http://127.0.0.1:<port>`, for `[device_client] auth_url`.
+    #[must_use]
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    #[must_use]
+    pub fn requests(&self) -> Vec<Request> {
+        lock(&self.state).requests.clone()
+    }
+
+    /// The status `/auth/revoke` answers with (default 200).
+    pub fn set_revoke_status(&self, status: u16) {
+        lock(&self.state).revoke_status = Some(status);
+    }
+}
+
+impl Drop for FakeTokenService {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        // Wake the accept loop so it sees `stop`.
+        let _ = TcpStream::connect(self.url.trim_start_matches("http://"));
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
+    state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn serve(stream: TcpStream, state: &Mutex<State>, url: &str) -> std::io::Result<()> {
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let mut line = String::new();
+    reader.read_line(&mut line)?;
+    let path = line.split_whitespace().nth(1).unwrap_or("").to_owned();
+    let (mut length, mut dpop) = (0usize, false);
+    loop {
+        let mut header = String::new();
+        if reader.read_line(&mut header)? == 0 || header.trim().is_empty() {
+            break;
+        }
+        let (name, value) = header.split_once(':').unwrap_or((&header, ""));
+        match name.trim().to_ascii_lowercase().as_str() {
+            "content-length" => length = value.trim().parse().unwrap_or(0),
+            "dpop" => dpop = true,
+            _ => {}
+        }
+    }
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body)?;
+    let form = parse_form(&String::from_utf8_lossy(&body));
+    let (status, reply) = respond(&path, &form, state, url);
+    lock(state).requests.push(Request { path, form, dpop });
+    let text = reply.to_string();
+    let mut stream = stream;
+    write!(
+        stream,
+        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+        text.len()
+    )?;
+    stream.flush()
+}
+
+fn respond(path: &str, form: &BTreeMap<String, String>, state: &Mutex<State>, url: &str) -> (u16, Value) {
+    let tokens = || {
+        json!({"access_token": "at-test", "refresh_token": "rt-test", "token_type": "Bearer", "expires_in": 3600,
+               "scope": "endpoint:read endpoint:write message:read message:send"})
+    };
+    match path {
+        "/auth/device-authorization" => (
+            200,
+            json!({"device_code": "dc-test", "user_code": "TEST-CODE", "verification_uri": format!("{url}/device"),
+                   "expires_in": 600, "interval": 1}),
+        ),
+        "/auth/token" if form.get("device_code").map(String::as_str) == Some("dc-test") => (200, tokens()),
+        "/auth/token" if form.get("grant_type").map(String::as_str) == Some("refresh_token") => (200, tokens()),
+        "/auth/token" => (400, json!({"error": "invalid_grant"})),
+        "/auth/revoke" => (lock(state).revoke_status.unwrap_or(200), json!({})),
+        _ => (404, json!({"error": "not_found"})),
+    }
+}
+
+fn parse_form(body: &str) -> BTreeMap<String, String> {
+    body.split('&').filter(|p| !p.is_empty()).map(|p| p.split_once('=').unwrap_or((p, ""))).map(|(k, v)| (decode(k), decode(v))).collect()
+}
+
+fn decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => out.push(b' '),
+            b'%' if i + 2 < bytes.len() => {
+                let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok());
+                if let Some(b) = hex {
+                    out.push(b);
+                    i += 2;
+                } else {
+                    out.push(b'%');
+                }
+            }
+            b => out.push(b),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}

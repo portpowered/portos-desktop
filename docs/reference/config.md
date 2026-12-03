@@ -18,6 +18,8 @@ A drift test (`crates/portos-config/tests/reference_docs.rs`) fails if a key in 
 | `runtimes.python.allow_system_python` | bool | `false` | Run Python plugins with the `python3` or `python` on `PATH`. Required for Python plugins until the managed runtime arrives (M6). For development: the system Python is not pinned, so `runtime.python` is only a minimum. |
 | `device_client.enabled` | bool | `false` | Run the built-in Port OS device client (M3). It makes no network connection until `portos cloud link`. While it is `false`, every command from Port OS Cloud is refused, even for a published instance. |
 | `device_client.provider` | string | `"portos"` | The cloud provider the device client links to. |
+| `device_client.auth_url` | string | `"https://auth.portoperatingsystem.com"` | The Port OS token service. Change it only to link to a staging or test service. It must be `https://`, except on a loopback address (`127.0.0.1`, `::1`, `localhost`). |
+| `device_client.api_url` | string | `"https://api.portoperatingsystem.com"` | The Port OS REST API the link's tokens are for. Change it together with `auth_url`. |
 | `desktop.enabled` | bool | `true` | Master switch for plugins that declare `permissions.desktop`, such as computer use. When `false`, every request to them is refused (`DENIED`), local ones included. |
 | `desktop.remote_control` | bool | `false` | Allow Port OS Cloud to control desktop plugins. Cloud requests also need the instance's `cloud.publish`. |
 | `mcp.allow_computer_use` | bool | `false` | Offer desktop plugins to local MCP clients (`portos mcp`, or `origin: "mcp"` on the local API). |

@@ -2,7 +2,7 @@
 
 `portos` is one binary. It is the background daemon, the administration CLI, an embedded app-server for other programs, and a local MCP server for AI coding tools. This guide covers all four.
 
-> **Status (M1–M2 development builds).** Everything here works in development builds. Not available yet: the Port OS Cloud link (`portos cloud link`, M3), OS service registration and installers (M4), built-in Port OS release keys, the native computer-use backend (the bundled plugin currently ships a deterministic `fake` backend for testing), and the managed Python runtime (M6; Python plugins run with the system Python for development). Commands for those features return a clear error.
+> **Status (M1–M2 development builds).** Everything here works in development builds. Not available yet: the Port OS Cloud connection that lets Port OS Cloud reach your devices (the device gateway, M3; `portos cloud link` already links this computer), OS service registration and installers (M4), built-in Port OS release keys, the native computer-use backend (the bundled plugin currently ships a deterministic `fake` backend for testing), and the managed Python runtime (M6; Python plugins run with the system Python for development). Commands for those features return a clear error.
 
 ## Install
 
@@ -125,7 +125,7 @@ The full `--help` text of every command is in the [CLI reference](../reference/c
 | `portos plugin sign --key <FILE> <DIR>` | Signs a release directory (writes `plugin.sig`). |
 | `portos doctor` | Checks the installation without changing it: configuration (including plugin trust and the Python opt-in), the installation identity, every secret an enabled instance needs, unreadable plugin releases, and whether a daemon runs. Prints `ok`, `warn` or `fail` per check, never secret values; exits 1 if any check fails. |
 | `portos secrets set <INSTANCE> <NAME>` | Stores a secret a plugin asks for (e.g. a Hue application key), read from stdin; never printed. The plugin's manifest must list the name in `permissions.secrets`; the instance reads it when it next starts. |
-| `portos cloud status \| link \| unlink` | Port OS Cloud connection. `status` shows the stored link, without tokens. `unlink` removes the stored link and the events waiting for it, so this computer stops using it; until the client can tell Port OS Cloud itself (M3), also remove the computer on the Port OS website. `link` arrives in M3. |
+| `portos cloud status \| link \| unlink` | Port OS Cloud connection. `link` prints a code and a web address on stderr; open the address in any browser, sign in and enter the code. The command waits for your approval, stores the link and prints the link state. It works without a desktop, for example over SSH. If this computer is already linked it fails with exit code 7; run `unlink` first. `status` shows the stored link, without tokens. `unlink` revokes the link at Port OS Cloud, then removes it and the events waiting for it. When Port OS Cloud cannot be reached, the link is still removed here and `revokedAtServer` is `false`; remove the computer on the Port OS website too. Local devices are never affected. The token service is set by `[device_client] auth_url` and `api_url`. |
 | `portos cloud publish <instance>`, `portos cloud unpublish <instance>` | Share an instance's devices with Port OS Cloud, or stop sharing them, by setting `[cloud] publish` in its instance file. Comments and layout in the file are kept. A running daemon applies the change before the command returns. Remote commands also need `[device_client] enabled = true`. |
 
 A `<TARGET>` may be a route ID, `instance/native-id`, a native ID, or an exact display name. If a name matches more than one device, the command fails with exit code 7 and lists the candidates.
@@ -151,7 +151,7 @@ Global options work with every command:
 | 4 | `--no-ephemeral` was given and no daemon is running | Start `portos daemon`. |
 | 5 | Another runtime owns the home (or a daemon is already running) | Use the running daemon, or stop it first. |
 | 6 | The command was sent but its outcome is unknown | The device may have acted. Check its state before retrying. |
-| 7 | No device matched the target, or the name matched several | Use `portos devices list` and pass a route ID. |
+| 7 | No device matched the target, or the name matched several; or `portos cloud link` on a computer that is already linked | Use `portos devices list` and pass a route ID; to link again, run `portos cloud unlink` first. |
 | 8 | Policy refused the command | See [Policy](#policy). |
 
 The local API, `portos app-server` and plugins return the underlying typed error. The [error reference](../reference/errors.md) explains each `data.type` and `data.reason`, and what to do about it.
@@ -258,9 +258,9 @@ The protocol is newline-delimited JSON-RPC 2.0, one message per line, with a 1 M
 | `attributes/query` | `{target}` | `{route, attributes}` |
 | `message/dispatch` | `{target, message: "power/turn-off[@1.0]", body?, timeoutMs?, origin?}` | dispatch outcome |
 | `cloud/status` | — | `{linked, state}`, and `scope` and `accessTokenExpiresAt` when linked |
-| `cloud/unlink` | — | `{linked: false, wasLinked, revokedAtServer}`; `revokedAtServer` is `false` until M3 |
+| `cloud/unlink` | — | `{linked: false, wasLinked, revokedAtServer}`; `revokedAtServer` is `true` only when Port OS Cloud confirmed the revocation |
 | `cloud/publication/update` | `{instance, publish}` | `{instance, publish, changed}`; sets `[cloud] publish` in the instance file and applies it when the instance is running |
-| `cloud/link` | — | `UNSUPPORTED` until M3 |
+| `cloud/link` | — | `UNSUPPORTED`: link from a terminal with `portos cloud link`; linking through the local API arrives with the app (M13) |
 | `shutdown` (alias `daemon/stop`) | — | `{}` |
 
 `origin` may be `"local"` (the default) or `"mcp"`. Use `"mcp"` when you forward requests from an AI assistant, so the MCP policy applies. A client can never claim the cloud origin.

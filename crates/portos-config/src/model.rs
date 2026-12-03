@@ -121,16 +121,35 @@ pub struct DeviceClientSection {
     pub enabled: bool,
     #[serde(default = "default_provider")]
     pub provider: String,
+    /// The token service. Change it only for a staging or test service.
+    #[serde(default = "default_auth_url")]
+    pub auth_url: String,
+    /// The REST API the tokens are for (the RFC 8707 resource).
+    #[serde(default = "default_api_url")]
+    pub api_url: String,
 }
 
 impl Default for DeviceClientSection {
     fn default() -> Self {
-        Self { enabled: false, provider: default_provider() }
+        Self { enabled: false, provider: default_provider(), auth_url: default_auth_url(), api_url: default_api_url() }
     }
 }
 
 fn default_provider() -> String {
     "portos".to_owned()
+}
+
+/// Port OS Cloud's token service, as the Port OS CLI uses it.
+pub const DEFAULT_AUTH_URL: &str = "https://auth.portoperatingsystem.com";
+/// Port OS Cloud's REST API.
+pub const DEFAULT_API_URL: &str = "https://api.portoperatingsystem.com";
+
+fn default_auth_url() -> String {
+    DEFAULT_AUTH_URL.to_owned()
+}
+
+fn default_api_url() -> String {
+    DEFAULT_API_URL.to_owned()
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]

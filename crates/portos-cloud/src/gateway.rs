@@ -133,10 +133,12 @@ impl<G: Gateway, H: Http, S: GrantStore, D: LocalDispatch> Client<G, H, S, D> {
 
     /// Removes the link and closes the connection. Commands already
     /// running finish; no new remote command is accepted.
-    pub async fn unlink(&self) -> Result<bool, RpcError> {
-        let had = self.inner.tokens.unlink().await?;
+    pub async fn unlink(&self) -> Result<crate::Unlinked, RpcError> {
+        // Stop taking commands first, then revoke and forget.
         self.unlinked.cancel();
-        Ok(had)
+        let unlinked = self.inner.tokens.unlink().await?;
+        lock(&self.inner.outbox).clear()?;
+        Ok(unlinked)
     }
 
     /// Connects and serves until `stop`, unlink or revocation.

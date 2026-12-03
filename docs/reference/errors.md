@@ -82,7 +82,7 @@ Reasons: [`UNSUPPORTED_OPERATION`](#unsupported_operation), [`MEDIA_TOO_LARGE`](
 
 The request no longer matches the current state. From the CLI, this usually means a device name matched several routes. The message lists the candidates; pass a route ID instead.
 
-Reasons: [`STALE_OBSERVATION`](#stale_observation), [`DUPLICATE_COMMAND`](#duplicate_command).
+Reasons: [`STALE_OBSERVATION`](#stale_observation), [`DUPLICATE_COMMAND`](#duplicate_command), [`ALREADY_LINKED`](#already_linked).
 
 ## Reasons
 
@@ -124,11 +124,15 @@ Type `UNSUPPORTED`. The image is larger than the 512 KiB inline limit. Observe a
 
 ### Port OS Cloud
 
-These come from the built-in device client that links this computer to Port OS Cloud. It is in development: the CLI and the gateway report them once the client ships (M3). Unlinking or a revoked link never stops local devices.
+These come from the built-in device client that links this computer to Port OS Cloud. `portos cloud link` and `portos cloud unlink` report the link errors now; the connection errors arrive with the device gateway (M3). Unlinking or a revoked link never stops local devices.
 
 #### `NOT_LINKED`
 
 Type `NOT_FOUND`. This computer has no Port OS Cloud link. Run `portos cloud link`.
+
+#### `ALREADY_LINKED`
+
+Type `CONFLICT`. `portos cloud link` was run on a computer that is already linked. Nothing was changed. Run `portos cloud unlink` first to link it again, for example to another account.
 
 #### `LINK_DENIED`
 

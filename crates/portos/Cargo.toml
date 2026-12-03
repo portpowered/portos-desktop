@@ -12,6 +12,7 @@ name = "portos"
 path = "src/main.rs"
 
 [dependencies]
+portos-cloud.workspace = true
 portos-config.workspace = true
 portos-domain.workspace = true
 portos-jsonrpc.workspace = true

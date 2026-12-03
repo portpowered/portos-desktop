@@ -16,6 +16,7 @@ mod dpop;
 mod files;
 mod gateway;
 mod grant;
+mod https;
 mod outbox;
 mod replay;
 
@@ -33,6 +34,7 @@ use tokio::sync::Mutex;
 pub use dpop::{DpopKey, thumbprint_of, unix_now};
 pub use gateway::{Client, ConnectError, Gateway, GatewaySession, LocalDispatch, Outbound, RemoteCommand, State};
 pub use grant::{FileGrantStore, Grant, GrantStore};
+pub use https::HttpsClient;
 pub use outbox::{Event, Outbox, OutboxLimits};
 pub use replay::{Begin, ReplayGuard};
 
@@ -49,12 +51,49 @@ pub fn stored_status(home: &portos_config::Home) -> Result<Value, RpcError> {
     Ok(status_of(FileGrantStore::new(home).load()?.as_ref()))
 }
 
+/// What an unlink did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unlinked {
+    /// A link was stored (an unreadable one counts).
+    pub was_linked: bool,
+    /// Port OS Cloud confirmed the grant is revoked. False when it could
+    /// not be reached or refused; the local link is removed anyway.
+    pub revoked_at_server: bool,
+}
+
+/// Revokes the grant at the token service where it is reachable (RFC 7009,
+/// with the refresh token, which revokes the whole grant), then removes the
+/// link stored in `home` with [`forget`]. Use [`Client::unlink`] instead
+/// while a client is running.
+pub async fn unlink_home<H: Http>(home: &portos_config::Home, http: &H, endpoints: &Endpoints) -> Result<Unlinked, RpcError> {
+    let revoked_at_server = match FileGrantStore::new(home).load() {
+        Ok(Some(grant)) => revoke(http, endpoints, &grant).await,
+        _ => false,
+    };
+    Ok(Unlinked { was_linked: forget(home)?, revoked_at_server })
+}
+
+/// True only if the token service answered 200: a 503 means "do not claim
+/// success", and no reply means it may not have happened.
+async fn revoke<H: Http>(http: &H, endpoints: &Endpoints, grant: &Grant) -> bool {
+    let token = grant.refresh_token.as_deref().unwrap_or(&grant.access_token);
+    match http.post_form(&endpoints.revoke(), &[("token", token), ("client_id", CLIENT_ID)], None).await {
+        Ok(reply) if reply.status == 200 => true,
+        Ok(reply) => {
+            tracing::warn!(status = reply.status, "Port OS Cloud did not revoke the link; remove this computer on the website");
+            false
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "cannot reach Port OS Cloud to revoke the link; remove this computer on the website");
+            false
+        }
+    }
+}
+
 /// Removes the link stored in `home`: the grant and the events waiting to
 /// be sent for it, so none reaches a later link. True if there was one; an
-/// unreadable grant counts and is removed too. The server is not told:
-/// revoking there needs the HTTP transport, so until then the computer is
-/// also removed on the Port OS website. Use [`Client::unlink`] instead
-/// while a client is running.
+/// unreadable grant counts and is removed too. The server is not told; see
+/// [`unlink_home`].
 pub fn forget(home: &portos_config::Home) -> Result<bool, RpcError> {
     let store = FileGrantStore::new(home);
     let had = !matches!(store.load(), Ok(None));
@@ -90,6 +129,36 @@ pub struct Endpoints {
 }
 
 impl Endpoints {
+    /// Checks the URLs: `https://`, or plain HTTP on a loopback address
+    /// (a local test service). Tokens never travel in clear text otherwise.
+    pub fn new(auth_base: &str, resource: &str) -> Result<Self, RpcError> {
+        for (key, url) in [("auth_url", auth_base), ("api_url", resource)] {
+            let parsed = reqwest::Url::parse(url)
+                .map_err(|e| RpcError::new(error_codes::INVALID_CONFIG, format!("[device_client] {key} {url:?} is not a URL: {e}")))?;
+            let host = parsed.host_str().unwrap_or("");
+            let loopback = host == "localhost"
+                || host.trim_start_matches('[').trim_end_matches(']').parse::<std::net::IpAddr>().is_ok_and(|a| a.is_loopback());
+            if parsed.scheme() != "https" && !(parsed.scheme() == "http" && loopback) {
+                return Err(RpcError::new(
+                    error_codes::INVALID_CONFIG,
+                    format!("[device_client] {key} must be an https:// URL (plain http only on a loopback address), not {url:?}"),
+                ));
+            }
+        }
+        Ok(Self { auth_base: auth_base.to_owned(), resource: resource.to_owned() })
+    }
+
+    /// The endpoints in `[device_client]`.
+    pub fn from_config(c: &portos_config::model::DeviceClientSection) -> Result<Self, RpcError> {
+        Self::new(&c.auth_url, &c.api_url)
+    }
+
+    /// RFC 7009 revocation: `POST {auth}/auth/revoke`.
+    #[must_use]
+    pub fn revoke(&self) -> String {
+        format!("{}/auth/revoke", self.auth_base.trim_end_matches('/'))
+    }
+
     #[must_use]
     pub fn device_authorization(&self) -> String {
         format!("{}/auth/device-authorization", self.auth_base.trim_end_matches('/'))
@@ -326,11 +395,16 @@ impl<H: Http, S: GrantStore> Tokens<H, S> {
         self.refresh_locked(&mut slot).await
     }
 
-    /// Forgets the grant locally. Local devices are untouched.
-    pub async fn unlink(&self) -> Result<bool, RpcError> {
+    /// Revokes the grant where the server is reachable, then forgets it
+    /// locally either way. Local devices are untouched.
+    pub async fn unlink(&self) -> Result<Unlinked, RpcError> {
         let mut slot = self.grant.lock().await;
+        let revoked_at_server = match slot.as_ref() {
+            Some(grant) => revoke(&self.http, &self.endpoints, grant).await,
+            None => false,
+        };
         self.store.clear()?;
-        Ok(slot.take().is_some())
+        Ok(Unlinked { was_linked: slot.take().is_some(), revoked_at_server })
     }
 
     async fn refresh_locked(&self, slot: &mut Option<Grant>) -> Result<String, RpcError> {

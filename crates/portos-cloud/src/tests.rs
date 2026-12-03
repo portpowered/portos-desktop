@@ -32,6 +32,7 @@ struct SvcState {
     issued: u32,
     refreshes: u32,
     revoked: bool,
+    revoke_unavailable: bool,
     offline: bool,
 }
 
@@ -51,6 +52,7 @@ fn service(poll_script: &[&'static str]) -> Svc {
         issued: 0,
         refreshes: 0,
         revoked: false,
+        revoke_unavailable: false,
         offline: false,
     })))
 }
@@ -101,6 +103,19 @@ impl TokenService {
         }
         let form: BTreeMap<String, String> = form.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
         s.requests.push((url.to_owned(), form.clone()));
+        // RFC 7009: the refresh token proves the right to revoke; no DPoP.
+        if url == format!("{AUTH}/auth/revoke") {
+            if dpop.is_some() || form.get("client_id").map(String::as_str) != Some(CLIENT_ID) {
+                return Ok(s.violation(format!("revoke {form:?}")));
+            }
+            if s.revoke_unavailable {
+                return Ok(reply(503, &json!({"error": "temporarily_unavailable"})));
+            }
+            if form.get("token") == Some(&s.refresh_token) {
+                s.revoked = true;
+            }
+            return Ok(reply(200, &json!({})));
+        }
         let jkt = match dpop.map(|p| Self::verify(&mut s, p, url)) {
             Some(Ok(jkt)) => jkt,
             Some(Err(e)) => return Ok(s.violation(format!("{url}: {e}"))),
@@ -329,14 +344,56 @@ async fn f14_a_failed_refresh_keeps_the_grant_and_a_revoked_one_is_cleared() {
     f.assert_no_violations();
 }
 
+/// I12: unlink revokes the whole grant with its refresh token where the
+/// server is reachable, and forgets it locally either way.
 #[tokio::test(start_paused = true)]
-async fn unlink_forgets_the_grant() {
+async fn unlink_revokes_at_the_server_and_forgets_the_grant() {
     let f = Fixture::new(&[]);
     let tokens = linked(&f).await;
-    assert!(tokens.unlink().await.unwrap());
+    assert_eq!(tokens.unlink().await.unwrap(), Unlinked { was_linked: true, revoked_at_server: true });
+    assert!(f.svc.state().revoked, "revoked with the current refresh token");
     assert!(f.stored().is_none());
-    assert!(!tokens.unlink().await.unwrap());
+    assert_eq!(tokens.unlink().await.unwrap(), Unlinked { was_linked: false, revoked_at_server: false });
     assert_eq!(tokens.status().await["linked"], false);
+    f.assert_no_violations();
+
+    // Unreachable, or a 503 ("do not claim success"): not revoked, but the
+    // local link is gone all the same.
+    for unavailable in [true, false] {
+        let f = Fixture::new(&[]);
+        let tokens = linked(&f).await;
+        if unavailable {
+            f.svc.state().revoke_unavailable = true;
+        } else {
+            f.svc.state().offline = true;
+        }
+        assert_eq!(tokens.unlink().await.unwrap(), Unlinked { was_linked: true, revoked_at_server: false });
+        assert!(f.stored().is_none());
+        assert!(!f.svc.state().revoked);
+    }
+}
+
+/// I12 without a running client: the home's link is revoked and removed.
+#[tokio::test(start_paused = true)]
+async fn unlink_home_revokes_the_stored_grant() {
+    let f = Fixture::new(&[]);
+    drop(linked(&f).await);
+    let unlinked = unlink_home(&f.home, &f.svc, &endpoints()).await.unwrap();
+    assert_eq!(unlinked, Unlinked { was_linked: true, revoked_at_server: true });
+    assert!(f.svc.state().revoked && f.stored().is_none());
+    f.assert_no_violations();
+}
+
+#[test]
+fn endpoints_need_https_except_on_loopback() {
+    for ok in ["https://auth.portoperatingsystem.com", "http://127.0.0.1:8080", "http://localhost:1", "http://[::1]:9"] {
+        assert!(Endpoints::new(ok, "https://api.test").is_ok(), "{ok}");
+    }
+    for bad in ["http://auth.portoperatingsystem.com", "http://10.0.0.5", "ftp://x", "not a url", "http://localhost.evil.test"] {
+        let err = Endpoints::new(bad, "https://api.test").unwrap_err();
+        assert_eq!(err.kind(), Some("INVALID_CONFIG"), "{bad}");
+    }
+    assert!(Endpoints::new("https://auth.test", "http://api.test").is_err());
 }
 
 #[test]
@@ -576,7 +633,7 @@ async fn f15_a_revoked_link_stops_the_client_and_keeps_nothing() {
 async fn f15_unlink_closes_the_connection_and_refuses_remote_commands() {
     let mut cloud = Cloud::start(vec![], |_| {}).await;
     let mut conn = cloud.conn().await;
-    assert!(cloud.client.unlink().await.unwrap());
+    assert!(cloud.client.unlink().await.unwrap().was_linked);
     (&mut cloud.run).await.unwrap();
     assert_eq!(*cloud.client.state().borrow(), State::Unlinked);
     assert!(conn.out.recv().await.is_none(), "the session is closed");
