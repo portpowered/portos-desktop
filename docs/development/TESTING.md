@@ -53,6 +53,7 @@ Rows of the [test plan](../test-plan.md) that have tests so far. *Partly* means 
 | F04 | `invalid_config_keeps_last_accepted_state`, `reports_every_problem` | |
 | F05 | `config_changes_replace_disable_and_remove`, `f05_reenabled_instance_keeps_route_ids_and_data` | |
 | F06 | `planner_converges`, `config_watcher_applies_changes` | |
+| F08 | `f08_a_restart_keeps_identity_routes_and_state`, `installation_id_is_stable` | Partly: no reboot or offline package check until M6 |
 | F09 | `f09_upgrades_keep_data_and_fail_explicitly` | Partly: no data migrations or signed-update verification until M6 |
 | F16 | `remote_close_fails_pending_calls`, `crash_mid_command_is_outcome_unknown`, `crash_is_outcome_unknown_then_restarts_with_backoff` | Partly: the unknown outcome; cloud replay identity with M3 |
 | F18 | `responses_correlate_out_of_order` | |

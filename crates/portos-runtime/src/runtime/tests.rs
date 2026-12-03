@@ -507,3 +507,25 @@ dispatch_delay_ms = 60000
     }
     e.rt.shutdown().await;
 }
+
+/// F08: a restarted runtime on the same home comes back with the same
+/// installation ID, route IDs and device state, without provisioning.
+#[tokio::test]
+async fn f08_a_restart_keeps_identity_routes_and_state() {
+    let e = env();
+    e.th.add_mock_instance("lights", "");
+    e.rt.reconcile(None).await.unwrap();
+    e.rt.dispatch("kitchen", off(), json!({}), Origin::Local, None).await.unwrap();
+    let ids = |routes: Vec<portos_domain::Route>| routes.into_iter().map(|r| r.local_route_id).collect::<Vec<_>>();
+    let before = (e.rt.installation_id().to_owned(), ids(e.rt.routes().await));
+    e.rt.shutdown().await;
+
+    let spawner = Arc::new(InMemorySpawner::default());
+    let deps = RuntimeDeps { spawner: spawner.clone(), secrets: Arc::new(FileSecrets::new(&e.th.home)), ids: Arc::new(UuidIds) };
+    let rt = Runtime::open(e.th.home.clone(), deps).unwrap();
+    assert!(rt.reconcile(None).await.unwrap().all_ok());
+    assert_eq!((rt.installation_id().to_owned(), ids(rt.routes().await)), before);
+    assert_eq!(power(&rt, "kitchen").await, "off");
+    assert_eq!(spawner.spawns(), 1);
+    rt.shutdown().await;
+}
