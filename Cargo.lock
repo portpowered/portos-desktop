@@ -530,6 +530,7 @@ dependencies = [
 name = "portos-computer-use"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "portos-domain",
  "portos-jsonrpc",
  "portos-plugin-sdk",

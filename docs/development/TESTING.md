@@ -22,7 +22,7 @@ Why build first: tests that spawn processes find binaries next to the test execu
 |---|---|---|
 | L0 unit | `src/**/tests.rs` in each crate | Framing, peer correlation and limits, config loading and the reconcile planner, names and messages, policy, computer-use encoding |
 | L1 functional | `crates/portos-runtime/src/runtime/tests.rs` | The real runtime with in-memory workers (`InMemorySpawner`): reconcile, replace/disable/remove, degraded starts, crash → `OUTCOME_UNKNOWN` → backoff, ambiguous names, origin policy, IPC, config watcher |
-| L1 functional | `crates/portos-computer-use/src/tests.rs` | The production computer-use engine with `FakeBackend`: observe → act → observe, stale observations, allowlist, input validation, session expiry and limits, display capture policy |
+| L1 functional | `crates/portos-computer-use/src/tests.rs` | The production computer-use engine with `FakeBackend`: observe → act → observe, stale observations, allowlist, input validation, session expiry and limits, display capture policy. The same suite (`tests/engine_suite.rs`) runs twice: in-process, and across the helper protocol (`RemoteBackend` ↔ `serve_backend`), plus helper-protocol error, version and connection-loss tests |
 | L2 process | `crates/portos-testkit/tests/worker_process.rs` | A real worker subprocess over stdio |
 | L2 process | `crates/portos/tests/run_modes.rs` | The `portos` binary: one-shot, exit codes, config and plugin commands, daemon ownership, concurrent daemons, app-server, MCP |
 | L2 process | `crates/portos/tests/computer_use.rs` | MCP → daemon runtime → computer-use worker process, including image content and the MCP opt-in |

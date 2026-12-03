@@ -80,17 +80,10 @@ fn not_found(what: &str) -> BackendError {
 impl ComputerBackend for FakeBackend {
     fn capabilities(&self) -> BackendCapabilities {
         BackendCapabilities {
-            kind: "fake",
-            operations: vec![
-                "start-session",
-                "end-session",
-                "list-applications",
-                "list-windows",
-                "observe",
-                "click",
-                "type-text",
-                "press-key",
-            ],
+            kind: "fake".into(),
+            operations: ["start-session", "end-session", "list-applications", "list-windows", "observe", "click", "type-text", "press-key"]
+                .map(String::from)
+                .to_vec(),
             screen_capture_permission: true,
             input_control_permission: true,
         }

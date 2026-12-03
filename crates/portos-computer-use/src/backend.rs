@@ -6,8 +6,11 @@
 
 use std::future::Future;
 
+use serde::{Deserialize, Serialize};
+
 /// A pixel rectangle in capture coordinates (zero-based, origin top-left).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Rect {
     pub x: u32,
     pub y: u32,
@@ -22,14 +25,16 @@ impl Rect {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AppRef {
     /// Stable identity: bundle or package ID, or verified executable identity.
     pub app_id: String,
     pub name: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct WindowRef {
     /// Opaque, ephemeral ID; never an OS handle accepted from callers.
     pub window_id: String,
@@ -40,7 +45,8 @@ pub struct WindowRef {
     pub epoch: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Element {
     pub element_id: String,
     pub role: String,
@@ -50,16 +56,19 @@ pub struct Element {
 }
 
 /// One capture of a window (or of the display for `snapshot`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct NativeObservation {
     pub window: Option<WindowRef>,
     pub width: u32,
     pub height: u32,
+    #[serde(with = "crate::remote::base64_bytes")]
     pub png: Vec<u8>,
     pub elements: Vec<Element>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Button {
     Left,
     Right,
@@ -67,7 +76,9 @@ pub enum Button {
 }
 
 /// Input already validated against a live observation by the plugin.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// On the helper wire: `{"type": "click", "args": {"x": 1, ...}}`, `{"type": "type-text", "args": "hi"}`.
+#[serde(tag = "type", content = "args", rename_all = "kebab-case", rename_all_fields = "camelCase")]
 pub enum Input {
     Click { x: u32, y: u32, button: Button, count: u8 },
     ElementAction { element_id: String, action: String },
@@ -75,7 +86,8 @@ pub enum Input {
     PressKeys(Vec<String>),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ValidatedAction {
     pub window: WindowRef,
     pub input: Input,
@@ -105,10 +117,11 @@ impl BackendError {
 pub type BackendResult<T> = Result<T, BackendError>;
 
 /// What a backend can do on this OS. Only these operations are advertised.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BackendCapabilities {
-    pub kind: &'static str,
-    pub operations: Vec<&'static str>,
+    pub kind: String,
+    pub operations: Vec<String>,
     pub screen_capture_permission: bool,
     pub input_control_permission: bool,
 }

@@ -10,7 +10,9 @@
 //! retried.
 //!
 //! The OS work sits behind [`ComputerBackend`]. This build ships the
-//! deterministic [`FakeBackend`]; native backends land in M2.
+//! deterministic [`FakeBackend`]; native backends land in M2. In production
+//! the backend lives in the user-session helper and the worker reaches it
+//! through [`RemoteBackend`] (the helper protocol in [`remote`]).
 //!
 //! Not yet: media through host-allocated files (images are inline and
 //! capped below the 1 MiB frame limit), URL media, drag/scroll/move,
@@ -19,6 +21,7 @@
 pub mod backend;
 pub mod encode;
 pub mod fake;
+pub mod remote;
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, RwLock};
@@ -33,6 +36,7 @@ use serde_json::{Map, Value, json};
 pub use crate::backend::ComputerBackend;
 use crate::backend::{BackendError, BackendErrorKind, Button, Element, Input, ValidatedAction, WindowRef};
 pub use crate::fake::FakeBackend;
+pub use crate::remote::{RemoteBackend, serve_backend};
 
 pub const ROUTE_ID: &str = "computer";
 const MAX_SESSIONS: usize = 4;
@@ -213,7 +217,7 @@ impl<B: ComputerBackend> Engine<B> {
 
     /// One `computer-use` message.
     pub async fn computer_use(&self, name: &str, body: &Value) -> Result<Value, RpcError> {
-        if !self.backend.capabilities().operations.contains(&name) {
+        if !self.backend.capabilities().operations.iter().any(|o| o == name) {
             return Err(fail(
                 error_codes::UNSUPPORTED,
                 "UNSUPPORTED_OPERATION",

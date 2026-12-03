@@ -119,7 +119,7 @@ Advertise only implemented operations and supported modes on the actual OS/backe
 
 ## 5. Native backend and test seam
 
-Use a replaceable backend interface behind the interactive helper, not an embedded Codex plugin. Rust-oriented sketch (illustrative):
+Use a replaceable backend interface behind the interactive helper, not an embedded Codex plugin. **Implemented (M2 groundwork):** the worker↔helper backend protocol v1 (`backend/hello`, `applications`, `windows`, `observe`, `capture-display`, `act`, `release-input`) in `crates/portos-computer-use/src/remote.rs`; the engine policy suite passes unchanged across it. The broker's authentication and session binding, the helper process and its own consent and target checks, and the native backends are not built yet. Rust-oriented sketch (illustrative):
 
 ```rust
 #[async_trait]
