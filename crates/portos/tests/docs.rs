@@ -2,12 +2,16 @@
 //!
 //! - Every `portos` subcommand and exit code is documented in the CLI guide.
 //! - Relative links in the repository's Markdown files resolve.
+//! - TOML and JSON examples in the user docs are valid (DOC04).
+//! - The guides' tagged walkthroughs run from an empty home (DOC03).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+use portos_testkit::{TestHome, workspace_bin};
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
@@ -188,4 +192,339 @@ fn cli_reference_matches_the_binary() {
         actual == expected,
         "docs/reference/cli.md is out of date; run `PORTOS_UPDATE_DOCS=1 cargo test -p portos --test docs` and commit the result"
     );
+}
+
+/// A fenced code block in a Markdown file.
+struct Block {
+    /// `path:line` of the opening fence, for failure messages.
+    at: String,
+    /// The info string after the backticks, such as `toml` or `sh test`.
+    info: String,
+    body: String,
+}
+
+/// User-facing Markdown: the README files, guides, references and
+/// development docs. The plans (`docs/*.md`) are excluded: their examples
+/// are design proposals, not shipped behaviour.
+fn user_docs() -> Vec<PathBuf> {
+    let root = repo();
+    let mut files = vec![root.join("README.md"), root.join("sdk/python/README.md")];
+    for dir in ["docs/guides", "docs/reference", "docs/development"] {
+        markdown_files(&root.join(dir), &mut files);
+    }
+    files
+}
+
+fn fenced_blocks(files: &[PathBuf]) -> Vec<Block> {
+    let root = repo();
+    let mut blocks = vec![];
+    for file in files {
+        let text = std::fs::read_to_string(file).unwrap().replace("\r\n", "\n");
+        let mut open: Option<Block> = None;
+        for (i, line) in text.lines().enumerate() {
+            let Some(info) = line.trim_start().strip_prefix("```") else {
+                if let Some(b) = open.as_mut() {
+                    b.body.push_str(line);
+                    b.body.push('\n');
+                }
+                continue;
+            };
+            if let Some(b) = open.take() {
+                blocks.push(b);
+            } else {
+                let at = format!("{}:{}", file.strip_prefix(&root).unwrap().display().to_string().replace('\\', "/"), i + 1);
+                open = Some(Block { at, info: info.trim().to_owned(), body: String::new() });
+            }
+        }
+        assert!(open.is_none(), "{}: unclosed code fence", file.display());
+    }
+    blocks
+}
+
+/// Merges `over` into `base`, table by table, as a later TOML file would.
+fn merge(base: &mut toml::Table, over: toml::Table) {
+    for (key, value) in over {
+        match (base.get_mut(&key), value) {
+            (Some(toml::Value::Table(b)), toml::Value::Table(o)) => merge(b, o),
+            (_, value) => {
+                base.insert(key, value);
+            }
+        }
+    }
+}
+
+fn read_toml(path: &Path) -> toml::Table {
+    toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+/// Installs the plugin a documented instance uses, from this repository.
+fn install_plugin(th: &TestHome, plugin: &str) -> Result<(), String> {
+    match plugin {
+        "computer-use" => {
+            let src = repo().join("crates/portos-computer-use/plugin");
+            let dir = th.home.plugin_dir("computer-use", "0.1.0");
+            std::fs::create_dir_all(dir.join("bin")).unwrap();
+            for f in ["plugin.toml", "config.schema.json"] {
+                std::fs::copy(src.join(f), dir.join(f)).unwrap();
+            }
+            let exe = format!("portos-computer-use-worker{}", std::env::consts::EXE_SUFFIX);
+            std::fs::copy(workspace_bin("portos-computer-use-worker"), dir.join("bin").join(exe)).unwrap();
+        }
+        "philips-hue" => {
+            th.install_philips_hue();
+        }
+        other => return Err(format!("uses plugin `{other}`, which this test does not know how to install; add it to install_plugin")),
+    }
+    Ok(())
+}
+
+fn validate(th: &TestHome) -> Result<(), String> {
+    let out = Command::new(env!("CARGO_BIN_EXE_portos")).arg("--home").arg(th.path()).args(["config", "validate"]).output().unwrap();
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!("`portos config validate` failed:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+    }
+}
+
+/// What a TOML example in the docs is, judged by its tables.
+enum TomlExample {
+    /// `config/instances.d/<id>.toml`.
+    Instance,
+    /// A plugin's `plugin.toml`, or part of one.
+    Manifest,
+    /// Part of `config/portos.toml`.
+    PortosToml,
+    /// Another program's configuration, such as Codex's `[mcp_servers]`.
+    Foreign,
+}
+
+fn classify(table: &toml::Table) -> TomlExample {
+    if table.contains_key("instance") {
+        TomlExample::Instance
+    } else if ["runtime", "permissions", "plugin"].iter().any(|k| table.contains_key(*k)) {
+        TomlExample::Manifest
+    } else if table.contains_key("mcp_servers") {
+        TomlExample::Foreign
+    } else {
+        TomlExample::PortosToml
+    }
+}
+
+/// Checks one TOML example in a fresh home with `portos config validate`,
+/// which applies the config model and the plugin's JSON Schema.
+fn check_toml_example(block: &Block, public_key: &str) -> Result<(), String> {
+    // A documented placeholder becomes a real value of the same kind.
+    let body = block.body.replace("ed25519:...", public_key);
+    let table: toml::Table = toml::from_str(&body).map_err(|e| format!("not valid TOML: {e}"))?;
+    let th = TestHome::new();
+    match classify(&table) {
+        TomlExample::Foreign => return Ok(()),
+        TomlExample::PortosToml => {
+            let mut config = read_toml(&th.home.config_file());
+            merge(&mut config, table);
+            std::fs::write(th.home.config_file(), toml::to_string(&config).unwrap()).unwrap();
+        }
+        TomlExample::Instance => {
+            let plugin = table.get("instance").and_then(|i| i.get("plugin")).and_then(toml::Value::as_str).unwrap_or_default();
+            let id = table.get("instance").and_then(|i| i.get("id")).and_then(toml::Value::as_str).unwrap_or("example");
+            install_plugin(&th, plugin)?;
+            std::fs::write(th.home.instances_dir().join(format!("{id}.toml")), &body).unwrap();
+        }
+        TomlExample::Manifest => {
+            // A fragment completes the Python mock light's manifest, which an
+            // instance then uses, so the whole manifest is checked.
+            th.install_python_mock_light();
+            let path = th.home.plugin_dir("mock-light-python", "0.1.0").join("plugin.toml");
+            let mut manifest = read_toml(&path);
+            merge(&mut manifest, table);
+            std::fs::write(&path, toml::to_string(&manifest).unwrap()).unwrap();
+            std::fs::write(
+                th.home.instances_dir().join("example.toml"),
+                "schema_version = 1\n[instance]\nid = \"example\"\nplugin = \"mock-light-python\"\nversion = \"0.1.0\"\n",
+            )
+            .unwrap();
+        }
+    }
+    validate(&th)
+}
+
+/// DOC04: every TOML example in the user docs is accepted by the shipped
+/// config model, manifest model and plugin schemas.
+#[test]
+fn toml_examples_in_the_docs_are_valid() {
+    let keys = tempfile::tempdir().unwrap();
+    let out =
+        Command::new(env!("CARGO_BIN_EXE_portos")).args(["plugin", "keygen", "--out"]).arg(keys.path().join("docs.key")).output().unwrap();
+    assert!(out.status.success());
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let public_key = stdout.lines().find(|l| l.starts_with("ed25519:")).expect("keygen printed no public key").to_owned();
+
+    let blocks: Vec<Block> = fenced_blocks(&user_docs()).into_iter().filter(|b| b.info.split_whitespace().next() == Some("toml")).collect();
+    assert!(blocks.len() >= 8, "found only {} TOML examples; is the fence parser broken?", blocks.len());
+    let failures: Vec<String> =
+        blocks.iter().filter_map(|b| check_toml_example(b, &public_key).err().map(|e| format!("{}: {e}", b.at))).collect();
+    assert!(failures.is_empty(), "invalid TOML examples in the docs:\n{}", failures.join("\n\n"));
+}
+
+/// DOC04: JSON examples in the user docs are valid JSON.
+#[test]
+fn json_examples_in_the_docs_parse() {
+    let failures: Vec<String> = fenced_blocks(&user_docs())
+        .into_iter()
+        .filter(|b| b.info.split_whitespace().next() == Some("json"))
+        .filter_map(|b| serde_json::from_str::<serde_json::Value>(&b.body).err().map(|e| format!("{}: {e}", b.at)))
+        .collect();
+    assert!(failures.is_empty(), "invalid JSON examples in the docs:\n{}", failures.join("\n"));
+}
+
+/// Splits a documented command line into words, the way a POSIX shell
+/// would for the simple commands test blocks may use: words, single and
+/// double quotes, and a trailing `#` comment. Pipes, redirection,
+/// variables and command chaining are refused, so a tagged block never
+/// depends on a particular shell.
+fn shell_words(line: &str) -> Result<(Vec<String>, Option<String>), String> {
+    let mut words = vec![];
+    let mut word: Option<String> = None;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' | '"' => {
+                let w = word.get_or_insert_with(String::new);
+                loop {
+                    match chars.next() {
+                        Some(q) if q == c => break,
+                        Some('$' | '`') if c == '"' => return Err(format!("variables are not supported in test blocks: {line}")),
+                        Some(other) => w.push(other),
+                        None => return Err(format!("unclosed quote: {line}")),
+                    }
+                }
+            }
+            '#' if word.is_none() => return Ok((words, Some(chars.collect::<String>().trim().to_owned()))),
+            c if c.is_whitespace() => words.extend(word.take()),
+            '|' | '>' | '<' | ';' | '&' | '$' | '`' | '*' | '\\' => {
+                return Err(format!("`{c}` is not supported in test blocks; keep them to plain commands: {line}"));
+            }
+            c => word.get_or_insert_with(String::new).push(c),
+        }
+    }
+    words.extend(word);
+    Ok((words, None))
+}
+
+/// Runs one guide's tagged blocks in order, as a reader would, starting
+/// from an empty home and an empty working directory:
+///
+/// - `sh test`: each line runs the real `portos` with `PORTOS_HOME` set to
+///   the home and must exit 0. A trailing `# -> text` comment asserts that
+///   stdout contains `text` (runs of spaces compare equal).
+/// - `toml file=<path>`: written to `<path>` under the home, or merged into
+///   it when the file exists, as the guide tells the reader to.
+///
+/// The working directory holds the fixture plugin releases the guides
+/// install: `./computer-use` (the bundled plugin with its fake backend).
+fn run_walkthrough(blocks: &[&Block]) -> Result<usize, String> {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let work = dir.path().join("work");
+    install_plugin_release(&work.join("computer-use"));
+    let squash = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut commands = 0;
+    for block in blocks {
+        let mut info = block.info.split_whitespace();
+        match (info.next(), info.next()) {
+            (Some("sh"), Some("test")) => {
+                for line in block.body.lines() {
+                    let (words, comment) = shell_words(line).map_err(|e| format!("{}: {e}", block.at))?;
+                    let Some((program, args)) = words.split_first() else { continue };
+                    if program != "portos" {
+                        return Err(format!("{}: only `portos` commands can run in test blocks: {line}", block.at));
+                    }
+                    let out = Command::new(env!("CARGO_BIN_EXE_portos"))
+                        .args(args)
+                        .current_dir(&work)
+                        .env("PORTOS_HOME", &home)
+                        .env("PORTOS_LOG", "warn")
+                        .output()
+                        .unwrap();
+                    let stdout = String::from_utf8_lossy(&out.stdout);
+                    if !out.status.success() {
+                        return Err(format!(
+                            "{}: `{line}` exited with {}:\n{stdout}{}",
+                            block.at,
+                            out.status,
+                            String::from_utf8_lossy(&out.stderr)
+                        ));
+                    }
+                    if let Some(expected) = comment.as_deref().and_then(|c| c.strip_prefix("->"))
+                        && !squash(&stdout).contains(&squash(expected))
+                    {
+                        return Err(format!("{}: `{line}` should print `{}`, but printed:\n{stdout}", block.at, expected.trim()));
+                    }
+                    commands += 1;
+                }
+            }
+            (Some("toml"), Some(file)) if file.starts_with("file=") => {
+                let path = home.join(&file["file=".len()..]);
+                let table: toml::Table = toml::from_str(&block.body).map_err(|e| format!("{}: not valid TOML: {e}", block.at))?;
+                let mut content = if path.exists() { read_toml(&path) } else { toml::Table::new() };
+                merge(&mut content, table);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, toml::to_string(&content).unwrap()).unwrap();
+            }
+            _ => {}
+        }
+    }
+    Ok(commands)
+}
+
+/// The computer-use plugin as a release directory (`plugin.toml`,
+/// `config.schema.json`, `bin/`), as `portos plugin install --from` takes it.
+fn install_plugin_release(dir: &Path) {
+    let src = repo().join("crates/portos-computer-use/plugin");
+    std::fs::create_dir_all(dir.join("bin")).unwrap();
+    for f in ["plugin.toml", "config.schema.json"] {
+        std::fs::copy(src.join(f), dir.join(f)).unwrap();
+    }
+    let exe = format!("portos-computer-use-worker{}", std::env::consts::EXE_SUFFIX);
+    std::fs::copy(workspace_bin("portos-computer-use-worker"), dir.join("bin").join(exe)).unwrap();
+}
+
+/// DOC03: the guides' tagged walkthroughs run, from an empty home, with the
+/// documented commands and output.
+#[test]
+fn guide_walkthroughs_run() {
+    let mut failures = vec![];
+    let mut total = 0;
+    for file in user_docs() {
+        let blocks = fenced_blocks(std::slice::from_ref(&file));
+        let tagged: Vec<&Block> = blocks
+            .iter()
+            .filter(|b| {
+                let mut info = b.info.split_whitespace().skip(1);
+                info.any(|w| w == "test" || w.starts_with("file="))
+            })
+            .collect();
+        if tagged.is_empty() {
+            continue;
+        }
+        match run_walkthrough(&tagged) {
+            Ok(n) => total += n,
+            Err(e) => failures.push(e),
+        }
+    }
+    assert!(failures.is_empty(), "guide walkthroughs failed:\n{}", failures.join("\n\n"));
+    // The CLI guide's quickstart alone runs this many; fewer means a tag was lost.
+    assert!(total >= 7, "only {total} documented commands ran; are the `sh test` tags still there?");
+}
+
+#[test]
+fn shell_words_splits_like_a_shell_and_refuses_the_rest() {
+    let (words, comment) = shell_words(r#"portos devices control "Living room" brightness --body '{"brightness": 40}'  # -> ok"#).unwrap();
+    assert_eq!(words, ["portos", "devices", "control", "Living room", "brightness", "--body", r#"{"brightness": 40}"#]);
+    assert_eq!(comment.as_deref(), Some("-> ok"));
+    assert_eq!(shell_words("portos a#b").unwrap().0, ["portos", "a#b"]);
+    for bad in ["python pair.py | portos secrets set hue k", "portos x > out", "portos \"$HOME\"", "portos 'unclosed"] {
+        assert!(shell_words(bad).is_err(), "{bad}");
+    }
 }

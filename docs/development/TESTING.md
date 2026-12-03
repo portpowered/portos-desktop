@@ -35,7 +35,7 @@ Why build first: tests that spawn processes find binaries next to the test execu
 | Manual | `tests/python/test_philips_hue_physical.py` | Physical-bridge smoke test, skipped unless `PORTOS_HUE_BRIDGE` and `PORTOS_HUE_KEY` are set: every light is a valid route with readable attributes; with `PORTOS_HUE_LIGHT`, switches that light and restores it |
 | L3 Python SDK | `sdk/python/tests/test_protocol.py` | The SDK over real pipes: handshake, binding, typed errors, malformed and oversized frames, shutdown and EOF, the minimum Python version |
 | L2 process | `crates/portos/tests/no_orphans.rs` | F23: no worker outlives `portos stop`, a hard-killed daemon, or a one-shot command (the mock worker writes `worker.pid` in its data directory) |
-| Docs | `crates/portos/tests/docs.rs` | Every subcommand and exit code is in the CLI guide; `docs/reference/cli.md` matches `--help` (regenerate with `PORTOS_UPDATE_DOCS=1`); relative Markdown links resolve |
+| Docs | `crates/portos/tests/docs.rs` | Every subcommand and exit code is in the CLI guide; `docs/reference/cli.md` matches `--help` (regenerate with `PORTOS_UPDATE_DOCS=1`); relative Markdown links resolve; every TOML example in the user docs passes `portos config validate` and every JSON example parses (DOC04); tagged guide walkthroughs run (DOC03, see below) |
 | Docs | `crates/portos-config/tests/reference_docs.rs` | Every key of the config model, plugin manifest and computer-use settings is in `docs/reference/config.md` |
 
 Tests named `mNN_…` cover the run-mode scenarios M01–M06 in the architecture plan. When you implement an `Fxx` row from the test plan, put the ID in the test name or a comment so the matrix can be traced.
@@ -60,6 +60,22 @@ L3 covers the Python SDK with the system Python; the locked `uv` environment arr
 - **Every test gets its own `TestHome`.** Tests run in parallel, so never touch the user's real home or a fixed path.
 - **Process tests must not leak children.** Kill and wait on spawned processes, including on failure; the `Guard` in `run_modes.rs` does this.
 - **Assert outcomes, not log text.** Exit codes, JSON fields and error `data.type` / `data.reason` are the contract.
+
+## Testable docs
+
+`crates/portos/tests/docs.rs` checks the user docs: the README files and everything under `docs/guides`, `docs/reference` and `docs/development`. The plans are left out because their examples are proposals.
+
+- **TOML examples (DOC04).** Each ```` ```toml ```` block is checked by `portos config validate` in a fresh home:
+  - an instance file (it has `[instance]`) is checked with its plugin installed;
+  - a manifest fragment (`[runtime]`, `[permissions]` or `[plugin]`) is checked merged into the Python mock light's manifest;
+  - anything else is checked merged into `portos.toml`.
+
+  Blocks with `[mcp_servers]` belong to another program and are skipped. A documented `ed25519:...` placeholder is replaced with a real key. A guide that uses a new plugin needs a line in `install_plugin`.
+- **Walkthroughs (DOC03).** Tag the blocks a reader follows in order:
+  - ```` ```sh test ```` lines run the real `portos`, with `PORTOS_HOME` set to a fresh home, and must exit 0. End a line with `# -> text` to also require `text` in its output.
+  - ```` ```toml file=config/portos.toml ```` blocks are merged into that file in the home, or written if it does not exist yet.
+
+  The working directory holds `./computer-use`, a release of the bundled plugin. Test blocks may only contain plain `portos` commands: no pipes, variables or other programs. Leave untagged anything that needs a daemon, the network or hardware.
 
 ## Flaky tests
 

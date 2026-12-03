@@ -34,26 +34,26 @@ Only one runtime can own a home at a time. A second daemon for the same home exi
 
 ## Quickstart: from nothing to a controllable device
 
-```sh
+```sh test
 portos init                      # writes config/portos.toml and creates instances.d/
 ```
 
 Install a plugin from a directory that contains `plugin.toml` and its executable under `bin/`:
 
-```sh
+```sh test
 portos plugin install --from ./computer-use
 ```
 
 The runtime only loads plugins signed by a key you trust (see [Plugin signatures](#plugin-signatures)). For a plugin you built yourself, either sign it or opt in to unsigned plugins in `config/portos.toml`:
 
-```toml
+```toml file=config/portos.toml
 [plugins]
 allow_unsigned = true
 ```
 
 Create an instance, for example `config/instances.d/computer.toml`:
 
-```toml
+```toml file=config/instances.d/computer.toml
 schema_version = 1
 
 [instance]
@@ -68,9 +68,9 @@ allowed_apps = ["fixture-app"]
 
 Then check it and use it:
 
-```sh
-portos config validate           # Configuration is valid (1 instance).
-portos config plan               # start    computer
+```sh test
+portos config validate           # -> Configuration is valid (1 instance).
+portos config plan               # -> start    computer
 portos devices list
 portos devices show computer
 portos devices control computer computer-use start-session

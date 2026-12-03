@@ -87,8 +87,8 @@ The plan files live under `docs/` (moved from the repository root), which the RE
 
 1. **Same change.** A behaviour change and its docs change land in the same PR. Reviewers block PRs that change CLI flags, config, permissions, error codes or user-visible flows without docs.
 2. **Generated references are never hand-edited.** `make docs` regenerates them, and CI fails on drift. This follows the monolith's generated-docs practice.
-3. **Every command in a guide is executable.** Shell blocks tagged `test` in guides run in CI against a temporary home with fixture plugins and a mock gateway (test plan DOC03). Install guides run literally in the installation VMs (test plan §8a).
-4. **Every config example validates** against the shipped JSON Schema (DOC04).
+3. **Every command in a guide is executable.** Shell blocks tagged `test` in guides run in CI against a temporary home with fixture plugins and a mock gateway (test plan DOC03). Install guides run literally in the installation VMs (test plan §8a). *Implemented for development builds:* `sh test` and `toml file=<path>` blocks run as one walkthrough per guide from an empty home, and `# -> text` asserts output. See [TESTING.md](development/TESTING.md#testable-docs). The CLI quickstart is tagged. There is no mock gateway yet, because cloud commands are M3.
+4. **Every config example validates** against the shipped JSON Schema (DOC04). *Implemented:* every TOML example in the user docs passes `portos config validate` (config model, manifest model and the plugin's schema), and JSON examples must parse.
 5. **Links and style are checked.** Link checking uses `lychee`, as Echo does. Markdown lint uses the monolith's markdown linter conventions.
 6. **Screenshots are produced by the GUI test suite** for the release candidate, not captured by hand, so they match the shipped UI.
 7. **Versioning.** Docs are versioned per release (website shows latest stable, with an archive for the previous minor). Beta-only features carry a visible "beta" label.
