@@ -919,6 +919,7 @@ dependencies = [
  "portos-ipc-security",
  "portos-jsonrpc",
  "portos-plugin-sdk",
+ "portos-windows-desktop",
  "serde",
  "serde_json",
  "tokio",
@@ -1060,6 +1061,13 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-tungstenite",
+]
+
+[[package]]
+name = "portos-windows-desktop"
+version = "0.1.0"
+dependencies = [
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

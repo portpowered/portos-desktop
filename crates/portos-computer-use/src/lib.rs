@@ -9,19 +9,26 @@
 //! is a typed error that requires a fresh observation; input is never
 //! retried.
 //!
-//! The OS work sits behind [`ComputerBackend`]. This build ships the
-//! deterministic [`FakeBackend`]; native backends land in M2. In production
-//! the backend lives in the user-session helper and the worker reaches it
-//! through [`RemoteBackend`] (the helper protocol in [`remote`]), which the
-//! daemon connects via the user-session [`broker`].
+//! The OS work sits behind [`ComputerBackend`]. This build has the
+//! deterministic [`FakeBackend`] and, on Windows, the native backend
+//! (`native_windows`); [`LocalBackend`] picks one by the instance's
+//! `backend` setting. When the daemon runs in the user's session, its
+//! worker runs the backend in-process. When it does not, the backend lives
+//! in the user-session helper and the worker reaches it through
+//! [`RemoteBackend`] (the helper protocol in [`remote`]), which the daemon
+//! connects via the user-session [`broker`].
 //!
-//! Not yet: the native backends, and the consent prompt, session indicator
-//! and stop control of the computer-use contract.
+//! Not yet: native backends for macOS and Linux, UI Automation elements on
+//! Windows, and the consent prompt, session indicator and stop control of
+//! the computer-use contract.
 
 pub mod backend;
 pub mod broker;
 pub mod encode;
 pub mod fake;
+pub mod local;
+#[cfg(windows)]
+pub mod native_windows;
 pub mod remote;
 pub mod transport;
 
@@ -38,6 +45,7 @@ use serde_json::{Map, Value, json};
 pub use crate::backend::ComputerBackend;
 use crate::backend::{BackendError, BackendErrorKind, Button, Element, Input, Point, ValidatedAction, WindowRef};
 pub use crate::fake::FakeBackend;
+pub use crate::local::LocalBackend;
 pub use crate::remote::{RemoteBackend, serve_backend};
 
 pub const ROUTE_ID: &str = "computer";
@@ -614,15 +622,59 @@ fn uuid_like() -> String {
     format!("{a:016x}{:016x}", h.finish())
 }
 
+/// Makes the backend an instance's `backend` setting names.
+type MakeBackend<B> = Box<dyn Fn(&str) -> Option<B> + Send + Sync>;
+
+/// Where the plugin's backend comes from.
+enum Source<B> {
+    /// This backend, whatever the instance asks for must match it.
+    One(B),
+    /// The backend the instance's `backend` setting names, made at start.
+    Named { kinds: Vec<String>, make: MakeBackend<B> },
+}
+
 /// The plugin: one route, `computer`, with `snapshot` and `computer-use`.
 pub struct ComputerUsePlugin<B> {
-    backend: B,
+    source: Source<B>,
     engine: RwLock<Option<(Arc<Engine<B>>, String)>>,
 }
 
+impl ComputerUsePlugin<LocalBackend> {
+    /// The plugin with whichever in-process backend the instance names
+    /// (`backend = "native"`, the default, or `"fake"`).
+    #[must_use]
+    pub fn local() -> Self {
+        Self::named(LocalBackend::KINDS.iter().map(|k| (*k).to_owned()).collect(), LocalBackend::named)
+    }
+}
+
 impl<B: ComputerBackend + Clone> ComputerUsePlugin<B> {
+    /// The plugin with this backend; an instance must name its kind.
     pub fn new(backend: B) -> Self {
-        Self { backend, engine: RwLock::new(None) }
+        Self { source: Source::One(backend), engine: RwLock::new(None) }
+    }
+
+    /// The plugin with the backend `make` returns for the instance's
+    /// `backend` setting; `kinds` are the names it accepts.
+    pub fn named(kinds: Vec<String>, make: impl Fn(&str) -> Option<B> + Send + Sync + 'static) -> Self {
+        Self { source: Source::Named { kinds, make: Box::new(make) }, engine: RwLock::new(None) }
+    }
+
+    fn backend_for(&self, kind: &str) -> Result<B, RpcError> {
+        let (backend, available) = match &self.source {
+            Source::One(b) => {
+                let available = b.capabilities().kind;
+                ((available == kind).then(|| b.clone()), vec![available])
+            }
+            Source::Named { kinds, make } => (make(kind), kinds.clone()),
+        };
+        backend.ok_or_else(|| {
+            RpcError::new(
+                error_codes::UNSUPPORTED,
+                format!("backend {kind:?} is not available here (available: {}); see the computer-use guide", available.join(", ")),
+            )
+            .with_data("reason", json!("BACKEND_UNAVAILABLE"))
+        })
     }
 
     fn engine(&self) -> Result<(Arc<Engine<B>>, String), RpcError> {
@@ -637,19 +689,9 @@ impl<B: ComputerBackend + Clone> ComputerUsePlugin<B> {
 impl<B: ComputerBackend + Clone> Plugin for ComputerUsePlugin<B> {
     async fn start(&self, ctx: Context, params: InstanceStartParams) -> Result<(), RpcError> {
         let settings = Settings::from_config(&params.config);
-        let available = self.backend.capabilities().kind;
-        if settings.backend != available {
-            return Err(RpcError::new(
-                error_codes::UNSUPPORTED,
-                format!(
-                    "backend {:?} is not available in this build (available: {available:?}); native {} support lands in M2",
-                    settings.backend,
-                    std::env::consts::OS
-                ),
-            ));
-        }
+        let backend = self.backend_for(&settings.backend)?;
         let name = settings.name.clone();
-        let engine = Arc::new(Engine::new(self.backend.clone(), settings).with_host(ctx));
+        let engine = Arc::new(Engine::new(backend, settings).with_host(ctx));
         if let Ok(mut g) = self.engine.write() {
             *g = Some((engine, name));
         }

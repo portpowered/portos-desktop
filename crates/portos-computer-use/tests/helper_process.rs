@@ -117,11 +117,29 @@ async fn the_helper_exits_cleanly_when_the_worker_disconnects() {
 
 #[tokio::test]
 async fn the_backend_must_be_named() {
-    for args in [&[][..], &["--backend", "native"][..], &["--bogus"][..]] {
+    let refused: &[&[&str]] =
+        if cfg!(windows) { &[&[], &["--backend", "quartz"], &["--bogus"]] } else { &[&[], &["--backend", "native"], &["--bogus"]] };
+    for args in refused {
         let out = tokio::time::timeout(DEADLINE, spawn(args).wait_with_output()).await.unwrap().unwrap();
         assert_eq!(out.status.code(), Some(2), "{args:?}");
         assert!(String::from_utf8_lossy(&out.stderr).contains("usage"), "{args:?}");
     }
+}
+
+/// On Windows the helper serves the native backend, and says so.
+#[cfg(windows)]
+#[tokio::test]
+async fn the_helper_serves_the_native_backend_on_windows() {
+    use portos_computer_use::ComputerBackend;
+    let mut child = spawn(&["--backend", "native"]);
+    let (r, w) = (child.stdout.take().unwrap(), child.stdin.take().unwrap());
+    let remote = tokio::time::timeout(DEADLINE, RemoteBackend::connect_streams(r, w)).await.expect("hello in time");
+    let remote = remote.expect("the helper says hello");
+    assert_eq!(remote.capabilities().kind, "native");
+    assert!(!remote.capabilities().operations.iter().any(|o| o == "set-element-value"));
+    remote.close().await;
+    let status = tokio::time::timeout(DEADLINE, child.wait()).await.expect("helper exits on EOF").unwrap();
+    assert_eq!(status.code(), Some(0));
 }
 
 fn helper_identity(session: &str) -> PeerIdentity {

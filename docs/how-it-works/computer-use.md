@@ -2,7 +2,7 @@
 
 The computer-use plugin lets a program look at application windows on this computer and send them input: the CLI, an app embedding Port OS, a local MCP client, or Port OS Cloud. This page explains the rules it follows. The messages are listed under [policy in the CLI guide](../guides/cli.md#policy), the settings in the [configuration reference](../reference/config.md#computer-use-plugin-settings-config), and the errors under [computer use in the error reference](../reference/errors.md#computer-use).
 
-> **Status (development builds).** Only the deterministic `fake` backend exists: a fixture app with a counter button and a text field, drawn into a small PNG. Native backends for macOS, Windows and Linux are not built yet, so Port OS cannot see or control real applications. The rules below are implemented and tested against the fake, both in the worker and across the helper protocol.
+> **Status (development builds).** On Windows, the `native` backend sees and controls real windows: it lists them, captures them, and sends pointer and keyboard input. It has no accessibility tree yet, so observations carry no elements and element actions are not offered. There is no native backend for macOS or Linux yet. The deterministic `fake` backend (a fixture app with a counter button and a text field) runs everywhere, and the rules below are tested against it, both in the worker and across the helper protocol.
 
 ## The pieces
 
@@ -15,7 +15,7 @@ The computer-use plugin lets a program look at application windows on this compu
      v
   computer-use worker: the engine (sessions, allowlist, observations, input lock)
      |
-     +-- fake backend, in the worker                          <- what runs today
+     +-- native (Windows) or fake backend, in the worker       <- what runs today
      |
      +-- helper protocol -> broker (daemon) -> helper in the user's login session -> backend
                                                               <- built and tested, not started by the daemon
@@ -33,7 +33,7 @@ There is no consent prompt yet. Consent is what you configure:
 - `[mcp] allow_computer_use` (default off) offers computer use to local MCP clients.
 - Port OS Cloud needs three more settings; see [remote use](#remote-use).
 
-Operating-system permissions for screen capture and input arrive with the native backends; the fake reports both as granted. A visible indicator while a session is active, a local stop control, and ending sessions when the screen locks are planned, not built.
+Windows has no per-application permission for screen capture or input: the native backend can reach whatever the signed-in user's desktop shows, which is why `allowed_apps` matters. It reports both permissions as granted, as the fake does. macOS permissions arrive with its backend. A visible indicator while a session is active, a local stop control, and ending sessions when the screen locks are planned, not built.
 
 ## Sessions
 
@@ -49,6 +49,18 @@ Operating-system permissions for screen capture and input arrive with the native
 4. `"status": "executed"` means the input was applied, not that the application did what you wanted. Observe again to see what changed.
 
 `launch-application` and `focus-window` work only for allowed applications. Launching takes an application ID, never a path or arguments.
+
+## The Windows backend
+
+With `backend = "native"` on Windows, the worker controls the desktop of the user who started the daemon. A daemon you start yourself (`portos daemon`, or the per-user logon task from `portos service install`) runs in your desktop session, so this works without the helper.
+
+- **Applications and windows.** An application is a running program with a visible, titled top-level window; its ID is the executable's file name in lower case, such as `notepad.exe`. This is not a verified identity yet: any program with that file name matches, and Microsoft Store apps hosted by `ApplicationFrameHost.exe` share that ID. Window IDs are opaque and stop working when the window closes.
+- **Capture.** `observe` captures the window even when other windows cover it, without its invisible resize borders. Images are scaled down to fit 1280×800. A program that is not aware of the display's scaling is captured at its own size. Either way, positions are pixels in the image, and Port OS maps them to the screen. A minimized window cannot be observed: `focus-window` restores it.
+- **Geometry epoch.** Moving or resizing the window, or changing displays, makes earlier observations stale.
+- **Before input** the window is brought to the front and must be the foreground window, and for pointer input it must be the window under every position. If not, nothing is sent and the error asks you to observe again (`STALE_OBSERVATION`), or says Windows refused to bring it forward (`PERMISSION_DENIED`).
+- **Keys.** `press-key` takes names such as `ctrl+a`, `shift+Tab`, `Enter`, `Backspace`, `Delete`, arrows (`Left`, `Up`), `Home`, `End`, `PageUp`, `F1`–`F24`, letters and digits. `type-text` types Unicode text whatever the keyboard layout; line breaks are sent as Enter.
+- **Not built.** The accessibility tree (UI Automation), so element actions; and the input lock that Windows applies to elevated programs: input to a program running as administrator is silently dropped by Windows when the daemon is not elevated.
+- **Launching** opens the ID the way the Run dialog does, so `notepad.exe` starts Notepad. Only bare program names are accepted.
 
 ## Stale observations
 
@@ -96,7 +108,7 @@ A daemon that runs as a system service is not in the signed-in user's desktop se
 - One worker per helper. A restarted helper replaces an idle one; a helper that is in use cannot be replaced.
 - An attachment is used once. When either side hangs up, both links close and the helper must register again.
 
-**What runs today.** `portos-computer-use-helper --backend fake` serves the fake backend on stdio, and with `--session <id> --connect <endpoint>` it registers with a broker endpoint. The worker attaches through a broker when it is started with `PORTOS_COMPUTER_USE_BROKER` and `PORTOS_COMPUTER_USE_SESSION`. Tests run the whole chain across real processes. Not built yet: reading the peer's user and login session from the operating system, so the daemon does not open a broker endpoint or set those variables, and the worker runs the fake in-process. The helper's own consent and target checks are not built either.
+**What runs today.** `portos-computer-use-helper --backend fake` (or `--backend native` on Windows) serves that backend on stdio, and with `--session <id> --connect <endpoint>` it registers with a broker endpoint. The worker attaches through a broker when it is started with `PORTOS_COMPUTER_USE_BROKER` and `PORTOS_COMPUTER_USE_SESSION`. Tests run the whole chain across real processes. Not built yet: reading the peer's user and login session from the operating system, so the daemon does not open a broker endpoint or set those variables, and the worker runs its backend in-process. The helper's own consent and target checks are not built either.
 
 ## Remote use
 

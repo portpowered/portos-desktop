@@ -1,4 +1,4 @@
-//! Dependency-free encoders: uncompressed PNG, base64 and RFC 3339 time.
+//! Dependency-free encoders: PNG, base64 and RFC 3339 time.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -24,29 +24,17 @@ fn chunk(out: &mut Vec<u8>, kind: [u8; 4], data: &[u8]) {
     out.extend_from_slice(&crc32(&[&kind, data]).to_be_bytes());
 }
 
-/// Encodes 8-bit RGB pixels (`width * height * 3` bytes) as a PNG using
-/// stored (uncompressed) deflate blocks. Meant for small test images.
+/// Encodes 8-bit RGB pixels (`width * height * 3` bytes) as a PNG. Each row
+/// gets the PNG filter that leaves the smallest residuals, and the result is
+/// compressed with LZ77 and deflate's fixed Huffman codes: far from the best
+/// ratio, but screen captures (flat colours, repeated rows) shrink many
+/// times over without a compression dependency.
 #[must_use]
 pub fn png_rgb(width: u32, height: u32, rgb: &[u8]) -> Vec<u8> {
-    let row = width as usize * 3;
-    let mut raw = Vec::with_capacity((row + 1) * height as usize);
-    for y in 0..height as usize {
-        raw.push(0); // filter: none
-        raw.extend_from_slice(&rgb[y * row..(y + 1) * row]);
-    }
-    // zlib stream: header, stored blocks of at most 65535 bytes, adler32.
+    let raw = filter_rows(width as usize * 3, height as usize, rgb);
+    // zlib stream: header (deflate, 32 KiB window, check bits), data, adler32.
     let mut z = vec![0x78, 0x01];
-    let mut blocks = raw.chunks(65_535).peekable();
-    if blocks.peek().is_none() {
-        z.extend_from_slice(&[1, 0, 0, 0xFF, 0xFF]);
-    }
-    while let Some(b) = blocks.next() {
-        z.push(u8::from(blocks.peek().is_none()));
-        let len = u16::try_from(b.len()).unwrap_or(u16::MAX);
-        z.extend_from_slice(&len.to_le_bytes());
-        z.extend_from_slice(&(!len).to_le_bytes());
-        z.extend_from_slice(b);
-    }
+    deflate_fixed(&raw, &mut z);
     let (mut a, mut b) = (1u32, 0u32);
     for &x in &raw {
         a = (a + u32::from(x)) % 65_521;
@@ -63,6 +51,167 @@ pub fn png_rgb(width: u32, height: u32, rgb: &[u8]) -> Vec<u8> {
     chunk(&mut out, *b"IDAT", &z);
     chunk(&mut out, *b"IEND", &[]);
     out
+}
+
+/// The PNG filter bytes, each row prefixed with the filter (None, Sub, Up or
+/// Paeth) whose residuals have the smallest sum of magnitudes.
+fn filter_rows(row: usize, height: usize, rgb: &[u8]) -> Vec<u8> {
+    const TYPES: [u8; 4] = [0, 1, 2, 4];
+    let mut out = Vec::with_capacity((row + 1) * height);
+    let zero = vec![0u8; row];
+    let mut candidates = [vec![0u8; row], vec![0u8; row], vec![0u8; row], vec![0u8; row]];
+    for y in 0..height {
+        let cur = &rgb[y * row..(y + 1) * row];
+        let up = if y == 0 { &zero[..] } else { &rgb[(y - 1) * row..y * row] };
+        for i in 0..row {
+            let (a, c) = if i >= 3 { (cur[i - 3], up[i - 3]) } else { (0, 0) };
+            let b = up[i];
+            candidates[0][i] = cur[i];
+            candidates[1][i] = cur[i].wrapping_sub(a);
+            candidates[2][i] = cur[i].wrapping_sub(b);
+            candidates[3][i] = cur[i].wrapping_sub(paeth(a, b, c));
+        }
+        let cost = |v: &[u8]| v.iter().map(|x| u64::from(x.cast_signed().unsigned_abs())).sum::<u64>();
+        let best = candidates.iter().enumerate().map(|(i, v)| (cost(v), i)).min().map_or(0, |(_, i)| i);
+        out.push(TYPES[best]);
+        out.extend_from_slice(&candidates[best]);
+    }
+    out
+}
+
+fn paeth(a: u8, b: u8, c: u8) -> u8 {
+    let p = i16::from(a) + i16::from(b) - i16::from(c);
+    let (pa, pb, pc) = ((p - i16::from(a)).abs(), (p - i16::from(b)).abs(), (p - i16::from(c)).abs());
+    if pa <= pb && pa <= pc {
+        a
+    } else if pb <= pc {
+        b
+    } else {
+        c
+    }
+}
+
+/// Deflate's bit order: values least-significant bit first, Huffman codes
+/// most-significant bit first.
+struct BitWriter<'a> {
+    out: &'a mut Vec<u8>,
+    acc: u64,
+    n: u32,
+}
+
+impl BitWriter<'_> {
+    fn put(&mut self, value: u32, len: u32) {
+        self.acc |= u64::from(value) << self.n;
+        self.n += len;
+        while self.n >= 8 {
+            self.out.push(self.acc.to_le_bytes()[0]);
+            self.acc >>= 8;
+            self.n -= 8;
+        }
+    }
+
+    fn code(&mut self, code: u32, len: u32) {
+        self.put(code.reverse_bits() >> (32 - len), len);
+    }
+
+    /// A literal/length symbol in the fixed Huffman code (RFC 1951 §3.2.6).
+    fn symbol(&mut self, s: u32) {
+        match s {
+            0..=143 => self.code(0x30 + s, 8),
+            144..=255 => self.code(0x190 + s - 144, 9),
+            256..=279 => self.code(s - 256, 7),
+            _ => self.code(0xC0 + s - 280, 8),
+        }
+    }
+
+    fn finish(self) {
+        if self.n > 0 {
+            self.out.push(self.acc.to_le_bytes()[0]);
+        }
+    }
+}
+
+const LEN_BASE: [u32; 29] =
+    [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
+const LEN_EXTRA: [u32; 29] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
+const DIST_BASE: [u32; 30] = [
+    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385,
+    24577,
+];
+const DIST_EXTRA: [u32; 30] = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
+
+/// One final fixed-Huffman deflate block over `data`, with LZ77 matches
+/// found through a hash chain.
+fn deflate_fixed(data: &[u8], out: &mut Vec<u8>) {
+    const WINDOW: usize = 32_768;
+    const HASH_BITS: u32 = 15;
+    const MAX_CHAIN: usize = 16;
+    /// A match this long is taken without looking further.
+    const NICE: usize = 128;
+    const NONE: usize = usize::MAX;
+
+    fn hash(data: &[u8], i: usize) -> usize {
+        (u32::from_le_bytes([data[i], data[i + 1], data[i + 2], 0]).wrapping_mul(0x9E37_79B1) >> (32 - HASH_BITS)) as usize
+    }
+    fn insert(data: &[u8], i: usize, head: &mut [usize], prev: &mut [usize]) {
+        if i + 2 < data.len() {
+            let h = hash(data, i);
+            prev[i % WINDOW] = head[h];
+            head[h] = i;
+        }
+    }
+
+    let mut w = BitWriter { out, acc: 0, n: 0 };
+    w.put(1, 1); // final block
+    w.put(1, 2); // fixed Huffman codes
+    let n = data.len();
+    let mut head = vec![NONE; 1 << HASH_BITS];
+    let mut prev = vec![NONE; WINDOW];
+    let mut i = 0;
+    while i < n {
+        let (mut best_len, mut best_dist) = (0usize, 0usize);
+        if i + 2 < n {
+            let max_len = (n - i).min(258);
+            let mut cand = head[hash(data, i)];
+            let mut chain = 0;
+            while cand != NONE && i - cand <= WINDOW && chain < MAX_CHAIN {
+                if data[cand + best_len.min(max_len - 1)] == data[i + best_len.min(max_len - 1)] {
+                    let len = data[cand..cand + max_len].iter().zip(&data[i..i + max_len]).take_while(|(a, b)| a == b).count();
+                    if len > best_len {
+                        (best_len, best_dist) = (len, i - cand);
+                        if len >= NICE.min(max_len) {
+                            break;
+                        }
+                    }
+                }
+                let next = prev[cand % WINDOW];
+                if next == NONE || next >= cand {
+                    break;
+                }
+                cand = next;
+                chain += 1;
+            }
+        }
+        if best_len >= 3 {
+            let (len, dist) = (u32::try_from(best_len).unwrap_or(258), u32::try_from(best_dist).unwrap_or(1));
+            let li = LEN_BASE.partition_point(|&b| b <= len) - 1;
+            w.symbol(257 + u32::try_from(li).unwrap_or(0));
+            w.put(len - LEN_BASE[li], LEN_EXTRA[li]);
+            let di = DIST_BASE.partition_point(|&b| b <= dist) - 1;
+            w.code(u32::try_from(di).unwrap_or(0), 5);
+            w.put(dist - DIST_BASE[di], DIST_EXTRA[di]);
+            for k in i..i + best_len {
+                insert(data, k, &mut head, &mut prev);
+            }
+            i += best_len;
+        } else {
+            w.symbol(u32::from(data[i]));
+            insert(data, i, &mut head, &mut prev);
+            i += 1;
+        }
+    }
+    w.symbol(256);
+    w.finish();
 }
 
 #[must_use]
@@ -128,6 +277,112 @@ mod tests {
         assert_eq!(&p[..8], b"\x89PNG\r\n\x1a\n");
         assert_eq!(&p[12..16], b"IHDR");
         assert!(p.ends_with(&[0xAE, 0x42, 0x60, 0x82]));
+    }
+
+    /// Decodes the fixed-Huffman deflate this module writes (RFC 1951).
+    fn inflate_fixed(z: &[u8]) -> Vec<u8> {
+        let mut pos = 0usize;
+        let mut bit = || {
+            let b = (z[pos / 8] >> (pos % 8)) & 1;
+            pos += 1;
+            u32::from(b)
+        };
+        let bits = |n: u32, bit: &mut dyn FnMut() -> u32| (0..n).fold(0, |v, i| v | (bit() << i));
+        let mut out: Vec<u8> = Vec::new();
+        assert_eq!(bit(), 1, "one final block");
+        assert_eq!(bits(2, &mut bit), 1, "fixed Huffman codes");
+        loop {
+            let mut code = 0u32;
+            let mut sym = None;
+            for len in 1..=9 {
+                code = (code << 1) | bit();
+                sym = match (len, code) {
+                    (7, 0..=23) => Some(256 + code),
+                    (8, 0x30..=0xBF) => Some(code - 0x30),
+                    (8, 0xC0..=0xC7) => Some(280 + code - 0xC0),
+                    (9, 0x190..=0x1FF) => Some(144 + code - 0x190),
+                    _ => continue,
+                };
+                break;
+            }
+            let sym = sym.unwrap_or(u32::MAX);
+            match sym {
+                0..=255 => out.push(u8::try_from(sym).unwrap_or(0)),
+                256 => return out,
+                257..=285 => {
+                    let i = (sym - 257) as usize;
+                    let len = LEN_BASE[i] + bits(LEN_EXTRA[i], &mut bit);
+                    let d = (0..5).fold(0, |v, _| (v << 1) | bit()) as usize;
+                    let dist = (DIST_BASE[d] + bits(DIST_EXTRA[d], &mut bit)) as usize;
+                    for _ in 0..len {
+                        out.push(out[out.len() - dist]);
+                    }
+                }
+                _ => return Vec::new(),
+            }
+        }
+    }
+
+    /// The pixels of a PNG this module wrote, decoded and unfiltered.
+    fn decode(png: &[u8], width: usize, height: usize) -> Vec<u8> {
+        // Signature (8) and IHDR (25), then IDAT: length, type, zlib data.
+        let len = u32::from_be_bytes([png[33], png[34], png[35], png[36]]) as usize;
+        assert_eq!(&png[37..41], b"IDAT");
+        let zlib = &png[41..41 + len];
+        let raw = inflate_fixed(&zlib[2..zlib.len() - 4]);
+        let row = width * 3;
+        assert_eq!(raw.len(), (row + 1) * height);
+        let mut px = vec![0u8; row * height];
+        for y in 0..height {
+            let f = raw[y * (row + 1)];
+            for i in 0..row {
+                let x = raw[y * (row + 1) + 1 + i];
+                let a = if i >= 3 { px[y * row + i - 3] } else { 0 };
+                let b = if y > 0 { px[(y - 1) * row + i] } else { 0 };
+                let c = if i >= 3 && y > 0 { px[(y - 1) * row + i - 3] } else { 0 };
+                px[y * row + i] = x.wrapping_add(match f {
+                    0 => 0,
+                    1 => a,
+                    2 => b,
+                    4 => paeth(a, b, c),
+                    _ => return Vec::new(),
+                });
+            }
+        }
+        px
+    }
+
+    #[test]
+    fn png_round_trips_and_compresses_flat_images() {
+        // A screen-like image: flat panels, a gradient, and noise.
+        let (w, h) = (97usize, 61usize);
+        let mut seed = 12_345u32;
+        let mut px = Vec::with_capacity(w * h * 3);
+        for y in 0..h {
+            for x in 0..w {
+                let p = if y < 20 {
+                    [240, 240, 240]
+                } else if y < 40 {
+                    let v = u8::try_from(x * 2).unwrap_or(255);
+                    [v, v / 2, 255 - v]
+                } else {
+                    seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                    seed.to_be_bytes()[..3].try_into().unwrap_or([0; 3])
+                };
+                px.extend_from_slice(&p);
+            }
+        }
+        let png = png_rgb(97, 61, &px);
+        assert_eq!(decode(&png, w, h), px);
+
+        let flat = vec![200u8; 640 * 400 * 3];
+        let png = png_rgb(640, 400, &flat);
+        assert_eq!(decode(&png, 640, 400), flat);
+        assert!(png.len() < flat.len() / 100, "{} bytes", png.len());
+
+        // Empty and one-pixel images are valid too.
+        assert_eq!(decode(&png_rgb(1, 1, &[1, 2, 3]), 1, 1), vec![1, 2, 3]);
+        assert_eq!(decode(&png_rgb(0, 0, &[]), 0, 0), Vec::<u8>::new());
     }
 
     #[test]

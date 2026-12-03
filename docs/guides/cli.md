@@ -15,7 +15,7 @@ cargo build --workspace --release
 
 To make the standalone archive that releases will publish, run `python scripts/package.py` after the build; the [archive install guide](install-cli-archive.md) installs it. It writes `dist/portos-<version>-<platform>.zip` on Windows, or `.tar.gz` elsewhere, and records its checksum in `dist/SHA256SUMS`; `python scripts/package.py --verify dist` checks every archive there against that file. The archive holds `portos` and, under `plugins/computer-use/`, the bundled plugin, ready for `portos plugin install --from`. It is unsigned, so plugins from it load only with `allow_unsigned = true`, as below.
 
-The build also produces `portos-computer-use-helper`. Until the native user-session helper ships, it serves only the fake backend (`--backend fake`, optionally registering a login session with the broker via `--session`) and is used by tests.
+The build also produces `portos-computer-use-helper`. Until the user-session helper ships, it serves a backend on stdio (`--backend fake`, or `--backend native` on Windows, optionally registering a login session with the broker via `--session`) and is used by tests. The daemon's computer-use worker does not need it: it runs the backend itself.
 
 ## The home directory
 

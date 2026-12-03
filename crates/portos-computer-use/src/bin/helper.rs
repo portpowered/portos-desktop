@@ -1,15 +1,16 @@
 //! The computer-use helper: serves a backend to the worker using the helper
 //! protocol (`portos_computer_use::remote`).
 //!
-//! - `--backend fake`: serves the deterministic fake backend on stdio.
-//! - `--backend fake --session <id>`: first registers that login session
+//! - `--backend <name>`: serves that backend on stdio: `native` (Windows
+//!   only so far) or `fake`, the deterministic fake.
+//! - `--backend <name> --session <id>`: first registers that login session
 //!   with a user-session broker (`portos_computer_use::broker`) on stdio.
-//! - `--backend fake --session <id> --connect <endpoint>`: dials the
+//! - `--backend <name> --session <id> --connect <endpoint>`: dials the
 //!   daemon's broker endpoint instead of using stdio.
 //!
-//! The test suites use all three across real process boundaries. Native
-//! backends and the helper's own consent checks land with the native
-//! helper. The backend must be named explicitly, so a build can never
+//! The test suites use all three with the fake across real process
+//! boundaries. The helper's own consent checks land with the consent
+//! prompt. The backend must be named explicitly, so a build can never
 //! quietly serve the fake as if it were the real desktop.
 //!
 //! Exit codes: 0 when the worker disconnects, 1 when the broker cannot be
@@ -17,9 +18,9 @@
 
 use std::process::ExitCode;
 
-use portos_computer_use::{FakeBackend, broker, serve_backend};
+use portos_computer_use::{LocalBackend, broker, serve_backend};
 
-const USAGE: &str = "usage: portos-computer-use-helper --backend fake [--session <login-session> [--connect <broker-endpoint>]]";
+const USAGE: &str = "usage: portos-computer-use-helper --backend <native|fake> [--session <login-session> [--connect <broker-endpoint>]]";
 
 fn usage() -> ExitCode {
     eprintln!("{USAGE}");
@@ -41,15 +42,15 @@ async fn main() -> ExitCode {
         }
         _ => return usage(),
     };
-    if backend != "fake" {
-        eprintln!("portos-computer-use-helper: unknown backend {backend:?}; this build has: fake");
+    let Some(backend) = LocalBackend::named(&backend) else {
+        eprintln!("portos-computer-use-helper: unknown backend {backend:?}; this build has: {}", LocalBackend::KINDS.join(", "));
         return usage();
-    }
+    };
     let stdio = || tokio::io::join(tokio::io::stdin(), tokio::io::stdout());
     let peer = match (session, endpoint) {
         (None, _) => {
             let (r, w) = tokio::io::split(stdio());
-            serve_backend(FakeBackend::default(), r, w)
+            serve_backend(backend, r, w)
         }
         (Some(session), endpoint) => {
             let registered = match &endpoint {
@@ -59,7 +60,7 @@ async fn main() -> ExitCode {
             match registered {
                 Ok((_, link)) => {
                     let (r, w) = tokio::io::split(link);
-                    serve_backend(FakeBackend::default(), r, w)
+                    serve_backend(backend, r, w)
                 }
                 Err(e) => {
                     eprintln!("portos-computer-use-helper: the broker refused session {session}: {}", e.message);

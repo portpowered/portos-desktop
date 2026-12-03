@@ -1,0 +1,747 @@
+//! The Win32 calls behind the crate's API. Each `unsafe` block makes one
+//! call or one pointer access and says why it is sound.
+//!
+//! Window handles are plain numbers here ([`WindowHandle`]). That is sound:
+//! user32 validates every `HWND` it is given, so a handle whose window has
+//! closed (or a number that never was one) makes a call fail, not misbehave.
+//! GDI objects and process handles, which are not validated that way, are
+//! owned by guards that release them exactly once.
+
+use std::ffi::c_void;
+use std::io;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::PathBuf;
+use std::ptr;
+
+use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
+use windows_sys::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
+    DeleteObject, GetDC, GetDIBits, HBITMAP, HDC, HGDIOBJ, MONITOR_DEFAULTTONEAREST, MonitorFromWindow, ReleaseDC, SRCCOPY, SelectObject,
+};
+use windows_sys::Win32::Storage::Xps::PrintWindow;
+use windows_sys::Win32::System::StationsAndDesktops::{CloseDesktop, DESKTOP_READOBJECTS, OpenInputDesktop};
+use windows_sys::Win32::System::Threading::{
+    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+};
+use windows_sys::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI, SetProcessDpiAwarenessContext,
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC,
+    MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
+    MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL,
+    MOUSEINPUT, MapVirtualKeyW, SendInput,
+};
+use windows_sys::Win32::UI::Shell::ShellExecuteW;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GA_ROOT, GWL_EXSTYLE, GetAncestor, GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect,
+    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, PW_RENDERFULLCONTENT,
+    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow,
+    ShowWindow, WHEEL_DELTA, WS_EX_TOOLWINDOW, WindowFromPoint,
+};
+
+use crate::keys::Key;
+
+/// A top-level window, by its `HWND`'s value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct WindowHandle(pub isize);
+
+impl WindowHandle {
+    fn hwnd(self) -> HWND {
+        self.0 as HWND
+    }
+}
+
+/// A rectangle in physical screen pixels (virtual-desktop coordinates).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScreenRect {
+    pub left: i32,
+    pub top: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl ScreenRect {
+    fn from_rect(r: RECT) -> Option<Self> {
+        let width = u32::try_from(r.right.checked_sub(r.left)?).ok().filter(|w| *w > 0)?;
+        let height = u32::try_from(r.bottom.checked_sub(r.top)?).ok().filter(|h| *h > 0)?;
+        Some(Self { left: r.left, top: r.top, width, height })
+    }
+}
+
+/// A visible top-level window and the process behind it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TopWindow {
+    pub handle: WindowHandle,
+    pub pid: u32,
+    pub title: String,
+    /// The process's executable, when this user may query it (an elevated
+    /// process's is still readable; a protected one's may not be).
+    pub exe: Option<PathBuf>,
+    /// The visible frame, without the invisible resize borders.
+    pub rect: ScreenRect,
+    pub minimized: bool,
+}
+
+/// An image, row-major, three bytes (R, G, B) per pixel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pixels {
+    pub width: u32,
+    pub height: u32,
+    pub rgb: Vec<u8>,
+}
+
+/// A mouse button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Button {
+    Left,
+    Right,
+    Middle,
+}
+
+fn last_error() -> io::Error {
+    io::Error::last_os_error()
+}
+
+/// Makes this process per-monitor DPI aware, so window rectangles, captures
+/// and input coordinates are all in physical pixels. Call it once, before
+/// anything else here; it is false if the awareness was already set.
+pub fn make_dpi_aware() -> bool {
+    // SAFETY: takes a predefined context value; no pointers.
+    unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) != 0 }
+}
+
+/// Every visible, titled top-level window that is not cloaked (on another
+/// virtual desktop, or a suspended store app) and not a tool window, in
+/// z-order from the front.
+pub fn top_level_windows() -> io::Result<Vec<TopWindow>> {
+    let mut handles: Vec<isize> = Vec::new();
+    // SAFETY: `collect` only pushes onto the Vec that `lparam` points at,
+    // which outlives the call and is not otherwise touched meanwhile;
+    // EnumWindows calls it synchronously on this thread.
+    if unsafe { EnumWindows(Some(collect), (&raw mut handles) as LPARAM) } == 0 {
+        return Err(last_error());
+    }
+    Ok(handles.into_iter().filter_map(|h| window_info(WindowHandle(h))).collect())
+}
+
+/// `EnumWindows`' callback: adds each handle to the `Vec<isize>` at `lparam`.
+unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> windows_sys::core::BOOL {
+    let handles = lparam as *mut Vec<isize>;
+    // SAFETY: `top_level_windows` passes a pointer to a live Vec that only
+    // this callback uses while EnumWindows runs.
+    unsafe { (*handles).push(hwnd as isize) };
+    1
+}
+
+/// The window behind `handle`, if it still exists and is one that
+/// [`top_level_windows`] would list.
+#[must_use]
+pub fn window_info(handle: WindowHandle) -> Option<TopWindow> {
+    let hwnd = handle.hwnd();
+    // SAFETY: user32 validates the handle (module docs).
+    if unsafe { IsWindow(hwnd) } == 0 {
+        return None;
+    }
+    // SAFETY: as above.
+    if unsafe { IsWindowVisible(hwnd) } == 0 || is_cloaked(hwnd) {
+        return None;
+    }
+    // SAFETY: as above; GWL_EXSTYLE is a valid index for every window.
+    let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) };
+    if ex_style.cast_unsigned() & WS_EX_TOOLWINDOW as usize != 0 {
+        return None;
+    }
+    let title = window_title(hwnd);
+    if title.trim().is_empty() {
+        return None;
+    }
+    let mut pid = 0u32;
+    // SAFETY: as above; `pid` is a valid place.
+    unsafe { GetWindowThreadProcessId(hwnd, &raw mut pid) };
+    let rect = frame_rect(hwnd)?;
+    // SAFETY: as above.
+    let minimized = unsafe { IsIconic(hwnd) } != 0;
+    Some(TopWindow { handle, pid, title, exe: process_exe(pid), rect, minimized })
+}
+
+fn is_cloaked(hwnd: HWND) -> bool {
+    let mut cloaked = 0u32;
+    // SAFETY: `cloaked` is writable for the 4 bytes DWMWA_CLOAKED writes.
+    let hr = unsafe { DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED as u32, (&raw mut cloaked).cast::<c_void>(), 4) };
+    hr == 0 && cloaked != 0
+}
+
+fn window_title(hwnd: HWND) -> String {
+    // SAFETY: user32 validates the handle.
+    let len = unsafe { GetWindowTextLengthW(hwnd) };
+    let Ok(len) = usize::try_from(len) else { return String::new() };
+    if len == 0 {
+        return String::new();
+    }
+    let mut buf = vec![0u16; len + 1];
+    let cap = i32::try_from(buf.len()).unwrap_or(i32::MAX);
+    // SAFETY: `buf` is writable for `cap` units, which the call respects
+    // (it writes at most cap - 1 characters and a NUL).
+    let n = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), cap) };
+    let n = usize::try_from(n).unwrap_or(0).min(len);
+    String::from_utf16_lossy(&buf[..n])
+}
+
+/// The window's visible frame: DWM's extended frame bounds, which leave out
+/// the invisible resize borders, or the window rectangle without DWM.
+fn frame_rect(hwnd: HWND) -> Option<ScreenRect> {
+    let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    let size = u32::try_from(size_of::<RECT>()).ok()?;
+    // SAFETY: `r` is writable for `size` bytes, which the call respects.
+    let hr = unsafe { DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS as u32, (&raw mut r).cast::<c_void>(), size) };
+    if hr == 0
+        && let Some(rect) = ScreenRect::from_rect(r)
+    {
+        return Some(rect);
+    }
+    window_rect(hwnd)
+}
+
+fn window_rect(hwnd: HWND) -> Option<ScreenRect> {
+    let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    // SAFETY: user32 validates the handle; `r` is a valid place.
+    if unsafe { GetWindowRect(hwnd, &raw mut r) } == 0 {
+        return None;
+    }
+    ScreenRect::from_rect(r)
+}
+
+/// The executable of process `pid`, if this user may query it.
+#[must_use]
+pub fn process_exe(pid: u32) -> Option<PathBuf> {
+    // SAFETY: no pointers; a failure returns null, checked below.
+    let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if raw.is_null() {
+        return None;
+    }
+    // SAFETY: OpenProcess succeeded, so `raw` is an open handle nothing else
+    // owns or closes.
+    let process = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let mut buf = vec![0u16; 32_768];
+    let mut len = u32::try_from(buf.len()).ok()?;
+    // SAFETY: `buf` is writable for `len` units; `len` is a valid place and
+    // receives the length written (without the NUL).
+    if unsafe { QueryFullProcessImageNameW(process.as_raw_handle(), PROCESS_NAME_WIN32, buf.as_mut_ptr(), &raw mut len) } == 0 {
+        return None;
+    }
+    buf.truncate(usize::try_from(len).ok()?);
+    Some(PathBuf::from(String::from_utf16_lossy(&buf)))
+}
+
+/// The foreground window's top-level ancestor, if there is one.
+#[must_use]
+pub fn foreground() -> Option<WindowHandle> {
+    // SAFETY: no arguments.
+    let hwnd = unsafe { GetForegroundWindow() };
+    root(hwnd)
+}
+
+/// The top-level window at a screen point, if any.
+#[must_use]
+pub fn root_at(x: i32, y: i32) -> Option<WindowHandle> {
+    // SAFETY: takes a point by value.
+    let hwnd = unsafe { WindowFromPoint(POINT { x, y }) };
+    root(hwnd)
+}
+
+fn root(hwnd: HWND) -> Option<WindowHandle> {
+    if hwnd.is_null() {
+        return None;
+    }
+    // SAFETY: user32 validates the handle.
+    let top = unsafe { GetAncestor(hwnd, GA_ROOT) };
+    (!top.is_null()).then_some(WindowHandle(top as isize))
+}
+
+/// Restores `handle` if it is minimized and asks Windows to bring it to the
+/// front. True when it is the foreground window afterwards; Windows may
+/// refuse (focus-stealing prevention), which the caller must check.
+pub fn focus(handle: WindowHandle) -> io::Result<bool> {
+    let hwnd = handle.hwnd();
+    // SAFETY: user32 validates the handle.
+    if unsafe { IsWindow(hwnd) } == 0 {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "the window has closed"));
+    }
+    if foreground() == Some(handle) {
+        return Ok(true);
+    }
+    // SAFETY: as above.
+    if unsafe { IsIconic(hwnd) } != 0 {
+        // SAFETY: as above. The return value is the previous visibility, not
+        // an error.
+        unsafe { ShowWindow(hwnd, SW_RESTORE) };
+    }
+    // Windows lets the process that sent the last input event set the
+    // foreground window. A zero-length relative mouse move is such an event
+    // and changes nothing on screen.
+    send(&[mouse(0, 0, MOUSEEVENTF_MOVE, 0)])?;
+    // SAFETY: as above. Failure is reported through the check below.
+    unsafe { SetForegroundWindow(hwnd) };
+    Ok(foreground() == Some(handle))
+}
+
+/// The bounds of the virtual screen (every monitor).
+#[must_use]
+pub fn virtual_screen() -> ScreenRect {
+    // SAFETY: each takes a metric index; no pointers.
+    let left = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
+    // SAFETY: as above.
+    let top = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
+    // SAFETY: as above.
+    let width = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) };
+    // SAFETY: as above.
+    let height = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) };
+    ScreenRect { left, top, width: u32::try_from(width).unwrap_or(0), height: u32::try_from(height).unwrap_or(0) }
+}
+
+/// Whether the input desktop is the user's (false while the session is
+/// locked, at the sign-in screen or a UAC prompt, or disconnected).
+#[must_use]
+pub fn input_desktop_available() -> bool {
+    // SAFETY: no pointers; a failure returns null.
+    let desk = unsafe { OpenInputDesktop(0, 0, DESKTOP_READOBJECTS) };
+    if desk.is_null() {
+        return false;
+    }
+    // SAFETY: `desk` was just opened and is closed once, here.
+    unsafe { CloseDesktop(desk) };
+    true
+}
+
+/// Opens `program` the way the Run dialog would (`notepad.exe`, or a name
+/// registered under App Paths). The caller decides what may be launched.
+pub fn launch(program: &str) -> io::Result<()> {
+    let file: Vec<u16> = program.encode_utf16().chain([0]).collect();
+    let verb: Vec<u16> = "open".encode_utf16().chain([0]).collect();
+    // SAFETY: both strings are NUL-terminated and outlive the call; the
+    // optional parameters are null.
+    let result = unsafe { ShellExecuteW(ptr::null_mut(), verb.as_ptr(), file.as_ptr(), ptr::null(), ptr::null(), SW_SHOWNORMAL) };
+    // ShellExecute reports success as a value above 32.
+    if result as isize > 32 { Ok(()) } else { Err(io::Error::new(io::ErrorKind::NotFound, format!("Windows could not open {program}"))) }
+}
+
+// --- Capture ---------------------------------------------------------------
+
+/// A device context from `GetDC(NULL)`, released on drop.
+struct ScreenDc(HDC);
+
+impl ScreenDc {
+    fn get() -> io::Result<Self> {
+        // SAFETY: a null window asks for the whole screen's DC.
+        let dc = unsafe { GetDC(ptr::null_mut()) };
+        if dc.is_null() { Err(io::Error::other("no screen device context")) } else { Ok(Self(dc)) }
+    }
+}
+
+impl Drop for ScreenDc {
+    fn drop(&mut self) {
+        // SAFETY: `self.0` came from GetDC(NULL) and is released once.
+        unsafe { ReleaseDC(ptr::null_mut(), self.0) };
+    }
+}
+
+/// A memory DC with a bitmap selected into it; both are released on drop.
+struct Canvas {
+    dc: HDC,
+    bitmap: HBITMAP,
+    previous: HGDIOBJ,
+    width: i32,
+    height: i32,
+}
+
+impl Canvas {
+    fn new(screen: &ScreenDc, width: u32, height: u32) -> io::Result<Self> {
+        let w = i32::try_from(width).map_err(io::Error::other)?;
+        let h = i32::try_from(height).map_err(io::Error::other)?;
+        // SAFETY: `screen.0` is a live DC.
+        let dc = unsafe { CreateCompatibleDC(screen.0) };
+        if dc.is_null() {
+            return Err(io::Error::other("could not create a memory device context"));
+        }
+        // SAFETY: as above.
+        let bitmap = unsafe { CreateCompatibleBitmap(screen.0, w, h) };
+        if bitmap.is_null() {
+            // SAFETY: `dc` was just created and is deleted once, here.
+            unsafe { DeleteDC(dc) };
+            return Err(io::Error::other("could not create a bitmap (out of memory?)"));
+        }
+        // SAFETY: both are live; the previous object is restored on drop.
+        let previous = unsafe { SelectObject(dc, bitmap) };
+        Ok(Self { dc, bitmap, previous, width: w, height: h })
+    }
+
+    /// The bitmap's pixels as RGB. Deselects the bitmap first, as `GetDIBits`
+    /// requires.
+    fn pixels(mut self) -> io::Result<Pixels> {
+        self.deselect();
+        let width = u32::try_from(self.width).map_err(io::Error::other)?;
+        let height = u32::try_from(self.height).map_err(io::Error::other)?;
+        let mut bgra = vec![0u8; width as usize * height as usize * 4];
+        let mut info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: u32::try_from(size_of::<BITMAPINFOHEADER>()).map_err(io::Error::other)?,
+                biWidth: self.width,
+                // Negative: rows top-down.
+                biHeight: -self.height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        // SAFETY: `bgra` holds width × height 32-bit pixels, exactly what
+        // the header asks for; the bitmap is not selected into any DC.
+        let rows = unsafe { GetDIBits(self.dc, self.bitmap, 0, height, bgra.as_mut_ptr().cast::<c_void>(), &raw mut info, DIB_RGB_COLORS) };
+        if rows != self.height {
+            return Err(io::Error::other("could not read the captured pixels"));
+        }
+        let rgb = bgra.as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0]]).collect();
+        Ok(Pixels { width, height, rgb })
+    }
+
+    fn deselect(&mut self) {
+        if !self.previous.is_null() {
+            // SAFETY: restores the object the DC had before `new` selected
+            // the bitmap; both are live.
+            unsafe { SelectObject(self.dc, self.previous) };
+            self.previous = ptr::null_mut();
+        }
+    }
+}
+
+impl Drop for Canvas {
+    fn drop(&mut self) {
+        self.deselect();
+        // SAFETY: created in `new`, no longer selected, deleted once.
+        unsafe { DeleteObject(self.bitmap) };
+        // SAFETY: created in `new`, deleted once.
+        unsafe { DeleteDC(self.dc) };
+    }
+}
+
+/// Captures a window as it would look in front, even if it is covered,
+/// cropped to its visible frame. Returns the frame, in screen pixels, and
+/// its image.
+///
+/// A window that is not aware of its monitor's DPI (Windows scales it up on
+/// screen) renders at its own, smaller scale: its image is then smaller
+/// than the frame, and each image pixel stands for a block of screen
+/// pixels. Callers map image coordinates to the frame proportionally.
+pub fn capture_window(handle: WindowHandle) -> io::Result<(ScreenRect, Pixels)> {
+    let hwnd = handle.hwnd();
+    let whole = window_rect(hwnd).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "the window has closed or has no size"))?;
+    let frame = frame_rect(hwnd).unwrap_or(whole);
+    let screen = ScreenDc::get()?;
+    let canvas = Canvas::new(&screen, whole.width, whole.height)?;
+    // SAFETY: user32 validates the handle; `canvas.dc` is a live memory DC
+    // with a bitmap of the window's size selected.
+    if unsafe { PrintWindow(hwnd, canvas.dc, PW_RENDERFULLCONTENT) } == 0 {
+        return Err(io::Error::other("Windows could not render the window"));
+    }
+    let pixels = canvas.pixels()?;
+    let part = rendered(whole, frame, window_dpi(hwnd), monitor_dpi(hwnd));
+    Ok((frame, crop(&pixels, whole, part)))
+}
+
+/// Where `frame` is in the image `PrintWindow` rendered of `whole`: the
+/// same place, unless the window's DPI differs from its monitor's, in which
+/// case the window rendered at its own scale into the image's top-left.
+fn rendered(whole: ScreenRect, frame: ScreenRect, window_dpi: u32, monitor_dpi: u32) -> ScreenRect {
+    if window_dpi == 0 || monitor_dpi == 0 || window_dpi == monitor_dpi {
+        return frame;
+    }
+    let scale = |v: i64| v * i64::from(window_dpi) / i64::from(monitor_dpi);
+    let size = |v: u32| u32::try_from(scale(i64::from(v))).unwrap_or(0).max(1);
+    let offset = |v: i32, origin: i32| origin.saturating_add(i32::try_from(scale(i64::from(v) - i64::from(origin))).unwrap_or(0));
+    ScreenRect {
+        left: offset(frame.left, whole.left),
+        top: offset(frame.top, whole.top),
+        width: size(frame.width),
+        height: size(frame.height),
+    }
+}
+
+/// The DPI the window renders at (96 for a DPI-unaware window).
+fn window_dpi(hwnd: HWND) -> u32 {
+    // SAFETY: user32 validates the handle; 0 on failure.
+    unsafe { GetDpiForWindow(hwnd) }
+}
+
+/// The effective DPI of the monitor the window is mostly on.
+fn monitor_dpi(hwnd: HWND) -> u32 {
+    // SAFETY: user32 validates the handle; NEAREST always yields a monitor.
+    let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    let (mut x, mut y) = (0u32, 0u32);
+    // SAFETY: `x` and `y` are valid places; the monitor handle is from the
+    // call above.
+    let hr = unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &raw mut x, &raw mut y) };
+    if hr == 0 { x } else { 0 }
+}
+
+/// Captures the whole virtual screen as it is shown.
+pub fn capture_screen() -> io::Result<(ScreenRect, Pixels)> {
+    let area = virtual_screen();
+    let screen = ScreenDc::get()?;
+    let canvas = Canvas::new(&screen, area.width, area.height)?;
+    // SAFETY: both DCs are live; the destination bitmap is the area's size.
+    let ok = unsafe { BitBlt(canvas.dc, 0, 0, canvas.width, canvas.height, screen.0, area.left, area.top, SRCCOPY | CAPTUREBLT) };
+    if ok == 0 {
+        return Err(last_error());
+    }
+    Ok((area, canvas.pixels()?))
+}
+
+/// The part of `pixels` (which covers `whole`) inside `part`.
+fn crop(pixels: &Pixels, whole: ScreenRect, part: ScreenRect) -> Pixels {
+    let x0 = u32::try_from(part.left - whole.left).unwrap_or(0).min(pixels.width);
+    let y0 = u32::try_from(part.top - whole.top).unwrap_or(0).min(pixels.height);
+    let width = part.width.min(pixels.width - x0);
+    let height = part.height.min(pixels.height - y0);
+    if (x0, y0, width, height) == (0, 0, pixels.width, pixels.height) {
+        return pixels.clone();
+    }
+    let stride = pixels.width as usize * 3;
+    let mut rgb = Vec::with_capacity(width as usize * height as usize * 3);
+    for y in y0..y0 + height {
+        let start = y as usize * stride + x0 as usize * 3;
+        rgb.extend_from_slice(&pixels.rgb[start..start + width as usize * 3]);
+    }
+    Pixels { width, height, rgb }
+}
+
+// --- Input -----------------------------------------------------------------
+
+fn mouse(dx: i32, dy: i32, flags: MOUSE_EVENT_FLAGS, data: u32) -> INPUT {
+    INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 { mi: MOUSEINPUT { dx, dy, mouseData: data, dwFlags: flags, time: 0, dwExtraInfo: 0 } },
+    }
+}
+
+fn keyboard(vk: u16, scan: u16, flags: u32) -> INPUT {
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, wScan: scan, dwFlags: flags, time: 0, dwExtraInfo: 0 } },
+    }
+}
+
+fn send(inputs: &[INPUT]) -> io::Result<()> {
+    if inputs.is_empty() {
+        return Ok(());
+    }
+    let count = u32::try_from(inputs.len()).map_err(io::Error::other)?;
+    let size = i32::try_from(size_of::<INPUT>()).map_err(io::Error::other)?;
+    // SAFETY: `inputs` holds `count` initialised INPUTs of `size` bytes.
+    let sent = unsafe { SendInput(count, inputs.as_ptr(), size) };
+    if sent == count {
+        Ok(())
+    } else if sent == 0 {
+        // Nothing went in: input is blocked (a secure desktop, or another
+        // program holding it).
+        Err(io::Error::new(io::ErrorKind::PermissionDenied, "Windows blocked the input"))
+    } else {
+        Err(io::Error::other(format!("Windows accepted only {sent} of {count} input events")))
+    }
+}
+
+/// A move to screen point (x, y), in `SendInput`'s absolute coordinates
+/// (0..=65535 across the virtual screen).
+fn move_input(x: i32, y: i32) -> INPUT {
+    let area = virtual_screen();
+    let scale = |v: i32, origin: i32, extent: u32| -> i32 {
+        let span = i64::from(extent.max(2) - 1);
+        let n = (i64::from(v) - i64::from(origin)).clamp(0, span) * 65_535 / span;
+        i32::try_from(n).unwrap_or(65_535)
+    };
+    mouse(
+        scale(x, area.left, area.width),
+        scale(y, area.top, area.height),
+        MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+        0,
+    )
+}
+
+fn button_flags(button: Button) -> (MOUSE_EVENT_FLAGS, MOUSE_EVENT_FLAGS) {
+    match button {
+        Button::Left => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+        Button::Right => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+        Button::Middle => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
+    }
+}
+
+/// Moves the pointer to a screen point.
+pub fn move_to(x: i32, y: i32) -> io::Result<()> {
+    send(&[move_input(x, y)])
+}
+
+/// Moves to a screen point and clicks `count` times, as one batch so no
+/// other input interleaves.
+pub fn click(x: i32, y: i32, button: Button, count: u32) -> io::Result<()> {
+    let (down, up) = button_flags(button);
+    let mut inputs = vec![move_input(x, y)];
+    for _ in 0..count {
+        inputs.push(mouse(0, 0, down, 0));
+        inputs.push(mouse(0, 0, up, 0));
+    }
+    send(&inputs)
+}
+
+/// Moves to a screen point and presses or releases a button there.
+pub fn button(x: i32, y: i32, button: Button, down: bool) -> io::Result<()> {
+    let (press, release) = button_flags(button);
+    send(&[move_input(x, y), mouse(0, 0, if down { press } else { release }, 0)])
+}
+
+/// Releases a button where the pointer is.
+pub fn release(button: Button) -> io::Result<()> {
+    send(&[mouse(0, 0, button_flags(button).1, 0)])
+}
+
+/// Moves to a screen point and scrolls by lines: `dy` positive scrolls down,
+/// `dx` positive scrolls right.
+pub fn wheel(x: i32, y: i32, dx: i32, dy: i32) -> io::Result<()> {
+    let notches = |lines: i32| lines.saturating_mul(WHEEL_DELTA.cast_signed()).cast_unsigned();
+    let mut inputs = vec![move_input(x, y)];
+    if dy != 0 {
+        // A positive wheel value scrolls up, away from the user.
+        inputs.push(mouse(0, 0, MOUSEEVENTF_WHEEL, notches(dy.saturating_neg())));
+    }
+    if dx != 0 {
+        inputs.push(mouse(0, 0, MOUSEEVENTF_HWHEEL, notches(dx)));
+    }
+    send(&inputs)
+}
+
+/// Types text into the focused window as Unicode characters, whatever the
+/// keyboard layout. Line breaks are sent as Enter and tabs as Tab.
+pub fn type_text(text: &str) -> io::Result<()> {
+    const VK_RETURN: u16 = 0x0D;
+    const VK_TAB: u16 = 0x09;
+    let mut inputs = Vec::with_capacity(text.len() * 2);
+    let normalized = text.replace("\r\n", "\n");
+    for unit in normalized.encode_utf16() {
+        match unit {
+            0x0A | 0x0D => push_key(&mut inputs, VK_RETURN, false),
+            0x09 => push_key(&mut inputs, VK_TAB, false),
+            _ => {
+                inputs.push(keyboard(0, unit, KEYEVENTF_UNICODE));
+                inputs.push(keyboard(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
+            }
+        }
+    }
+    send(&inputs)
+}
+
+fn scan_code(vk: u16) -> u16 {
+    // SAFETY: a pure table lookup; no pointers.
+    let scan = unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC) };
+    u16::try_from(scan).unwrap_or(0)
+}
+
+fn key_down(vk: u16, extended: bool) -> INPUT {
+    keyboard(vk, scan_code(vk), if extended { KEYEVENTF_EXTENDEDKEY } else { 0 })
+}
+
+fn key_up(vk: u16, extended: bool) -> INPUT {
+    keyboard(vk, scan_code(vk), KEYEVENTF_KEYUP | if extended { KEYEVENTF_EXTENDEDKEY } else { 0 })
+}
+
+fn push_key(inputs: &mut Vec<INPUT>, vk: u16, extended: bool) {
+    inputs.push(key_down(vk, extended));
+    inputs.push(key_up(vk, extended));
+}
+
+/// Presses a chord: each key down in order, then each up in reverse.
+pub fn chord(keys: &[Key]) -> io::Result<()> {
+    let mut inputs: Vec<INPUT> = keys.iter().map(|k| key_down(k.vk, k.extended)).collect();
+    inputs.extend(keys.iter().rev().map(|k| key_up(k.vk, k.extended)));
+    send(&inputs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crop_takes_the_inner_rectangle() {
+        // 3×2 image, pixel value = index.
+        let pixels = Pixels { width: 3, height: 2, rgb: (0..18).collect() };
+        let whole = ScreenRect { left: 10, top: 20, width: 3, height: 2 };
+        let part = ScreenRect { left: 11, top: 21, width: 2, height: 1 };
+        assert_eq!(crop(&pixels, whole, part), Pixels { width: 2, height: 1, rgb: vec![12, 13, 14, 15, 16, 17] });
+        assert_eq!(crop(&pixels, whole, whole), pixels);
+        // A part larger than the image is clamped to it.
+        let big = ScreenRect { left: 10, top: 20, width: 9, height: 9 };
+        assert_eq!(crop(&pixels, whole, big), pixels);
+    }
+
+    #[test]
+    fn a_dpi_scaled_window_is_found_at_its_own_scale() {
+        let whole = ScreenRect { left: 100, top: 200, width: 960, height: 630 };
+        let frame = ScreenRect { left: 111, top: 200, width: 938, height: 619 };
+        // The same DPI (or unknown): the frame itself.
+        assert_eq!(rendered(whole, frame, 144, 144), frame);
+        assert_eq!(rendered(whole, frame, 0, 144), frame);
+        // A 96-DPI window on a 144-DPI (150%) monitor rendered at 2/3 scale.
+        assert_eq!(rendered(whole, frame, 96, 144), ScreenRect { left: 107, top: 200, width: 625, height: 412 });
+    }
+
+    #[test]
+    fn the_virtual_screen_has_a_size() {
+        let area = virtual_screen();
+        // A session without a display (a service) has none; skip there.
+        if area.width == 0 {
+            return;
+        }
+        assert!(area.height > 0);
+    }
+
+    #[test]
+    fn windows_are_listed_with_their_processes() {
+        make_dpi_aware();
+        let windows = top_level_windows();
+        assert!(windows.is_ok(), "{windows:?}");
+        for w in windows.unwrap_or_default() {
+            assert_ne!(w.title.trim(), "");
+            assert!(w.rect.width > 0 && w.rect.height > 0, "{w:?}");
+            assert_eq!(window_info(w.handle).map(|i| i.pid), Some(w.pid));
+        }
+    }
+
+    #[test]
+    fn a_visible_window_can_be_captured() {
+        make_dpi_aware();
+        let Some(window) = top_level_windows().unwrap_or_default().into_iter().find(|w| !w.minimized) else {
+            // No interactive desktop (CI service, locked session): nothing to capture.
+            return;
+        };
+        let captured = capture_window(window.handle);
+        assert!(captured.is_ok(), "{window:?}: {captured:?}");
+        if let Ok((frame, pixels)) = captured {
+            assert_eq!(pixels.rgb.len(), pixels.width as usize * pixels.height as usize * 3);
+            assert!(pixels.width <= frame.width && pixels.height <= frame.height);
+            assert!(pixels.width > 0 && pixels.height > 0);
+        }
+    }
+
+    #[test]
+    fn the_screen_can_be_captured() {
+        make_dpi_aware();
+        if !input_desktop_available() || virtual_screen().width == 0 {
+            return;
+        }
+        let captured = capture_screen();
+        assert!(captured.is_ok(), "{captured:?}");
+        if let Ok((area, pixels)) = captured {
+            assert_eq!((pixels.width, pixels.height), (area.width, area.height));
+        }
+    }
+}

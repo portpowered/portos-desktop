@@ -76,7 +76,7 @@ Reasons: [`SESSION_EXPIRED`](#session_expired), [`NOT_LINKED`](#not_linked), [`U
 
 The device does not offer that interface or message, or the plugin cannot do it, for example color on a white-only bulb. `portos devices show <device>` lists its interfaces. Nothing was done.
 
-Reasons: [`UNSUPPORTED_OPERATION`](#unsupported_operation), [`MEDIA_TOO_LARGE`](#media_too_large), [`MEDIA_TYPE_NOT_ALLOWED`](#media_type_not_allowed), [`UPDATE_NO_TRUSTED_KEY`](#update_no_trusted_key).
+Reasons: [`UNSUPPORTED_OPERATION`](#unsupported_operation), [`BACKEND_UNAVAILABLE`](#backend_unavailable), [`MEDIA_TOO_LARGE`](#media_too_large), [`MEDIA_TYPE_NOT_ALLOWED`](#media_type_not_allowed), [`UPDATE_NO_TRUSTED_KEY`](#update_no_trusted_key).
 
 ### `CONFLICT`
 
@@ -117,6 +117,10 @@ Type `CONFLICT`. The window or element from your last observation is gone or has
 #### `UNSUPPORTED_OPERATION`
 
 Type `UNSUPPORTED`. This backend cannot do the operation, or the request asked for `URL` media from a host without a media store. Check the `supported-operations` attribute, or request `BASE64` media.
+
+#### `BACKEND_UNAVAILABLE`
+
+Type `UNSUPPORTED`. The instance's `backend` setting names a backend this system does not have, so the instance does not start. The native backend is built for Windows only so far; elsewhere use `backend = "fake"` to try the plugin. The message lists the backends available.
 
 #### `MEDIA_TOO_LARGE`
 

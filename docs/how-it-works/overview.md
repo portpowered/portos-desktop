@@ -8,7 +8,7 @@ Port OS on a computer is one program, `portos`, plus one worker process for each
 |---|---|---|
 | `portos` runtime | Loads the configuration, supervises plugin workers, keeps the list of devices (routes), applies policy and dispatches commands. | You, a service manager, a parent program, or any `portos` command when no daemon runs |
 | Plugin worker | One process per enabled instance, such as `portos-computer-use-worker` for the computer-use plugin or a Python script for Philips Hue. | The runtime |
-| `portos-computer-use-helper` | The future user-session helper for computer use. In this build it serves only the fake backend and is used by tests. | Tests (see [computer use](#computer-use-and-the-helper-broker)) |
+| `portos-computer-use-helper` | The future user-session helper for computer use. It serves the fake backend, or the native one on Windows, and is used by tests. | Tests (see [computer use](#computer-use-and-the-helper-broker)) |
 | `portosw.exe` | Windows only: starts the daemon without a console window for the logon task that `portos service install` creates. | Task Scheduler |
 
 Everything a runtime knows lives in one home directory ([the home directory](../guides/cli.md#the-home-directory)). Only one runtime owns a home at a time: it holds an OS file lock on `state/portos.lock`, and a second runtime for the same home exits with code 5.
@@ -88,7 +88,7 @@ Port OS Cloud does not accept links from this app at the gateway yet, so against
 
 ## Computer use and the helper broker
 
-The computer-use plugin is an ordinary plugin: its worker runs the policy engine (sessions, allowed apps, observations) and speaks the plugin protocol to the runtime. In this build the worker carries a deterministic `fake` backend in-process. There is no native backend yet.
+The computer-use plugin is an ordinary plugin: its worker runs the policy engine (sessions, allowed apps, observations) and speaks the plugin protocol to the runtime. The worker runs its backend in-process: the `native` one on Windows, which captures real windows and sends input, or the deterministic `fake`. There is no native backend for macOS or Linux yet.
 
 The design separates the worker from the part that touches the screen: a helper process in your login session owns capture, accessibility and input, and the worker reaches it through a broker endpoint on the daemon (a second named pipe, or `state/portos-broker.sock`). The broker pairs a worker with the helper of the same OS user and login session, identified from OS peer credentials, then relays bytes between them. The broker and the helper protocol exist and are tested with the fake backend, but the daemon does not open the broker endpoint yet: that waits until it can identify peers through the OS, which comes with the installed service (M4). [How computer use works](computer-use.md) explains sessions, consent and the helper, and the [computer-use contract](../computer-use-contract.md) has the full rules.
 
