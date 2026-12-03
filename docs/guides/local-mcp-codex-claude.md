@@ -57,7 +57,7 @@ allow_computer_use = true
 
 Apply it with `portos config apply`, or let a running daemon pick it up. The computer-use plugin's own rules still apply: only the applications in its allowlist can be observed or controlled, and every session needs consent. See the [policy section of the CLI guide](cli.md#policy) and the [computer-use contract](../computer-use-contract.md).
 
-Only the deterministic `fake` computer-use backend exists so far, so this controls a simulated desktop, not your real one.
+On Windows, with the `native` backend, this controls the real windows of the programs in `allowed_apps`. On macOS and Linux only the deterministic `fake` backend exists so far, so there it controls a simulated desktop.
 
 A program that forwards an assistant's requests to the [local API](../reference/local-api.md) itself, instead of using `portos mcp`, marks them with `"origin": "mcp"` so this same policy applies.
 

@@ -26,8 +26,10 @@
 //! Not yet: the accessibility tree (UI Automation). Observations carry no
 //! elements, and element actions are not advertised. An application is
 //! identified by its executable's file name (`notepad.exe`), not yet by a
-//! verified identity (package family name or signature); store apps hosted
-//! by `ApplicationFrameHost.exe` all share that name.
+//! verified identity (package family name or signature). A store app's
+//! frame, hosted by `ApplicationFrameHost.exe`, takes the app's own name
+//! (`calculatorapp.exe`) while its content is attached; a minimized or
+//! suspended one may list as `applicationframehost.exe`.
 
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
@@ -35,7 +37,7 @@ use std::hash::{Hash, Hasher};
 use std::io;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use portos_windows_desktop::{self as win, Pixels, ScreenRect, TopWindow, WindowHandle, keys};
 
@@ -52,6 +54,18 @@ const MAX_HEIGHT: u32 = 800;
 /// How long one Win32 operation may take before the call gives up on it (a
 /// window that does not respond can hold up capture or focus).
 const CALL_TIMEOUT: Duration = Duration::from_secs(5);
+/// The pause after each key change (a key going down and up, or a modifier
+/// going down or up). Programs that read the keyboard's state when they get
+/// round to a key (`WinUI` ones, such as the Windows 11 Notepad) misread
+/// faster input while they are busy: at 10 ms that Notepad still lost an
+/// occasional Shift; at 20 ms, with modifiers held across the characters
+/// that share them, it typed exactly. That is about 30 to 50 characters a
+/// second.
+const KEY_PACE: Duration = Duration::from_millis(20);
+/// The most time a typing or key step may take, inside the runtime's default
+/// 30 s command timeout. Text longer than a target can take in this time is
+/// stopped part way (`OUTCOME_UNKNOWN`, saying how much went in).
+const MAX_TYPING: Duration = Duration::from_secs(25);
 /// Operations this backend cannot do yet (no UI Automation).
 const NOT_YET: [&str; 2] = ["perform-element-action", "set-element-value"];
 
@@ -239,15 +253,31 @@ impl Step {
             Self::Type(_) | Self::Keys(_) => vec![],
         }
     }
+
+    /// How long the step may take: typing gets time in proportion to its
+    /// length (up to three key changes per character), up to `MAX_TYPING`.
+    fn time_limit(&self) -> Duration {
+        let n = match self {
+            Self::Type(text) => text.chars().count(),
+            Self::Keys(chords) => chords.len(),
+            _ => 0,
+        };
+        (CALL_TIMEOUT + KEY_PACE * 4 * u32::try_from(n).unwrap_or(u32::MAX)).min(MAX_TYPING)
+    }
 }
 
 /// Runs a blocking Win32 operation off the async thread, within
 /// `CALL_TIMEOUT`.
 async fn blocking<T: Send + 'static>(what: &str, f: impl FnOnce() -> T + Send + 'static) -> BackendResult<T> {
-    match tokio::time::timeout(CALL_TIMEOUT, tokio::task::spawn_blocking(f)).await {
+    blocking_within(what, CALL_TIMEOUT, f).await
+}
+
+/// [`blocking`] with its own time limit.
+async fn blocking_within<T: Send + 'static>(what: &str, limit: Duration, f: impl FnOnce() -> T + Send + 'static) -> BackendResult<T> {
+    match tokio::time::timeout(limit, tokio::task::spawn_blocking(f)).await {
         Ok(Ok(v)) => Ok(v),
         Ok(Err(_)) => Err(failed(format!("{what} failed unexpectedly"))),
-        Err(_) => Err(failed(format!("{what} did not finish within {}s (is the window responding?)", CALL_TIMEOUT.as_secs()))),
+        Err(_) => Err(failed(format!("{what} did not finish within {}s (is the window responding?)", limit.as_secs()))),
     }
 }
 
@@ -381,7 +411,11 @@ impl ComputerBackend for WindowsBackend {
         };
         self.with_state(|s| s.held = held.or(s.held));
         let handle = window.handle;
-        let result = blocking("sending input", move || send(handle, &step)).await;
+        let limit = step.time_limit();
+        // The input stops itself at the deadline; the limit only catches a
+        // call that hangs.
+        let deadline = Instant::now() + limit;
+        let result = blocking_within("sending input", limit + CALL_TIMEOUT, move || send(handle, &step, deadline)).await;
         if held.is_some() && result.as_ref().is_ok_and(Result::is_ok) {
             self.with_state(|s| s.held = None);
         }
@@ -416,7 +450,7 @@ impl ComputerBackend for WindowsBackend {
 
 /// Brings the window to the front, checks it is under every pointer point,
 /// and sends the step. Nothing is sent unless every check passes.
-fn send(handle: WindowHandle, step: &Step) -> BackendResult<()> {
+fn send(handle: WindowHandle, step: &Step, deadline: Instant) -> BackendResult<()> {
     match win::focus(handle) {
         Ok(true) => {}
         Ok(false) => {
@@ -431,8 +465,8 @@ fn send(handle: WindowHandle, step: &Step) -> BackendResult<()> {
         Step::Click { at, button, count } => win::click(at.0, at.1, *button, *count),
         Step::Move { at } => win::move_to(at.0, at.1),
         Step::Wheel { at, dx, dy } => win::wheel(at.0, at.1, *dx, *dy),
-        Step::Type(text) => win::type_text(text),
-        Step::Keys(chords) => chords.iter().try_for_each(|c| win::chord(c)),
+        Step::Type(text) => win::type_text(text, handle, KEY_PACE, deadline),
+        Step::Keys(chords) => win::chords(chords, handle, KEY_PACE, deadline),
         Step::Drag { path, button } => drag(path, *button),
     };
     sent.map_err(|e| input_error(&e))

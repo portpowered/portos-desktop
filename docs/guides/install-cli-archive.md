@@ -142,7 +142,7 @@ The plugin in the archive is unsigned, so the runtime loads it only if you allow
 allow_unsigned = true
 ```
 
-Then create an instance as in the [quickstart](cli.md#quickstart-from-nothing-to-a-controllable-device). The plugin currently ships only a `fake` backend for testing; it cannot control your real desktop yet.
+Then create an instance as in the [quickstart](cli.md#quickstart-from-nothing-to-a-controllable-device). On Windows its `native` backend controls the real windows of the programs you allow; on macOS and Linux only the `fake` backend for testing exists so far.
 
 ## Next steps
 

@@ -143,7 +143,7 @@ The computer-use plugin also refuses on its own. The reason says which rule appl
 | The screen changed since the last observation | [`STALE_OBSERVATION`](../reference/errors.md#stale_observation) |
 | The backend cannot do it | [`UNSUPPORTED_OPERATION`](../reference/errors.md#unsupported_operation) |
 
-The settings are described under [Policy](cli.md#policy). The plugin currently ships only a `fake` backend for testing, so it cannot control a real desktop yet.
+The settings are described under [Policy](cli.md#policy). On Windows the `native` backend controls real windows; on macOS and Linux only the `fake` backend for testing exists so far, so an instance with `backend = "native"` does not start there ([`BACKEND_UNAVAILABLE`](../reference/errors.md#backend_unavailable)).
 
 ### An update is refused
 
