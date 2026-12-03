@@ -99,8 +99,9 @@ pub async fn app_server(home: Home, listen: &str) -> Result<(), Failure> {
     tokio::select! {
         () = peer.closed() => {}
         () = stop.cancelled() => {
-            // Let the `shutdown` response reach the parent before closing.
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            // `shutdown` cancels `stop` before its reply is queued. The parent
+            // hangs up once it has the reply; an idle one gets 500 ms.
+            let _ = tokio::time::timeout(Duration::from_millis(500), peer.closed()).await;
         }
         () = terminate_signal() => {}
     }
