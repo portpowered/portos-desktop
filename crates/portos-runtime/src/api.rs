@@ -105,7 +105,7 @@ impl LocalApi {
             // connection it holds.
             "cloud/status" => {
                 let mut status = portos_cloud::stored_status(rt.home())?;
-                if let (Some(connection), Some(fields)) = (rt.connection().status(rt.home()).await, status.as_object_mut())
+                if let (Some(connection), Some(fields)) = (rt.connection().status(rt).await, status.as_object_mut())
                     && fields.get("linked") == Some(&Value::Bool(true))
                 {
                     fields.insert("connection".into(), json!(connection));
@@ -121,9 +121,7 @@ impl LocalApi {
                 // A link still waiting for approval is abandoned first, so
                 // it cannot store a grant after this returns.
                 rt.linker().cancel().await;
-                let config = portos_config::load_config(rt.home())
-                    .map_err(|e| RpcError::new(error_codes::INVALID_CONFIG, format!("portos.toml: {e}")))?;
-                let endpoints = portos_cloud::Endpoints::from_config(&config.device_client)?;
+                let endpoints = portos_cloud::Endpoints::from_config(&rt.device_client().await?)?;
                 // A held connection unlinks through its client, which stops
                 // taking remote commands before the link is removed.
                 let u = match rt.connection().unlink().await {
@@ -158,8 +156,9 @@ impl LocalApi {
             // `portos cloud link` runs the flow itself.
             "cloud/link" => {
                 let weak = std::sync::Arc::downgrade(rt);
+                let device_client = rt.device_client().await?;
                 rt.linker()
-                    .start(rt.home(), move || {
+                    .start(rt.home(), &device_client, move || {
                         if let Some(rt) = weak.upgrade() {
                             tokio::spawn(async move { rt.connection().restart(&rt).await });
                         }

@@ -267,13 +267,26 @@ impl Runtime {
         self.last_desired.read().await.as_ref().map(|d| d.config.clone())
     }
 
+    /// `[device_client]` as this runtime applies it: from the accepted
+    /// configuration, so a bad edit to `portos.toml` changes nothing, or
+    /// read from the file when none was accepted yet (a one-shot `cloud
+    /// link` or `unlink`).
+    pub async fn device_client(&self) -> Result<portos_config::model::DeviceClientSection, RpcError> {
+        if let Some(config) = self.config().await {
+            return Ok(config.device_client);
+        }
+        portos_config::load_config(&self.home)
+            .map(|c| c.device_client)
+            .map_err(|e| RpcError::new(error_codes::INVALID_CONFIG, format!("portos.toml: {e}")))
+    }
+
     /// Loads configuration and converges running instances onto it.
     /// Serialized: concurrent calls run one after another. An invalid
     /// configuration changes nothing and keeps the last accepted state.
     ///
     /// `only` limits which instances may be started (one-shot runs).
     pub async fn reconcile(&self, only: Option<&BTreeSet<String>>) -> Result<ReconcileReport, ConfigIssues> {
-        let _serial = self.reconcile_lock.lock().await;
+        let serial = self.reconcile_lock.lock().await;
         let desired = load_snapshot(&self.home)?;
         let the_plan = plan(&desired, &self.observed().await, only);
         let mut results = Vec::new();
@@ -328,6 +341,10 @@ impl Runtime {
                     .is_some_and(|d| r.status != InstanceStatus::Idle || (on_demand(d) && d.revision == r.desired.revision))
         });
         *self.last_desired.write().await = Some(desired);
+        // `[device_client]` may have changed. Outside the lock: stopping the
+        // connection waits for its remote commands, which may need it.
+        drop(serial);
+        self.sync_cloud_connection().await;
         Ok(ReconcileReport { results })
     }
 

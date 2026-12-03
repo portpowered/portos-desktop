@@ -82,8 +82,6 @@ pub fn watch_config(rt: Arc<Runtime>, interval: Duration, stop: CancellationToke
                 }
                 Err(issues) => tracing::warn!("configuration change rejected; keeping last accepted state:\n{issues}"),
             }
-            // `[device_client]` may have changed.
-            rt.sync_cloud_connection().await;
             applied = now;
             pending = None;
         }

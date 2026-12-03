@@ -958,6 +958,26 @@ fn set_device_client(e: &Env, enabled: bool) {
     std::fs::write(&cfg, format!("{}enabled = {enabled}{}", &text[..key], &text[end..])).unwrap();
 }
 
+/// A bad edit to `portos.toml` keeps the accepted `[device_client]`, like
+/// everything else: the cloud connection follows the configuration the
+/// runtime applies, not the file.
+#[tokio::test]
+async fn the_device_client_settings_are_the_accepted_ones() {
+    let e = env();
+    set_device_client(&e, true);
+    assert!(e.rt.reconcile(None).await.unwrap().all_ok());
+    let cfg = e.th.home.config_file();
+    let good = std::fs::read_to_string(&cfg).unwrap();
+    std::fs::write(&cfg, format!("{good}\n[device_client\n")).unwrap();
+    assert!(e.rt.reconcile(None).await.is_err());
+    assert!(e.rt.device_client().await.unwrap().enabled);
+    std::fs::write(&cfg, good).unwrap();
+    set_device_client(&e, false);
+    assert!(e.rt.reconcile(None).await.unwrap().all_ok());
+    assert!(!e.rt.device_client().await.unwrap().enabled);
+    e.rt.shutdown().await;
+}
+
 /// F15: a remote command reaches only a published instance, by local route
 /// ID, and remote desktop control needs `[desktop] remote_control`; local
 /// control works whatever the cloud settings are.

@@ -60,7 +60,7 @@ While the home is linked and `[device_client] enabled = true`, the runtime opens
 - If the access token names no auth link, the connection is `refused` without dialling. This is what happens against the real service today: Port OS Cloud does not yet give this app's links the auth link the gateway needs.
 - Every 45 seconds the client sends the text `ping`; the gateway answers `pong`. Nothing else goes up the socket.
 - A command frame may be at most 64 KiB.
-- When `[device_client]` changes or the link changes, a running daemon starts, stops or restarts the connection to match.
+- When `[device_client]` changes or the link changes, a running daemon starts, stops or restarts the connection to match. It follows the configuration the runtime has accepted: an edit that leaves `portos.toml` invalid is rejected like any other bad edit, and the connection keeps going with the last valid settings.
 
 ## Remote commands
 

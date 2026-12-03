@@ -81,7 +81,12 @@ impl Drop for Linker {
 impl Linker {
     /// Starts a link for `home`, or returns the one already waiting.
     /// `on_linked` runs once the grant is stored.
-    pub async fn start(&self, home: &portos_config::Home, on_linked: impl FnOnce() + Send + 'static) -> Result<Value, RpcError> {
+    pub async fn start(
+        &self,
+        home: &portos_config::Home,
+        device_client: &portos_config::model::DeviceClientSection,
+        on_linked: impl FnOnce() + Send + 'static,
+    ) -> Result<Value, RpcError> {
         let mut state = self.state.lock().await;
         if let LinkState::Pending { view, .. } = &*state {
             return Ok(view.clone());
@@ -93,9 +98,7 @@ impl Linker {
             )
             .with_data("reason", serde_json::json!("ALREADY_LINKED")));
         }
-        let config =
-            portos_config::load_config(home).map_err(|e| RpcError::new(error_codes::INVALID_CONFIG, format!("portos.toml: {e}")))?;
-        let endpoints = portos_cloud::Endpoints::from_config(&config.device_client)?;
+        let endpoints = portos_cloud::Endpoints::from_config(device_client)?;
         let http = portos_cloud::HttpsClient::new()?;
         let key = portos_cloud::DpopKey::generate().map_err(RpcError::internal)?;
         let auth = portos_cloud::start(&http, &endpoints, &key).await?;
@@ -198,9 +201,11 @@ impl Running {
 
 /// What the connection should run with now: the `[device_client]`
 /// settings when enabled and linked.
-fn wanted(home: &portos_config::Home) -> Option<portos_config::model::DeviceClientSection> {
-    let config = portos_config::load_config(home).ok()?;
-    let linked = portos_cloud::stored_status(home).ok()?["linked"] == true;
+/// The connection's settings when the accepted configuration enables the
+/// device client and the home is linked.
+async fn wanted(rt: &Runtime) -> Option<portos_config::model::DeviceClientSection> {
+    let config = rt.config().await?;
+    let linked = portos_cloud::stored_status(rt.home()).ok()?["linked"] == true;
     (config.device_client.enabled && linked).then_some(config.device_client)
 }
 
@@ -231,7 +236,7 @@ impl Connection {
             return;
         }
         let mut running = self.running.lock().await;
-        let wanted = wanted(rt.home());
+        let wanted = wanted(rt).await;
         if running.as_ref().is_some_and(|r| wanted.as_ref() != Some(&r.config))
             && let Some(r) = running.take()
         {
@@ -291,14 +296,14 @@ impl Connection {
 
     /// The `connection` field of `cloud/status`: `None` when this runtime
     /// does not hold one (a one-shot run).
-    pub async fn status(&self, home: &portos_config::Home) -> Option<&'static str> {
+    pub async fn status(&self, rt: &Runtime) -> Option<&'static str> {
         if !self.held.load(std::sync::atomic::Ordering::SeqCst) {
             return None;
         }
         if let Some(r) = self.running.lock().await.as_ref() {
             return Some(state_name(*r.client.state().borrow()));
         }
-        let enabled = portos_config::load_config(home).is_ok_and(|c| c.device_client.enabled);
+        let enabled = rt.config().await.is_some_and(|c| c.device_client.enabled);
         Some(if enabled { "offline" } else { "disabled" })
     }
 }
