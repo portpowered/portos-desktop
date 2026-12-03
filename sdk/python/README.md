@@ -1,6 +1,6 @@
 # Port OS Python plugin SDK
 
-`portos_sdk` lets you write a Port OS plugin worker in Python. It handles the plugin protocol: newline-delimited JSON-RPC 2.0 on stdio, the handshake, instance binding, concurrent requests, host requests such as secrets, and shutdown. It uses only the standard library and needs Python 3.9 or newer.
+`portos_sdk` lets you write a Port OS plugin worker in Python. It handles the plugin protocol: newline-delimited JSON-RPC 2.0 on stdio, the handshake, instance binding, concurrent requests, host requests such as secrets and media, and shutdown. It uses only the standard library and needs Python 3.9 or newer.
 
 Start with the [plugin-authoring guide](../../docs/guides/plugin-authoring.md), which builds, installs and controls a plugin step by step.
 

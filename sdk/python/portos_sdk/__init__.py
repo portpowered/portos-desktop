@@ -3,7 +3,7 @@
 Subclass :class:`Instance`, mark message handlers with :func:`message`, and
 call :func:`run`. The SDK speaks the plugin protocol for you: newline-delimited
 JSON-RPC 2.0 on stdio, the handshake, instance binding, concurrent requests,
-host requests such as ``secret/get``, and shutdown.
+host requests such as ``secret/get`` and ``media/create``, and shutdown.
 
 stdout carries protocol frames only. Print diagnostics to stderr; the host
 forwards them to its log.
@@ -15,6 +15,7 @@ The SDK uses only the standard library and mirrors the Rust SDK
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import sys
@@ -144,10 +145,55 @@ def _short(namespace: str) -> str:
 class Context:
     """Host services for a started instance."""
 
-    def __init__(self, conn: "_Connection", instance_id: str, data_directory: str) -> None:
+    def __init__(self, conn: "_Connection", instance_id: str, data_directory: str, media: bool = False) -> None:
         self._conn = conn
         self.instance_id = instance_id
         self.data_directory = data_directory
+        self._media = media
+
+    def supports_media(self) -> bool:
+        """Whether the host stores media for this worker (``hostCapabilities.media``)."""
+        return self._media
+
+    async def store_media(self, mime_type: str, data: bytes) -> Dict[str, Any]:
+        """Stores one media object with the host and returns it.
+
+        Asks for a destination (``media/create``), writes ``data`` to it and
+        commits it with its SHA-256 (``media/commit``). The result has
+        ``mediaId``, ``mimeType``, ``byteLength``, ``sha256``, ``url`` (a
+        ``portos-media:`` URL to return for ``responseFormat: URL``) and
+        ``expiresAt``. Raises ``UNSUPPORTED`` when the host has no store and
+        the host's typed error when it refuses (type, size, quota, mismatch).
+        """
+        if not self._media:
+            raise RpcError(UNSUPPORTED, "the host does not store media for this worker")
+        created = await self._conn.request(
+            "media/create",
+            {"instanceId": self.instance_id, "mimeType": mime_type, "byteLength": len(data)},
+            timeout=30.0,
+        )
+        if not isinstance(created, dict) or not isinstance(created.get("path"), str) or not isinstance(created.get("mediaId"), str):
+            raise RpcError(INTERNAL_ERROR, "malformed media/create result")
+
+        def write() -> None:
+            # The host created the file; open it without creating or following
+            # anything new, and replace its (empty) contents.
+            with open(created["path"], "r+b") as f:
+                f.write(data)
+                f.truncate()
+
+        try:
+            await asyncio.get_running_loop().run_in_executor(None, write)
+        except OSError as e:
+            raise RpcError(INTERNAL_ERROR, f"cannot write the media destination: {e}") from e
+        committed = await self._conn.request(
+            "media/commit",
+            {"instanceId": self.instance_id, "mediaId": created["mediaId"], "sha256": hashlib.sha256(data).hexdigest()},
+            timeout=30.0,
+        )
+        if not isinstance(committed, dict) or not isinstance(committed.get("url"), str):
+            raise RpcError(INTERNAL_ERROR, "malformed media/commit result")
+        return committed
 
     async def publish_attributes(self, native_id: str, revision: int, attributes: Dict[str, Any]) -> None:
         """Reports observed attribute values for one route."""
@@ -254,6 +300,7 @@ class _Worker:
         self.version = version
         self.conn = _Connection()
         self.initialized = False
+        self.host_media = False
         self.instance_id: Optional[str] = None
         self.stopped = False
         self.inbox: "asyncio.Queue[Optional[bytes]]" = asyncio.Queue()
@@ -357,6 +404,7 @@ class _Worker:
             if PROTOCOL_VERSION not in offered:
                 raise RpcError(INCOMPATIBLE_PROTOCOL, f"plugin speaks protocol {PROTOCOL_VERSION}; host offered {offered}")
             self.initialized = True
+            self.host_media = (params.get("hostCapabilities") or {}).get("media") is True
             return {"protocolVersion": PROTOCOL_VERSION, "pluginVersion": self.version}
         if method == "plugin/describe":
             return {"pluginVersion": self.version}
@@ -365,7 +413,7 @@ class _Worker:
             if self.instance_id is not None and self.instance_id != instance_id:
                 raise RpcError(CONFLICT, f"worker already serves instance {self.instance_id!r}")
             self.instance_id = instance_id
-            ctx = Context(self.conn, instance_id, params["dataDirectory"])
+            ctx = Context(self.conn, instance_id, params["dataDirectory"], media=self.host_media)
             await self.instance.start(ctx, params.get("config") or {})
             return {}
         if method == "instance/stop":
