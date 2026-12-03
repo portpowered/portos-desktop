@@ -1,0 +1,20 @@
+[package]
+name = "portos-plugin-host"
+description = "Spawns plugin workers, runs the protocol v1 handshake and owns worker generations."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+portos-domain.workspace = true
+portos-jsonrpc.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

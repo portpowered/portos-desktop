@@ -1,0 +1,21 @@
+//! Filesystem-driven configuration (architecture plan §6).
+//!
+//! - [`Home`]: the installation home layout and `portos init`.
+//! - [`model`]: `portos.toml`, `instances.d/*.toml` and `plugin.toml` shapes.
+//! - [`load_snapshot`]: loads one coherent snapshot and validates it without
+//!   network access or worker side effects.
+//! - [`plan`]: the pure reconcile planner (desired vs observed → actions).
+//! - [`atomic_write`]: temp-write, fsync, rename.
+
+mod home;
+mod load;
+pub mod model;
+mod plan;
+mod schema;
+mod write;
+
+pub use home::{HOME_ENV, Home};
+pub use load::{ConfigIssue, ConfigIssues, DesiredInstance, DesiredState, InstalledPlugin, artifact_digest, load_snapshot, read_plugin};
+pub use plan::{Action, ObservedInstance, Plan, plan};
+pub use schema::validate_against_schema;
+pub use write::atomic_write;

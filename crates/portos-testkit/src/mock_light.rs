@@ -1,0 +1,140 @@
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use portos_domain::protocol::{AttributesQueryParams, DispatchParams, DispatchResult, InstanceStartParams, RoutesEnumerateResult};
+use portos_domain::{Availability, CAPABILITY_PREFIX, InterfaceRef, WorkerRoute};
+use portos_plugin_sdk::{Context, Plugin, RpcError, completed, error_codes};
+use serde_json::{Map, Value, json};
+
+/// Deterministic light plugin: each configured light implements
+/// `power` 1.0 (`turn-on`, `turn-off`) and reports a `power` attribute.
+/// State persists in the instance data directory, like a real plugin.
+///
+/// Config: `lights = [{id, name}]` (default: living-room, kitchen),
+/// `fail_start`, `exit_on_dispatch` (simulates a crash mid-command),
+/// `dispatch_delay_ms`.
+#[derive(Default)]
+pub struct MockLight {
+    state: Mutex<Option<Started>>,
+}
+
+struct Started {
+    ctx: Context,
+    lights: Vec<(String, String)>,
+    power: BTreeMap<String, bool>,
+    state_file: PathBuf,
+    exit_on_dispatch: bool,
+    delay: Duration,
+    revision: u64,
+}
+
+fn power_ns() -> String {
+    format!("{CAPABILITY_PREFIX}power")
+}
+
+impl MockLight {
+    fn with<T>(&self, f: impl FnOnce(&mut Started) -> Result<T, RpcError>) -> Result<T, RpcError> {
+        let mut guard = self.state.lock().map_err(|_| RpcError::internal("state poisoned"))?;
+        let started = guard.as_mut().ok_or_else(|| RpcError::new(error_codes::UNAVAILABLE, "not started"))?;
+        f(started)
+    }
+}
+
+impl Plugin for MockLight {
+    async fn start(&self, ctx: Context, params: InstanceStartParams) -> Result<(), RpcError> {
+        let cfg = &params.config;
+        if cfg.get("fail_start").and_then(Value::as_bool) == Some(true) {
+            return Err(RpcError::new(error_codes::INVALID_CONFIG, "fail_start requested by test config"));
+        }
+        let lights: Vec<(String, String)> = match cfg.get("lights").and_then(Value::as_array) {
+            Some(list) => list
+                .iter()
+                .filter_map(|l| Some((l.get("id")?.as_str()?.to_owned(), l.get("name")?.as_str()?.to_owned())))
+                .collect(),
+            None => vec![("living-room".into(), "Living room".into()), ("kitchen".into(), "Kitchen".into())],
+        };
+        let state_file = PathBuf::from(&params.data_directory).join("state.json");
+        let saved: BTreeMap<String, bool> = std::fs::read_to_string(&state_file)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        let power = lights.iter().map(|(id, _)| (id.clone(), saved.get(id).copied().unwrap_or(true))).collect();
+        let started = Started {
+            ctx,
+            lights,
+            power,
+            state_file,
+            exit_on_dispatch: cfg.get("exit_on_dispatch").and_then(Value::as_bool) == Some(true),
+            delay: Duration::from_millis(cfg.get("dispatch_delay_ms").and_then(Value::as_u64).unwrap_or(0)),
+            revision: 1,
+        };
+        *self.state.lock().map_err(|_| RpcError::internal("state poisoned"))? = Some(started);
+        Ok(())
+    }
+
+    async fn routes(&self) -> Result<RoutesEnumerateResult, RpcError> {
+        self.with(|s| {
+            let routes = s
+                .lights
+                .iter()
+                .map(|(id, name)| WorkerRoute {
+                    native_id: id.clone(),
+                    display_name: name.clone(),
+                    interfaces: vec![InterfaceRef { name: power_ns(), version: "1.0".into() }],
+                    availability: Availability::Ready,
+                    attributes: attrs(s.power.get(id).copied().unwrap_or(false)),
+                })
+                .collect();
+            Ok(RoutesEnumerateResult { revision: s.revision, routes })
+        })
+    }
+
+    async fn dispatch(&self, params: DispatchParams) -> Result<DispatchResult, RpcError> {
+        let (delay, exit) = self.with(|s| Ok((s.delay, s.exit_on_dispatch)))?;
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
+        if exit {
+            // Simulate a crash after the side effect may have happened.
+            std::process::exit(3);
+        }
+        let header = &params.message.header;
+        if header.namespace != power_ns() {
+            return Err(RpcError::new(error_codes::UNSUPPORTED, format!("unsupported interface {}", header.namespace)));
+        }
+        let on = match header.name.as_str() {
+            "turn-on" => true,
+            "turn-off" => false,
+            other => return Err(RpcError::new(error_codes::UNSUPPORTED, format!("unsupported message power/{other}"))),
+        };
+        let (ctx, revision) = self.with(|s| {
+            if !s.power.contains_key(&params.local_route_id) {
+                return Err(RpcError::new(error_codes::NOT_FOUND, format!("no light {:?}", params.local_route_id)));
+            }
+            s.power.insert(params.local_route_id.clone(), on);
+            s.revision += 1;
+            let text = serde_json::to_string(&s.power).map_err(|e| RpcError::internal(e.to_string()))?;
+            std::fs::write(&s.state_file, text).map_err(|e| RpcError::internal(e.to_string()))?;
+            Ok((s.ctx.clone(), s.revision))
+        })?;
+        ctx.publish_attributes(&params.local_route_id, revision, attrs(on)).await;
+        Ok(completed())
+    }
+
+    async fn query_attributes(&self, params: AttributesQueryParams) -> Result<Map<String, Value>, RpcError> {
+        self.with(|s| {
+            s.power
+                .get(&params.native_id)
+                .map(|on| attrs(*on))
+                .ok_or_else(|| RpcError::new(error_codes::NOT_FOUND, format!("no light {:?}", params.native_id)))
+        })
+    }
+}
+
+fn attrs(on: bool) -> Map<String, Value> {
+    let mut m = Map::new();
+    m.insert("power".into(), json!(if on { "on" } else { "off" }));
+    m
+}

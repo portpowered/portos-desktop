@@ -1,0 +1,113 @@
+use std::path::{Path, PathBuf};
+
+use portos_config::Home;
+
+/// Locates a binary built from this workspace (`target/<profile>/<name>`).
+///
+/// Honors `CARGO_TARGET_DIR`. Panics with a hint when missing, because the
+/// caller is a test that cannot proceed.
+#[must_use]
+pub fn workspace_bin(name: &str) -> PathBuf {
+    let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"));
+    for profile in ["debug", "release"] {
+        let p = target.join(profile).join(&file);
+        if p.is_file() {
+            return p;
+        }
+    }
+    #[allow(clippy::panic)]
+    {
+        panic!("{file} not found under {}; run `cargo build --workspace` first", target.display())
+    }
+}
+
+/// A temporary home. Unsigned plugins are allowed (test fixtures only).
+pub struct TestHome {
+    dir: tempfile::TempDir,
+    pub home: Home,
+}
+
+impl TestHome {
+    #[must_use]
+    pub fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| fail(&e));
+        let home = Home::new(dir.path().join("home"));
+        home.init().unwrap_or_else(|e| fail(&e));
+        let text = std::fs::read_to_string(home.config_file()).unwrap_or_else(|e| fail(&e));
+        std::fs::write(home.config_file(), text.replace("allow_unsigned = false", "allow_unsigned = true"))
+            .unwrap_or_else(|e| fail(&e));
+        Self { dir, home }
+    }
+
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        self.dir.path()
+    }
+
+    /// Installs the mock light plugin from the given worker executable.
+    pub fn install_mock_light(&self, worker: &Path) -> &Self {
+        let pdir = self.home.plugin_dir("mock-light", "0.1.0");
+        std::fs::create_dir_all(pdir.join("bin")).unwrap_or_else(|e| fail(&e));
+        std::fs::write(pdir.join("plugin.toml"), MOCK_MANIFEST).unwrap_or_else(|e| fail(&e));
+        std::fs::write(pdir.join("config.schema.json"), MOCK_SCHEMA).unwrap_or_else(|e| fail(&e));
+        let dest = pdir.join(format!("bin/portos-mock-light-worker{}", std::env::consts::EXE_SUFFIX));
+        std::fs::copy(worker, dest).unwrap_or_else(|e| fail(&e));
+        self
+    }
+
+    /// Writes `instances.d/<id>.toml` for the mock light plugin.
+    pub fn add_mock_instance(&self, id: &str, extra_toml: &str) -> &Self {
+        let body = format!(
+            "schema_version = 1\n[instance]\nid = \"{id}\"\nplugin = \"mock-light\"\nversion = \"0.1.0\"\n{extra_toml}"
+        );
+        std::fs::write(self.home.instances_dir().join(format!("{id}.toml")), body).unwrap_or_else(|e| fail(&e));
+        self
+    }
+}
+
+impl Default for TestHome {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[allow(clippy::panic)]
+fn fail(e: &dyn std::fmt::Display) -> ! {
+    panic!("test fixture setup failed: {e}")
+}
+
+pub const MOCK_MANIFEST: &str = r#"manifest_version = 1
+[plugin]
+id = "mock-light"
+version = "0.1.0"
+name = "Mock light (test fixture)"
+[protocol]
+minimum = 1
+maximum = 1
+transport = "stdio-jsonrpc"
+[runtime]
+kind = "native"
+executable = "bin/portos-mock-light-worker"
+[instance]
+config_schema = "config.schema.json"
+[execution]
+startup_timeout_ms = 10000
+shutdown_timeout_ms = 5000
+[permissions]
+local_network = false
+"#;
+
+pub const MOCK_SCHEMA: &str = r#"{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "lights": {"type": "array", "items": {"type": "object", "required": ["id", "name"],
+      "properties": {"id": {"type": "string"}, "name": {"type": "string"}}}},
+    "fail_start": {"type": "boolean"},
+    "exit_on_dispatch": {"type": "boolean"},
+    "dispatch_delay_ms": {"type": "integer", "minimum": 0}
+  }
+}"#;

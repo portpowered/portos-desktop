@@ -1,0 +1,53 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/portpowered/portos-desktop"
+rust-version = "1.100"
+
+[workspace.dependencies]
+portos-jsonrpc = { path = "crates/portos-jsonrpc" }
+portos-domain = { path = "crates/portos-domain" }
+portos-config = { path = "crates/portos-config" }
+portos-plugin-host = { path = "crates/portos-plugin-host" }
+portos-runtime = { path = "crates/portos-runtime" }
+portos-local-mcp = { path = "crates/portos-local-mcp" }
+portos-plugin-sdk = { path = "crates/portos-plugin-sdk" }
+portos-testkit = { path = "crates/portos-testkit" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "io-std", "process", "sync", "time", "net", "signal", "fs"] }
+tokio-util = "0.7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+thiserror = "2"
+clap = { version = "4", features = ["derive"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+sha2 = "0.10"
+uuid = { version = "1", features = ["v4"] }
+dirs = "6"
+tempfile = "3"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

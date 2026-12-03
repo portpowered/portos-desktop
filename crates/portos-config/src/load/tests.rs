@@ -1,0 +1,183 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::*;
+use crate::{Action, ObservedInstance, plan};
+
+const MANIFEST: &str = r#"
+manifest_version = 1
+[plugin]
+id = "mock-light"
+version = "0.1.0"
+name = "Mock light"
+[protocol]
+minimum = 1
+maximum = 1
+transport = "stdio-jsonrpc"
+[runtime]
+kind = "native"
+executable = "bin/worker"
+[instance]
+config_schema = "config.schema.json"
+"#;
+
+const SCHEMA: &str = r#"{"type":"object","additionalProperties":false,"properties":{"lights":{"type":"array"}}}"#;
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    home: Home,
+}
+
+fn fixture(allow_unsigned: bool) -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::new(dir.path());
+    home.init().unwrap();
+    let cfg = std::fs::read_to_string(home.config_file()).unwrap();
+    let cfg = cfg.replace("allow_unsigned = false", &format!("allow_unsigned = {allow_unsigned}"));
+    std::fs::write(home.config_file(), cfg).unwrap();
+    let pdir = home.plugin_dir("mock-light", "0.1.0");
+    std::fs::create_dir_all(pdir.join("bin")).unwrap();
+    std::fs::write(pdir.join("plugin.toml"), MANIFEST).unwrap();
+    std::fs::write(pdir.join("config.schema.json"), SCHEMA).unwrap();
+    std::fs::write(pdir.join(format!("bin/worker{}", std::env::consts::EXE_SUFFIX)), b"bin").unwrap();
+    Fixture { _dir: dir, home }
+}
+
+fn instance(id: &str, extra: &str) -> String {
+    format!(
+        "schema_version = 1\n[instance]\nid = \"{id}\"\nplugin = \"mock-light\"\nversion = \"0.1.0\"\n{extra}"
+    )
+}
+
+fn write_instance(f: &Fixture, file: &str, body: &str) {
+    std::fs::write(f.home.instances_dir().join(file), body).unwrap();
+}
+
+#[test]
+fn loads_valid_snapshot() {
+    let f = fixture(true);
+    write_instance(&f, "a.toml", &instance("lights-a", "[config]\nlights = []\n"));
+    write_instance(&f, ".a.toml.tmp-1.toml", "garbage");
+    write_instance(&f, "notes.txt", "ignored");
+    let s = load_snapshot(&f.home).unwrap();
+    assert_eq!(s.instances.len(), 1);
+    let inst = &s.instances["lights-a"];
+    assert!(inst.revision.starts_with("sha256:"));
+    assert!(inst.plugin.executable.ends_with(format!("worker{}", std::env::consts::EXE_SUFFIX)));
+}
+
+#[test]
+fn revision_changes_with_config_only() {
+    let f = fixture(true);
+    write_instance(&f, "a.toml", &instance("a", "[config]\nlights = []\n"));
+    let r1 = load_snapshot(&f.home).unwrap().instances["a"].revision.clone();
+    let r1_again = load_snapshot(&f.home).unwrap().instances["a"].revision.clone();
+    assert_eq!(r1, r1_again);
+    write_instance(&f, "a.toml", &instance("a", "[config]\nlights = [1]\n"));
+    let r2 = load_snapshot(&f.home).unwrap().instances["a"].revision.clone();
+    assert_ne!(r1, r2);
+}
+
+#[test]
+fn reports_every_problem() {
+    let f = fixture(true);
+    write_instance(&f, "1.toml", &instance("dup", ""));
+    write_instance(&f, "2.toml", &instance("dup", ""));
+    write_instance(&f, "3.toml", &instance("Bad Name", ""));
+    write_instance(&f, "4.toml", &instance("x", "[config]\nnope = 1\n"));
+    write_instance(&f, "5.toml", "schema_version = 2\n[instance]\nid = \"y\"\nplugin = \"mock-light\"\nversion = \"0.1.0\"\n");
+    write_instance(&f, "6.toml", &instance("z", "[lifecycle]\nmode = \"sometimes\"\n"));
+    write_instance(&f, "7.toml", "schema_version = 1\n[instance]\nid = \"q\"\nplugin = \"missing\"\nversion = \"1.0.0\"\n");
+    write_instance(&f, "8.toml", "schema_version = 1\n[instance]\nid = \"v\"\nplugin = \"mock-light\"\nversion = \"..\"\n");
+    let issues = load_snapshot(&f.home).unwrap_err();
+    let text = issues.to_string();
+    assert_eq!(issues.0.len(), 7, "{text}");
+    for needle in [
+        "duplicate instance id \"dup\"",
+        "invalid instance id",
+        "nope: unknown key",
+        "unsupported schema_version 2",
+        "unknown variant `sometimes`",
+        "not installed",
+        "invalid plugin version",
+    ] {
+        assert!(text.contains(needle), "missing {needle:?} in:\n{text}");
+    }
+}
+
+#[test]
+fn unsigned_plugins_need_opt_in() {
+    let f = fixture(false);
+    write_instance(&f, "a.toml", &instance("a", ""));
+    let text = load_snapshot(&f.home).unwrap_err().to_string();
+    assert!(text.contains("unsigned"), "{text}");
+}
+
+#[test]
+fn rejects_escaping_executable_and_bad_digest() {
+    let f = fixture(true);
+    let pdir = f.home.plugin_dir("mock-light", "0.1.0");
+    let manifest = MANIFEST.replace("bin/worker", "../../evil");
+    std::fs::write(pdir.join("plugin.toml"), &manifest).unwrap();
+    assert!(read_plugin(&pdir).unwrap_err().contains("stay inside the plugin directory"));
+
+    let exe = format!("bin/worker{}", std::env::consts::EXE_SUFFIX);
+    let manifest = format!("{MANIFEST}[artifacts]\n\"{exe}\" = \"sha256:00\"\n");
+    std::fs::write(pdir.join("plugin.toml"), &manifest).unwrap();
+    assert!(read_plugin(&pdir).unwrap_err().contains("digest mismatch"));
+
+    let good = artifact_digest(&pdir.join(&exe)).unwrap();
+    let manifest = format!("{MANIFEST}[artifacts]\n\"{exe}\" = \"{good}\"\n");
+    std::fs::write(pdir.join("plugin.toml"), &manifest).unwrap();
+    assert!(read_plugin(&pdir).is_ok());
+}
+
+#[test]
+fn python_runtime_is_reported_as_not_yet_available() {
+    let f = fixture(true);
+    let pdir = f.home.plugin_dir("mock-light", "0.1.0");
+    let manifest = MANIFEST.replace("kind = \"native\"", "kind = \"python\"");
+    std::fs::write(pdir.join("plugin.toml"), manifest).unwrap();
+    assert!(read_plugin(&pdir).unwrap_err().contains("M6"));
+}
+
+fn observed(entries: &[(&str, &str, bool)]) -> BTreeMap<String, ObservedInstance> {
+    entries
+        .iter()
+        .map(|(id, rev, running)| ((*id).to_owned(), ObservedInstance { revision: (*rev).to_owned(), running: *running }))
+        .collect()
+}
+
+#[test]
+fn planner_converges() {
+    let f = fixture(true);
+    write_instance(&f, "a.toml", &instance("keep", ""));
+    write_instance(&f, "b.toml", &instance("change", ""));
+    write_instance(&f, "c.toml", &instance("new", ""));
+    write_instance(&f, "d.toml", &instance("off", "enabled = false\n"));
+    write_instance(&f, "e.toml", &instance("manual", "[lifecycle]\nmode = \"manual\"\n"));
+    let desired = load_snapshot(&f.home).unwrap();
+    let keep_rev = desired.instances["keep"].revision.clone();
+    let obs = observed(&[
+        ("keep", &keep_rev, true),
+        ("change", "sha256:old", true),
+        ("off", "x", true),
+        ("gone", "x", true),
+        ("manual", "x", false),
+    ]);
+    let p = plan(&desired, &obs, None);
+    assert_eq!(
+        p.actions,
+        vec![
+            Action::Stop { instance: "gone".into(), reason: "removed from configuration".into() },
+            Action::Stop { instance: "off".into(), reason: "disabled".into() },
+            Action::Replace { instance: "change".into() },
+            Action::Keep { instance: "keep".into() },
+            Action::Start { instance: "new".into() },
+        ]
+    );
+    assert!(p.has_changes());
+
+    let only: BTreeSet<String> = ["keep".to_owned()].into();
+    let p = plan(&desired, &BTreeMap::new(), Some(&only));
+    assert_eq!(p.actions, vec![Action::Start { instance: "keep".into() }]);
+}
