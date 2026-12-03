@@ -166,6 +166,8 @@ async fn service_install(home: &Home, out: Out, dry_run: bool) -> Result<(), Fai
     if let Some(dir) = d.path.parent() {
         std::fs::create_dir_all(dir)?;
     }
+    // launchd writes the daemon's log here but does not create the folder.
+    std::fs::create_dir_all(home.logs_dir())?;
     std::fs::write(&d.path, &d.contents)?;
     for c in &d.load {
         service::run(c).map_err(|e| {

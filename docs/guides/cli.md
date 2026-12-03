@@ -98,7 +98,7 @@ portos stop                      # stops it from another terminal
 
 While it runs, the daemon watches `config/` and applies valid changes within about a second. If the configuration becomes invalid, it keeps running what it had and logs the problem. `portos config apply` applies changes immediately.
 
-`portos daemon --service` is for the OS service manager. On Windows it requires the installer (M4).
+`portos daemon --service` is for the OS service manager. On Windows it requires the installer (M4). To start the daemon at login on Linux or macOS without an installer, use `portos service install`; see [running as a daemon or service](run-as-daemon.md).
 
 ## Commands
 

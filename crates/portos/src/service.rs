@@ -130,7 +130,9 @@ fn xml(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;")
 }
 
+/// launchd has no journal: stdout and stderr go to `<home>/logs/daemon.log`.
 fn launchd_plist(exe: &str, home: &str) -> String {
+    let log = xml(&format!("{}/logs/daemon.log", home.trim_end_matches('/')));
     let args = [exe, "daemon", "--home", home].iter().fold(String::new(), |mut out, a| {
         out.push_str("\n    <string>");
         out.push_str(&xml(a));
@@ -147,7 +149,9 @@ fn launchd_plist(exe: &str, home: &str) -> String {
            <key>ProgramArguments</key>\n  <array>{args}\n  </array>\n  \
            <key>RunAtLoad</key>\n  <true/>\n  \
            <key>KeepAlive</key>\n  <dict>\n    <key>SuccessfulExit</key>\n    <false/>\n  </dict>\n  \
-           <key>ProcessType</key>\n  <string>Background</string>\n\
+           <key>ProcessType</key>\n  <string>Background</string>\n  \
+           <key>StandardOutPath</key>\n  <string>{log}</string>\n  \
+           <key>StandardErrorPath</key>\n  <string>{log}</string>\n\
          </dict>\n\
          </plist>\n"
     )
@@ -207,6 +211,8 @@ mod tests {
         assert!(d.contents.contains("<string>daemon</string>\n    <string>--home</string>"));
         assert_eq!(d.load[0][..3], ["launchctl", "bootstrap", "gui/501"]);
         assert_eq!(d.unload, [["launchctl", "bootout", "gui/501/com.portoperatingsystem.portos"]]);
+        let log = "<string>/Users/ada/Library/Application Support/portos/logs/daemon.log</string>";
+        assert!(d.contents.contains(&format!("<key>StandardErrorPath</key>\n  {log}")), "{}", d.contents);
     }
 
     #[test]

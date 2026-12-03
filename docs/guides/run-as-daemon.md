@@ -1,0 +1,69 @@
+# Run Port OS as a daemon or a service
+
+`portos` works without anything running in the background: each command starts what it needs and stops again. A daemon keeps your devices connected between commands, so commands are faster and device state stays current. This guide covers the three ways to run one. The [CLI guide](cli.md#daemon-or-one-shot) explains how commands find it.
+
+| Way | Starts | Stops | Good for |
+|---|---|---|---|
+| In a terminal: `portos daemon` | When you run it | Ctrl-C or `portos stop` | Trying things out, development |
+| Per-user service: `portos service install` | At login, and again after a crash | `portos service uninstall` | A computer you use every day; a Raspberry Pi with lingering enabled |
+| Installed service (installer) | At boot | The OS service manager | Desktop app customers (arrives with the installers, M4) |
+
+All three run the same runtime on the same home, so you can move between them without losing configuration, plugin secrets, the installation identity or the Port OS Cloud link. Only one can own a home at a time: stop one before starting another.
+
+## In a terminal
+
+```sh
+portos daemon                    # logs to this terminal; Ctrl-C stops it
+portos stop                      # from another terminal
+```
+
+While it runs, the daemon applies valid changes to `config/` within about a second.
+
+## As a per-user service
+
+`portos service install` registers `portos daemon` for the current home with your operating system's service manager, using the `portos` binary you ran it with:
+
+- **Linux:** a systemd user unit, `~/.config/systemd/user/portos.service`, enabled and started with `systemctl --user`.
+- **macOS:** a launchd LaunchAgent, `~/Library/LaunchAgents/com.portoperatingsystem.portos.plist`, loaded with `launchctl`.
+
+See what it would do first; this changes nothing:
+
+```sh
+portos service install --dry-run
+```
+
+Then install it. Stop a daemon you started in a terminal first, or the command exits with code 5:
+
+```sh
+portos stop
+portos service install
+portos status                    # the daemon now answers
+```
+
+The service starts again after a crash. A Linux user service runs while you are logged in; to keep it running at boot without a login, for example on a Raspberry Pi, run `loginctl enable-linger` once.
+
+If you move the `portos` binary or want the service to use another home, run `portos service install` again from the new binary, with `--home` if needed; it rewrites the definition.
+
+To remove the service:
+
+```sh
+portos service uninstall
+```
+
+This stops the daemon and removes the service definition. The home and everything in it are kept; see [uninstalling and your data](uninstall-and-data.md).
+
+On Windows, the Port OS installer registers the service (M4). Until then, run `portos daemon` in a terminal.
+
+## Logs
+
+| How it runs | Where the logs go |
+|---|---|
+| In a terminal | The terminal (stderr) |
+| Linux user service | The journal: `journalctl --user -u portos` |
+| macOS LaunchAgent | `<home>/logs/daemon.log` |
+
+Set the level with `log_level` under `[daemon]` in `config/portos.toml`, or with the `PORTOS_LOG` environment variable, as described in [the CLI guide](cli.md#logs).
+
+## Check it
+
+`portos status` shows whether a daemon answers and which instances are running. `portos doctor` checks the configuration, secrets, identity and cloud link, and whether a daemon is running.

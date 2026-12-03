@@ -46,7 +46,7 @@ portos cloud link                         # shows a code to approve on the Port 
 portos plugin install philips-hue
 ```
 
-The [CLI guide](docs/guides/cli.md) covers commands, exit codes, the daemon, embedding with `app-server` and MCP setup. The [Philips Hue guide](docs/guides/philips-hue.md) sets up local control of Hue lights; until packaged plugins arrive it installs the plugin from this repository. To connect your own devices, [write a plugin in Python](docs/guides/plugin-authoring.md). The [error reference](docs/reference/errors.md) explains every typed error.
+The [CLI guide](docs/guides/cli.md) covers commands, exit codes, the daemon, embedding with `app-server` and MCP setup. The [Philips Hue guide](docs/guides/philips-hue.md) sets up local control of Hue lights; until packaged plugins arrive it installs the plugin from this repository. To connect your own devices, [write a plugin in Python](docs/guides/plugin-authoring.md). To run Port OS in the background, see [running as a daemon or service](docs/guides/run-as-daemon.md); to link this computer to your account, [connect to Port OS Cloud](docs/guides/connect-to-port-os.md); before removing it, read [uninstalling and your data](docs/guides/uninstall-and-data.md). The [error reference](docs/reference/errors.md) explains every typed error.
 
 ## Building from source
 
