@@ -23,6 +23,7 @@ Commands:
   instances   List configured plugin instances
   devices     Find, inspect and control devices
   plugin      Manage installed plugins
+  doctor      Check this installation for problems (offline; never prints secrets)
   secrets     Store credentials that plugins request, such as a Hue application key
   cloud       Port OS Cloud connection
   help        Print this message or the help of the given subcommand(s)
@@ -368,6 +369,20 @@ Arguments:
 Options:
       --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
       --key <FILE>    Private key file from `portos plugin keygen`
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos doctor`
+
+```text
+Check this installation for problems (offline; never prints secrets)
+
+Usage: portos doctor [OPTIONS]
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
       --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
       --json          Print machine-readable JSON
   -h, --help          Print help

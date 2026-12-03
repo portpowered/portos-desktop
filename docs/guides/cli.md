@@ -119,6 +119,7 @@ The full `--help` text of every command is in the [CLI reference](../reference/c
 | `portos plugin install --from <DIR> [--force]` | Installs a release; `--force` replaces the same version. |
 | `portos plugin keygen --out <FILE>` | Creates a signing key and prints its public key. |
 | `portos plugin sign --key <FILE> <DIR>` | Signs a release directory (writes `plugin.sig`). |
+| `portos doctor` | Checks the installation without changing it: configuration (including plugin trust and the Python opt-in), every secret an enabled instance needs, unreadable plugin releases, and whether a daemon runs. Prints `ok`, `warn` or `fail` per check, never secret values; exits 1 if any check fails. |
 | `portos secrets set <INSTANCE> <NAME>` | Stores a secret a plugin asks for (e.g. a Hue application key), read from stdin; never printed. The plugin's manifest must list the name in `permissions.secrets`; the instance reads it when it next starts. |
 | `portos cloud status \| link \| unlink` | Port OS Cloud connection (link and unlink arrive in M3). |
 

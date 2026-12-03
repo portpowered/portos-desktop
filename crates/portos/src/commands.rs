@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use portos_config::{Home, SignatureStatus, Trust, load_snapshot, plan, read_plugin, signing};
+use portos_runtime::{FileSecrets, ipc};
 use serde_json::{Value, json};
 
 use crate::client::{Client, Need};
@@ -82,6 +83,7 @@ pub async fn run(cli: Cli) -> Result<(), Failure> {
         Command::Plugin(PluginCmd::Install { from, force }) => install_plugin(&home, &from, force, out),
         Command::Plugin(PluginCmd::Keygen { out: file }) => keygen(&file, out),
         Command::Plugin(PluginCmd::Sign { key, dir }) => sign_plugin(&key, &dir, out),
+        Command::Doctor => doctor(&home, out).await,
         Command::Secrets(SecretsCmd::Set { instance, name }) => set_secret(&home, &instance, &name, out),
         Command::Cloud(CloudCmd::Status) => one_shot(&home, ne, Need::Nothing, "cloud/status", Value::Null, |v, _| out.value(v)).await,
         Command::Cloud(CloudCmd::Link) => one_shot(&home, ne, Need::Nothing, "cloud/link", Value::Null, |v, _| out.value(v)).await,
@@ -214,6 +216,54 @@ fn write_private(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     options.open(file)?.write_all(bytes)
+}
+
+/// Offline checks of what commands and the daemon need: valid
+/// configuration (which includes plugin trust and the Python opt-in),
+/// every secret an enabled instance's plugin declares, readable plugin
+/// releases, and whether a daemon is running. Never prints secret values.
+/// Exits 1 when a check fails.
+async fn doctor(home: &Home, out: Out) -> Result<(), Failure> {
+    let mut checks: Vec<Value> = Vec::new();
+    let mut add = |check: &str, status: &str, message: String| checks.push(json!({"check": check, "status": status, "message": message}));
+    match load_snapshot(home) {
+        Ok(desired) => {
+            add("config", "ok", format!("valid, {} instance(s)", desired.instances.len()));
+            let secrets = FileSecrets::new(home);
+            for (id, inst) in desired.instances.iter().filter(|(_, i)| i.spec.instance.enabled) {
+                for name in &inst.plugin.manifest.permissions.secrets {
+                    if secrets.is_set(id, name) {
+                        add("secrets", "ok", format!("{id}: {name} is set"));
+                    } else {
+                        add("secrets", "fail", format!("{id}: {name} is not set; store it with `portos secrets set {id} {name}`"));
+                    }
+                }
+            }
+        }
+        Err(issues) => {
+            for i in &issues.0 {
+                add("config", "fail", format!("{}: {}", i.file.display(), i.message));
+            }
+        }
+    }
+    for p in list_plugins(home).iter().filter(|p| p.get("error").is_some()) {
+        add("plugins", "warn", format!("{} {}: {}", s(&p["id"]), s(&p["version"]), s(&p["error"])));
+    }
+    match ipc::connect(home).await {
+        Ok(Some(peer)) => {
+            peer.close().await;
+            add("daemon", "ok", "running".to_owned());
+        }
+        Ok(None) => add("daemon", "ok", "not running; commands start a temporary runtime".to_owned()),
+        Err(e) => add("daemon", "warn", format!("cannot check: {e}")),
+    }
+    let ok = !checks.iter().any(|c| c["status"] == "fail");
+    out.doctor(&checks, ok);
+    if ok { Ok(()) } else { Err(Failure::silent(exit::FAILURE)) }
+}
+
+fn s(v: &Value) -> String {
+    v.as_str().map_or_else(|| v.to_string(), str::to_owned)
 }
 
 /// Writes `private/secrets/<instance>/<name>` (the interim store that

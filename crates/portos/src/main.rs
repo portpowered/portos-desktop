@@ -69,6 +69,8 @@ pub enum Command {
     /// Manage installed plugins.
     #[command(subcommand)]
     Plugin(PluginCmd),
+    /// Check this installation for problems (offline; never prints secrets).
+    Doctor,
     /// Store credentials that plugins request, such as a Hue application key.
     #[command(subcommand)]
     Secrets(SecretsCmd),

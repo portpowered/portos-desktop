@@ -60,7 +60,7 @@ bridge_host = "192.168.1.20"
 | `request_timeout_ms` | `5000` | How long to wait for the bridge. |
 | `poll_interval_ms` | `10000` | How often to read the lights for changes made elsewhere, such as in the Hue app or with a wall switch. `0` turns polling off. |
 
-Check it with `portos config validate`.
+Check it with `portos doctor`, which also confirms the key is stored.
 
 ## 4. Control your lights
 
@@ -91,6 +91,8 @@ A light's device ID comes from its Zigbee unique ID, for example `hue/00-17-88-0
 From an AI coding tool, add `portos mcp` as described in the [CLI guide](cli.md#use-from-an-ai-coding-tool-portos-mcp); the lights appear to it as devices.
 
 ## Troubleshooting
+
+Start with `portos doctor`: it reports invalid configuration and a missing application key before you run a command.
 
 | What you see | Why | What to do |
 |---|---|---|

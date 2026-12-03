@@ -232,6 +232,16 @@ impl Out {
         }
     }
 
+    pub fn doctor(self, checks: &[Value], ok: bool) {
+        if self.json {
+            return self.print_json(&json!({"ok": ok, "checks": checks}));
+        }
+        for c in checks {
+            println!("{:<5} {}: {}", s(&c["status"]), s(&c["check"]), s(&c["message"]));
+        }
+        println!("{}", if ok { "No problems found." } else { "Problems found; see the lines marked fail." });
+    }
+
     pub fn secret_set(self, instance: &str, name: &str) {
         if self.json {
             self.print_json(&json!({"instance": instance, "name": name, "stored": true}));

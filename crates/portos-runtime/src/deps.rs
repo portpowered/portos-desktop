@@ -45,6 +45,13 @@ impl FileSecrets {
     pub fn new(home: &Home) -> Self {
         Self { dir: home.private_dir().join("secrets") }
     }
+
+    /// Whether `name` has a non-empty value for `instance_id`, without
+    /// returning the value (`portos doctor`).
+    #[must_use]
+    pub fn is_set(&self, instance_id: &str, name: &str) -> bool {
+        self.get(instance_id, name).is_ok_and(|v| !v.is_empty())
+    }
 }
 
 impl SecretResolver for FileSecrets {

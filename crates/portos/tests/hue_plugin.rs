@@ -194,3 +194,29 @@ fn secrets_set_stores_stdin_without_printing_it() {
     assert_eq!(run_with_stdin(h, &["secrets", "set", "hue", "../escape"], "x").status.code(), Some(2));
     assert_eq!(run_with_stdin(h, &["secrets", "set", "Bad Instance", "application-key"], "x").status.code(), Some(2));
 }
+
+#[test]
+fn doctor_finds_a_missing_secret_without_printing_secrets() {
+    let bridge = FakeBridge::start();
+    let th = home_with_hue(&bridge);
+    let h = th.home.root();
+    let o = run(h, &["doctor"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stdout(&o).contains("fail  secrets: hue: application-key is not set; store it with `portos secrets set hue application-key`"));
+
+    assert!(run_with_stdin(h, &["secrets", "set", "hue", "application-key"], "doctor-s3cret").status.success());
+    let o = run(h, &["--json", "doctor"]);
+    assert_eq!(o.status.code(), Some(0));
+    assert!(!String::from_utf8_lossy(&o.stdout).contains("doctor-s3cret"));
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["ok"], true);
+    let statuses: Vec<(&str, &str)> =
+        v["checks"].as_array().unwrap().iter().map(|c| (c["check"].as_str().unwrap(), c["status"].as_str().unwrap())).collect();
+    assert_eq!(statuses, [("config", "ok"), ("secrets", "ok"), ("daemon", "ok")]);
+
+    // Invalid configuration is reported per file.
+    std::fs::write(th.home.instances_dir().join("hue.toml"), "schema_version = 1\n[instance]\nid = \"hue\"\n").unwrap();
+    let o = run(h, &["doctor"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stdout(&o).lines().any(|l| l.starts_with("fail  config: ") && l.contains("hue.toml")), "{}", stdout(&o));
+}
