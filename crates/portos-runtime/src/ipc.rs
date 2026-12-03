@@ -141,6 +141,12 @@ const STOP_GRACE: Duration = Duration::from_millis(500);
 /// once every connection has closed and flushed its replies, so the reply
 /// to `daemon/stop` reaches the client before the daemon exits.
 pub fn serve(home: &Home, api: LocalApi, stop: CancellationToken) -> io::Result<JoinHandle<()>> {
+    serve_at(&endpoint(home), api, stop)
+}
+
+/// [`serve`] on another endpoint: a pipe name or a socket path, such as the
+/// one `portos app-server --listen` names.
+pub fn serve_at(name: &str, api: LocalApi, stop: CancellationToken) -> io::Result<JoinHandle<()>> {
     let conn_stop = stop.clone();
     let connections: Arc<Mutex<JoinSet<()>>> = Arc::default();
     let tracked = connections.clone();
@@ -159,7 +165,7 @@ pub fn serve(home: &Home, api: LocalApi, stop: CancellationToken) -> io::Result<
             peer.close().await;
         });
     });
-    let listener = listen(&endpoint(home), on_connection, stop)?;
+    let listener = listen(name, on_connection, stop)?;
     Ok(tokio::spawn(async move {
         let _ = listener.await;
         let mut set = std::mem::take(&mut *lock(&connections));

@@ -92,12 +92,73 @@ pub async fn daemon(home: Home, service: bool) -> Result<(), Failure> {
     Ok(())
 }
 
-pub async fn app_server(home: Home, listen: &str) -> Result<(), Failure> {
-    if listen != "stdio://" {
-        return Err(Failure::new(exit::USAGE, format!("unsupported --listen {listen:?}: this build supports stdio:// only")));
+/// The socket path or pipe name `--listen` asks for; `None` for stdio.
+fn listen_endpoint(listen: &str) -> Result<Option<String>, Failure> {
+    let usage = |why: &str| Err(Failure::new(exit::USAGE, format!("--listen {listen:?}: {why}")));
+    if listen == "stdio://" {
+        return Ok(None);
     }
+    if let Some(path) = listen.strip_prefix("unix://") {
+        if cfg!(windows) {
+            return usage("unix:// is for Linux and macOS; use pipe://<name> on Windows");
+        }
+        let path = std::path::Path::new(path);
+        if !path.is_absolute() {
+            return usage("unix:// needs an absolute socket path");
+        }
+        // A stale socket is replaced; anything else at the path is kept.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::FileTypeExt;
+            if std::fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_socket()) {
+                return usage("the path exists and is not a socket");
+            }
+        }
+        return Ok(Some(path.display().to_string()));
+    }
+    if let Some(name) = listen.strip_prefix("pipe://") {
+        if !cfg!(windows) {
+            return usage("pipe:// is for Windows; use unix://<path> on Linux and macOS");
+        }
+        if name.is_empty() || name.len() > 200 || name.contains(['\\', '/']) {
+            return usage("pipe:// needs a name without slashes, such as pipe://my-app-portos");
+        }
+        return Ok(Some(format!(r"\\.\pipe\{name}")));
+    }
+    usage("use stdio://, unix://<path> or pipe://<name>")
+}
+
+/// Resolves once stdin is closed: the parent that started this process is
+/// gone or wants it to stop. Input is ignored.
+async fn stdin_closed() {
+    use tokio::io::AsyncReadExt;
+    let mut stdin = tokio::io::stdin();
+    let mut buf = [0u8; 1024];
+    while matches!(stdin.read(&mut buf).await, Ok(n) if n > 0) {}
+}
+
+pub async fn app_server(home: Home, listen: &str) -> Result<(), Failure> {
+    let endpoint = listen_endpoint(listen)?;
     let (lock, runtime) = own(&home)?;
     let stop = CancellationToken::new();
+    if let Some(name) = endpoint {
+        // Listen first, so clients can connect while instances start.
+        let server = ipc::serve_at(&name, LocalApi::new(runtime.clone(), stop.clone()), stop.clone())
+            .map_err(|e| Failure::new(exit::FAILURE, format!("cannot listen on {name}: {e}")))?;
+        start(&runtime).await;
+        runtime.hold_cloud_connection().await;
+        tracing::info!(endpoint = %name, "portos app-server ready");
+        tokio::select! {
+            () = stdin_closed() => {}
+            () = stop.cancelled() => {}
+            () = terminate_signal() => {}
+        }
+        stop.cancel();
+        let _ = server.await;
+        runtime.shutdown().await;
+        drop(lock);
+        return Ok(());
+    }
     start(&runtime).await;
     runtime.hold_cloud_connection().await;
     let peer = Peer::spawn(

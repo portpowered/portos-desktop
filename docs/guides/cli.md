@@ -263,6 +263,8 @@ Every method, with its params and result, is in the [local API reference](../ref
 
 `origin` may be `"local"` (the default) or `"mcp"`. Use `"mcp"` when you forward requests from an AI assistant, so the MCP policy applies. A client can never claim the cloud origin.
 
+`--listen unix://<path>` (Linux and macOS) or `--listen pipe://<name>` (Windows) serves the same API on a socket or named pipe instead, until a client sends `shutdown` or stdin closes; see [embedding Port OS](embed-app-server.md#listen-on-a-socket-or-pipe).
+
 The daemon serves the same methods over its IPC endpoint, which is what the one-shot commands use.
 
 Errors use JSON-RPC error objects. Port OS codes carry their name in `data.type`; computer-use errors add a finer `data.reason` such as `STALE_OBSERVATION`.

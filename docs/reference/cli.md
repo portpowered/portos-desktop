@@ -166,7 +166,7 @@ Usage: portos app-server [OPTIONS]
 
 Options:
       --home <DIR>       Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
-      --listen <LISTEN>  Transport. Only `stdio://` in this build [default: stdio://]
+      --listen <LISTEN>  Transport: `stdio://`, `unix://<absolute path>` (Linux, macOS) or `pipe://<name>` (Windows). With a socket or pipe, the app-server exits when its stdin closes or a client sends `shutdown` [default: stdio://]
       --no-ephemeral     Fail instead of starting a temporary runtime when no daemon is running
       --json             Print machine-readable JSON
   -h, --help             Print help

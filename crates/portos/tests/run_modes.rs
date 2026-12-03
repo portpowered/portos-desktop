@@ -466,6 +466,82 @@ fn f04_a_daemon_started_with_a_bad_edit_runs_the_last_known_good_configuration()
     assert_eq!(v["lastKnownGood"], false, "{v}");
 }
 
+/// A connection to `app-server --listen`: its reader and its writer.
+type Listener = (BufReader<Box<dyn std::io::Read>>, Box<dyn Write>);
+
+/// A client of `app-server --listen` on a socket or pipe, std only.
+fn dial_listener(name: &str) -> Option<Listener> {
+    #[cfg(windows)]
+    {
+        let file = std::fs::OpenOptions::new().read(true).write(true).open(name).ok()?;
+        let reader: Box<dyn std::io::Read> = Box::new(file.try_clone().ok()?);
+        Some((BufReader::new(reader), Box::new(file)))
+    }
+    #[cfg(unix)]
+    {
+        let stream = std::os::unix::net::UnixStream::connect(name).ok()?;
+        let reader: Box<dyn std::io::Read> = Box::new(stream.try_clone().ok()?);
+        Some((BufReader::new(reader), Box::new(stream)))
+    }
+}
+
+fn call_listener(conn: &mut Listener, id: i64, method: &str) -> Value {
+    writeln!(conn.1, "{}", json!({"jsonrpc": "2.0", "id": id, "method": method})).unwrap();
+    conn.1.flush().unwrap();
+    let mut line = String::new();
+    conn.0.read_line(&mut line).unwrap();
+    serde_json::from_str(&line).unwrap()
+}
+
+/// M02: `app-server --listen` serves the local API on a socket or pipe the
+/// parent names, and exits on `shutdown` or when its stdin closes.
+#[test]
+fn m02_app_server_listens_on_a_socket_or_pipe() {
+    let th = home_with_lights();
+    let h = th.home.root();
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let unique = format!("portos-test-{}-{nanos}", std::process::id());
+    let (listen, name) = if cfg!(windows) {
+        (format!("pipe://{unique}"), format!(r"\\.\pipe\{unique}"))
+    } else {
+        let path = th.home.root().join("api.sock").display().to_string();
+        (format!("unix://{path}"), path)
+    };
+    let spawn = || {
+        Guard(
+            portos(h)
+                .args(["app-server", "--listen", &listen])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        )
+    };
+    let connect = || wait_for(Duration::from_secs(20), "the listener", || dial_listener(&name));
+
+    let mut server = spawn();
+    let mut conn = connect();
+    let routes = wait_for(Duration::from_secs(20), "the routes", || {
+        let v = call_listener(&mut conn, 1, "routes/list");
+        (v["result"]["routes"].as_array().map_or(0, Vec::len) == 2).then_some(v)
+    });
+    assert_eq!(routes["result"]["routes"].as_array().unwrap().len(), 2);
+    assert!(call_listener(&mut conn, 2, "shutdown").get("result").is_some());
+    assert_eq!(wait_exit(&mut server.0, Duration::from_secs(20)), Some(0));
+
+    // Closing its stdin stops it too: it never outlives its parent.
+    let mut server = spawn();
+    drop(connect());
+    drop(server.0.stdin.take());
+    assert_eq!(wait_exit(&mut server.0, Duration::from_secs(20)), Some(0));
+
+    let wrong = if cfg!(windows) { "unix:///tmp/portos.sock" } else { "pipe://portos" };
+    for listen in [wrong, "tcp://127.0.0.1:1"] {
+        assert_eq!(run(h, &["app-server", "--listen", listen]).status.code(), Some(2), "{listen}");
+    }
+}
+
 #[test]
 fn m06_concurrent_daemons_have_one_owner() {
     let th = home_with_lights();

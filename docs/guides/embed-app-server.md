@@ -10,9 +10,9 @@ Use it when your program should own the runtime: it starts when you start the ch
 portos app-server --listen stdio://
 ```
 
-`--listen stdio://` is the default and the only transport in this build. Add `--home <DIR>` (or set `PORTOS_HOME`) to use a home other than [the default](cli.md#the-home-directory).
+`--listen stdio://` is the default. To reach it from more than one connection, or from a process other than the parent, see [listen on a socket or pipe](#listen-on-a-socket-or-pipe). Add `--home <DIR>` (or set `PORTOS_HOME`) to use a home other than [the default](cli.md#the-home-directory).
 
-The app-server owns its home, like a daemon. A second app-server or a daemon for the same home is refused while it runs. One-shot `portos` commands for that home fail too, because they cannot reach it: it has no local endpoint. Give each embedding program its own home if they run at the same time.
+The app-server owns its home, like a daemon. A second app-server or a daemon for the same home is refused while it runs. One-shot `portos` commands for that home fail too, because they cannot reach it: it does not serve the home's endpoint, even with `--listen` on a socket or pipe. Give each embedding program its own home if they run at the same time.
 
 ## Talk to it
 
@@ -25,6 +25,21 @@ The app-server owns its home, like a daemon. A second app-server or a daemon for
 ## Stop it
 
 Send `shutdown`, or close its stdin. Either way it answers every request it has already read, stops the plugin workers and exits with code 0. A child that is killed instead leaves no workers behind, but a command it was running may or may not have taken effect.
+
+## Listen on a socket or pipe
+
+Instead of stdio, the app-server can serve the same local API on an endpoint you name, to as many connections as you open:
+
+```sh
+portos app-server --listen unix:///run/my-app/portos.sock   # Linux and macOS
+portos app-server --listen pipe://my-app-portos              # Windows: \\.\pipe\my-app-portos
+```
+
+- A `unix://` path must be absolute. The socket is created with mode 0600 and removed when the app-server stops. A stale socket at the path is replaced; any other file there makes the app-server refuse to start (exit code 2).
+- A `pipe://` name must have no slashes. It is refused if the pipe already exists, and it takes no connections from other computers.
+- Each connection is one JSON-RPC session, as on stdio, and `initialize` is optional.
+- It stops when a client sends `shutdown`, or when its stdin closes. Keep a pipe to its stdin open for as long as it should run, so it never outlives your program; started with stdin from `/dev/null` (or `NUL`), it stops at once.
+- Stdout carries nothing in this mode; logs still go to stderr.
 
 ## A minimal host
 

@@ -50,7 +50,7 @@ Every mode builds the same runtime with the same plugins and policy. They differ
 | Daemon | `portos daemon` | Ctrl-C, SIGTERM or `portos stop` | Named pipe or Unix socket | Yes | Yes, when linked and enabled |
 | Service | `portos service install`, or the Debian or macOS package | The OS service manager stops it | Same as the daemon (it runs `portos daemon`) | Yes | Yes, when linked and enabled |
 | One-shot | Any command, such as `portos devices list`, with no daemon running | The command finishes | In-process calls | No | Never |
-| Embedded app-server | `portos app-server --listen stdio://` | The parent closes stdin or sends `shutdown` | JSON-RPC on stdio | No; call `config/apply` | Yes, when linked and enabled |
+| Embedded app-server | `portos app-server --listen stdio://` (or `unix://<path>`, `pipe://<name>`) | The parent closes stdin or sends `shutdown` | JSON-RPC on stdio, or on the socket or pipe it names | No; call `config/apply` | Yes, when linked and enabled |
 | Local MCP | `portos mcp` | The MCP client ends the session | MCP on stdio | No | Only through a daemon it uses |
 
 How a command finds the runtime:

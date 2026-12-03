@@ -57,7 +57,9 @@ pub enum Command {
     Stop,
     /// Serve the local API as JSON-RPC to a parent process.
     AppServer {
-        /// Transport. Only `stdio://` in this build.
+        /// Transport: `stdio://`, `unix://<absolute path>` (Linux, macOS) or
+        /// `pipe://<name>` (Windows). With a socket or pipe, the app-server
+        /// exits when its stdin closes or a client sends `shutdown`.
         #[arg(long, default_value = "stdio://")]
         listen: String,
     },
