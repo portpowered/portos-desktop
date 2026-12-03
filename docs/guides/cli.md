@@ -259,25 +259,7 @@ portos app-server --listen stdio://
 
 The protocol is newline-delimited JSON-RPC 2.0, one message per line, with a 1 MiB maximum frame. Send `initialize` first. The response carries `protocolVersion`, `serverInfo` and `installationId`. Send `shutdown` to stop the runtime cleanly; closing stdin also stops it. The app-server owns its home, so do not run a daemon for the same home at the same time.
 
-| Method | Params | Result |
-|---|---|---|
-| `initialize` | `{clientInfo}` | `{protocolVersion, serverInfo, installationId}` |
-| `initialized` | — | `null` (optional acknowledgement) |
-| `daemon/status`, `daemon/health` | — | status object, `{status: "ok"}` |
-| `config/validate`, `config/plan` | — | validation, plan |
-| `config/apply` (alias `config/reload`) | — | reconcile report |
-| `instances/list` | — | `{instances}` |
-| `endpoints/list` (alias `routes/list`) | — | `{routes}` |
-| `endpoints/query` | `{query?, interface?}` | `{routes}` |
-| `endpoints/get` | `{target}` | `{route}` |
-| `attributes/query` | `{target}` | `{route, attributes}` |
-| `message/dispatch` | `{target, message: "power/turn-off[@1.0]", body?, timeoutMs?, origin?}` | dispatch outcome |
-| `media/get` | `{mediaId}` (the ID or its `portos-media:` URL) | `{mediaId, mimeType, byteLength, sha256, url, expiresAt, data}` with `data` in base64. A plugin returns a `portos-media:` URL instead of inline data when asked for `responseFormat: "URL"`, for example `snapshot/get-snapshot`. Objects live in the home's `private/media/` for 15 minutes and only as long as the runtime that stored them; `NOT_FOUND` once expired, after a restart, or when the instance was removed |
-| `cloud/status` | — | `{linked, state}`, and `scope` and `accessTokenExpiresAt` when linked. While a `cloud/link` waits for approval, `state` is `linking` with the same fields `cloud/link` returned; after a link failed, `lastLinkError` is the error. On a daemon or embedded app-server, a linked home also has `connection`: `online`, `connecting`, `offline`, `disabled`, `refused` or `revoked` |
-| `cloud/unlink` | — | `{linked: false, wasLinked, revokedAtServer}`; `revokedAtServer` is `true` only when Port OS Cloud confirmed the revocation. A link still waiting for approval is abandoned first |
-| `cloud/publication/update` | `{instance, publish}` | `{instance, publish, changed}`; sets `[cloud] publish` in the instance file and applies it when the instance is running |
-| `cloud/link` | — | `{linked: false, state: "linking", userCode, verificationUri, verificationUriComplete, expiresAt}` at once; show the code and open the address. The runtime then waits for approval in the background, so call it on a daemon or an embedded app-server, and watch `cloud/status`. Calling it again while it waits returns the same code. `CONFLICT` (`ALREADY_LINKED`) when linked |
-| `shutdown` (alias `daemon/stop`) | — | `{}` |
+Every method, with its params and result, is in the [local API reference](../reference/local-api.md).
 
 `origin` may be `"local"` (the default) or `"mcp"`. Use `"mcp"` when you forward requests from an AI assistant, so the MCP policy applies. A client can never claim the cloud origin.
 

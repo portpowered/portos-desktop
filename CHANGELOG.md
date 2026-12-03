@@ -34,7 +34,7 @@ Development builds only. Nothing has been released yet.
 - **Build provenance.** `scripts/release.py provenance` writes an unsigned SLSA v1 provenance statement for every file in a release; the release workflow writes one and the evidence manifest checks it against the files and the commit.
 - **SBOM.** `scripts/sbom.py` writes a CycloneDX 1.5 SBOM per release target, `portos-<version>-<platform>.cdx.json`: every crate the shipped binaries contain, with its package URL, license and the SHA-256 `Cargo.lock` pins. The release workflow builds one per target, and the evidence manifest names it.
 - **Release workflow.** A `v*` tag builds and tests the archive on each target, writes an evidence manifest that fails on any skipped or failed gate, and creates a draft pre-release with these notes (`scripts/release.py`, `.github/workflows/release.yml`). Nothing is published without a person.
-- **References.** [CLI](docs/reference/cli.md), [configuration](docs/reference/config.md) and [errors](docs/reference/errors.md), each checked against the code in CI. The guides' tagged walkthroughs and every configuration example are run or validated in CI.
+- **References.** [CLI](docs/reference/cli.md), [configuration](docs/reference/config.md), [errors](docs/reference/errors.md), the [local API](docs/reference/local-api.md) and the [plugin protocol](docs/reference/plugin-protocol.md), each checked against the code in CI. The guides' tagged walkthroughs and every configuration example are run or validated in CI.
 
 ### Security and privacy
 

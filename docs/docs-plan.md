@@ -39,13 +39,12 @@ docs/
     connect-to-port-os.md  computer-use-permissions.md  use-with-ai-assistants.md
     run-as-daemon.md  embed-app-server.md  local-mcp-codex-claude.md
     philips-hue.md (R2)  troubleshooting.md  uninstall-and-data.md  upgrade.md
-  reference/                   # generated, drift-checked in CI; never hand-edited
-    cli.md                     #   from clap command definitions
-    config.md                  #   from config JSON Schemas (portos.toml, instances.d, policies.d)
-    local-api.md               #   embedded app-server / IPC methods from schemas
-    plugin-protocol-v1.md      #   from schemas/plugin/v1
-    plugin-manifest.md         #   from manifest schema
-    errors.md                  #   unified error codes and meanings
+  reference/                   # drift-checked in CI against the code
+    cli.md                     #   generated from clap command definitions; never hand-edited
+    config.md                  #   hand-written: portos.toml, instances.d, policies.d, layout.toml and the plugin manifest
+    local-api.md               #   hand-written: embedded app-server / IPC methods
+    plugin-protocol.md         #   hand-written: plugin protocol v1
+    errors.md                  #   hand-written: unified error codes and meanings
   development/
     TESTING.md                 # how to run L0–L7, fixtures, scenario DSL, adding a test, flaky-test policy
     RELEASING.md               # release runbook (implements release-plan.md checklist)
@@ -86,7 +85,7 @@ The plan files live under `docs/` (moved from the repository root), which the RE
 ## 4. Docs-as-code rules
 
 1. **Same change.** A behaviour change and its docs change land in the same PR. Reviewers block PRs that change CLI flags, config, permissions, error codes or user-visible flows without docs.
-2. **Generated references are never hand-edited.** `make docs` regenerates them, and CI fails on drift. This follows the monolith's generated-docs practice.
+2. **Generated references are never hand-edited.** `make docs` regenerates them, and CI fails on drift. This follows the monolith's generated-docs practice. *Implemented differently:* only the CLI reference is generated (`PORTOS_UPDATE_DOCS=1 cargo test -p portos --test docs`). The others are written by hand, because there are no JSON Schemas to generate them from, and `crates/portos/tests/docs.rs` and `crates/portos-config/tests/reference_docs.rs` fail when the code has a method, field, key or error the page lacks, or the page names one the code does not have.
 3. **Every command in a guide is executable.** Shell blocks tagged `test` in guides run in CI against a temporary home with fixture plugins and a mock gateway (test plan DOC03). Install guides run literally in the installation VMs (test plan §8a). *Implemented for development builds:* `sh test` and `toml file=<path>` blocks run as one walkthrough per guide from an empty home, and `# -> text` asserts output. See [TESTING.md](development/TESTING.md#testable-docs). The CLI quickstart is tagged. There is no mock gateway yet, because cloud commands are M3.
 4. **Every config example validates** against the shipped JSON Schema (DOC04). *Implemented:* every TOML example in the user docs passes `portos config validate` (config model, manifest model and the plugin's schema), and JSON examples must parse.
 5. **Links and style are checked.** Link checking uses `lychee`, as Echo does. Markdown lint uses the monolith's markdown linter conventions.

@@ -78,21 +78,6 @@ fn every_exit_code_is_in_the_cli_guide() {
     }
 }
 
-#[test]
-fn every_local_api_method_is_in_the_cli_guide() {
-    let guide = cli_guide();
-    let src = std::fs::read_to_string(repo().join("crates/portos-runtime/src/api.rs")).unwrap();
-    let mut methods = vec![];
-    // Match arms of `LocalApi::call`: `"a/b" | "c" => ...`.
-    for line in src.lines().map(str::trim_start).filter(|l| l.starts_with('"') && l.contains("=>")) {
-        let arms = line.split("=>").next().unwrap();
-        methods.extend(arms.split('|').map(|m| m.trim().trim_matches('"').to_owned()));
-    }
-    assert!(methods.len() >= 15, "could not parse api.rs: {methods:?}");
-    let missing: Vec<_> = methods.iter().filter(|m| !guide.contains(&format!("`{m}`"))).collect();
-    assert!(missing.is_empty(), "docs/guides/cli.md does not document local API methods: {missing:?}");
-}
-
 fn markdown_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
@@ -778,4 +763,84 @@ fn the_test_plan_coverage_table_names_real_tests() {
         }
     }
     assert!(problems.is_empty(), "docs/development/TESTING.md coverage table:\n{}", problems.join("\n"));
+}
+
+/// Backticked names in the first cell of each table row, such as
+/// "| `endpoints/list` (alias `routes/list`) | ...".
+fn first_cell_names(page: &str) -> std::collections::BTreeSet<String> {
+    page.lines()
+        .filter_map(|l| l.strip_prefix("| `"))
+        .flat_map(|rest| {
+            let cell = format!("`{}", rest.split(" |").next().unwrap_or(""));
+            cell.split('`').skip(1).step_by(2).map(str::to_owned).collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// DOC01, the local API: every method `LocalApi` answers (the string
+/// arms of its `match`) is in `docs/reference/local-api.md`, and the
+/// page names no other.
+#[test]
+fn every_local_api_method_is_in_the_local_api_reference() {
+    let root = repo();
+    let source = std::fs::read_to_string(root.join("crates/portos-runtime/src/api.rs")).unwrap();
+    let mut methods = std::collections::BTreeSet::new();
+    for line in source.lines().map(str::trim_start).filter(|l| l.starts_with('"') && l.contains("=>")) {
+        let pattern = line.split("=>").next().unwrap();
+        methods.extend(pattern.split('"').skip(1).step_by(2).map(str::to_owned));
+    }
+    assert!(methods.contains("message/dispatch") && methods.contains("cloud/link"), "could not parse the methods: {methods:?}");
+    let page = std::fs::read_to_string(root.join("docs/reference/local-api.md")).unwrap();
+    let documented = first_cell_names(&page);
+    let missing: Vec<_> = methods.difference(&documented).collect();
+    let unknown: Vec<_> = documented.difference(&methods).collect();
+    assert!(missing.is_empty(), "docs/reference/local-api.md does not list: {missing:?}");
+    assert!(unknown.is_empty(), "docs/reference/local-api.md lists methods the local API does not answer: {unknown:?}");
+}
+
+/// DOC01, the plugin protocol: every method in `protocol::methods` has a
+/// heading in `docs/reference/plugin-protocol.md` (and no other method
+/// does), and every field of a protocol message is named on the page.
+#[test]
+fn the_plugin_protocol_reference_names_every_method_and_field() {
+    let root = repo();
+    let protocol = std::fs::read_to_string(root.join("crates/portos-domain/src/protocol.rs")).unwrap();
+    let block = protocol.split("pub mod methods {").nth(1).unwrap().split('}').next().unwrap();
+    let methods: std::collections::BTreeSet<String> =
+        block.lines().filter(|l| l.contains("pub const")).map(|l| l.split('"').nth(1).unwrap().to_owned()).collect();
+    assert!(methods.len() >= 15, "could not parse the methods: {methods:?}");
+    let page = std::fs::read_to_string(root.join("docs/reference/plugin-protocol.md")).unwrap();
+    let headings: std::collections::BTreeSet<String> = page
+        .lines()
+        .filter_map(|l| l.strip_prefix("### "))
+        .flat_map(|h| h.split('`').skip(1).step_by(2).map(str::to_owned).collect::<Vec<_>>())
+        .collect();
+    assert_eq!(headings, methods, "the method headings of docs/reference/plugin-protocol.md differ from protocol::methods");
+
+    // Fields of the protocol structs, and of the route a worker reports, in
+    // their camelCase wire names.
+    let route = std::fs::read_to_string(root.join("crates/portos-domain/src/route.rs")).unwrap();
+    let worker_route = route.split("pub struct WorkerRoute {").nth(1).unwrap().split('}').next().unwrap().to_owned();
+    let mut bodies: Vec<String> = protocol.split("pub struct ").skip(1).map(|s| s.split('}').next().unwrap().to_owned()).collect();
+    bodies.push(worker_route);
+    let mut fields = std::collections::BTreeSet::new();
+    for body in &bodies {
+        for line in body.lines().map(str::trim).filter(|l| l.starts_with("pub ") && l.contains(':')) {
+            let snake = line["pub ".len()..].split(':').next().unwrap();
+            let mut camel = String::new();
+            let mut upper = false;
+            for c in snake.chars() {
+                if c == '_' {
+                    upper = true;
+                } else {
+                    camel.push(if upper { c.to_ascii_uppercase() } else { c });
+                    upper = false;
+                }
+            }
+            fields.insert(camel);
+        }
+    }
+    assert!(fields.contains("supportedProtocolVersions") && fields.contains("nativeId"), "could not parse the fields: {fields:?}");
+    let missing: Vec<_> = fields.iter().filter(|f| !page.contains(&format!("`{f}`"))).collect();
+    assert!(missing.is_empty(), "docs/reference/plugin-protocol.md does not name the fields: {missing:?}");
 }

@@ -1,0 +1,207 @@
+# Plugin protocol v1 reference
+
+How the Port OS runtime (the host) and a plugin worker talk. The [plugin-authoring guide](../guides/plugin-authoring.md) shows it in use; the Rust SDK (`portos-plugin-sdk`) and the Python SDK (`sdk/python`) implement the worker side.
+
+This page is written by hand. A drift test (`crates/portos/tests/docs.rs`) fails when a method in `portos_domain::protocol::methods`, or a field of a protocol message, is missing from it, or when it names a method the code does not have.
+
+## Transport
+
+- The host starts one worker process per instance and talks to it over the worker's stdin and stdout. Stdout carries the protocol only; write diagnostics to stderr.
+- Messages are JSON-RPC 2.0, one UTF-8 JSON object per line. A line may be at most 1 MiB.
+- Both sides may send requests and notifications at any time and have up to 32 requests outstanding. Responses can come in any order.
+- Request IDs are strings prefixed by their direction, such as `host:101` and `worker:17`.
+- Field names are camelCase.
+
+The protocol version is `1`. The host refuses a worker that answers `initialize` with any other version.
+
+## Lifecycle
+
+1. The host sends `initialize`; the worker answers with its protocol version.
+2. The host sends the `initialized` notification.
+3. The host sends `instance/start` with the instance's settings, then `routes/enumerate`. Both must answer within the manifest's `execution.startup_timeout_ms`.
+4. The instance is running. The host sends `message/dispatch`, `attributes/query` and `instance/health`. The worker sends `routes/changed` and `attributes/changed`, and may ask for `secret/get`, `media/create` and `media/commit`.
+5. To stop, the host sends `instance/stop`, then `shutdown`, then closes stdin. A worker that has not exited within `execution.shutdown_timeout_ms` is killed.
+
+A worker that exits while a command is running makes that command `OUTCOME_UNKNOWN`. The host restarts the worker with backoff, never replaying the command.
+
+Every request and notification that names an instance must name the worker's own `instanceId`. Anything else is refused with `DENIED` (requests) or ignored (notifications).
+
+## Methods
+
+### `initialize`
+
+Host → worker, request.
+
+| Params field | Type | Meaning |
+|---|---|---|
+| `supportedProtocolVersions` | list of integers | The versions the host speaks: `[1]`. |
+| `hostVersion` | string | The `portos` version. |
+| `generationId` | string | Identifies this worker process. A restarted worker gets a new one. |
+| `hostCapabilities` | object | `secrets`: the manifest declares secrets, so `secret/get` may work. `media`: the host has a media store, so `media/create` and `media/commit` work. |
+
+| Result field | Type | Meaning |
+|---|---|---|
+| `protocolVersion` | integer | Must be `1`. |
+| `pluginVersion` | string | The plugin's version. |
+| `maxConcurrentRequests` | integer, optional | The most requests the worker handles at once. |
+
+### `initialized`
+
+Host → worker, notification, no params. Sent after a successful `initialize`.
+
+### `plugin/describe`
+
+Host → worker, request, no params. Answered by the Rust SDK with the plugin's metadata. The host does not send it yet.
+
+### `config/validate`
+
+Host → worker, request. Reserved: settings are checked against the plugin's `config.schema.json` by the host, so the host does not send it.
+
+### `instance/start`
+
+Host → worker, request. Answer once the instance can list its routes.
+
+| Params field | Type | Meaning |
+|---|---|---|
+| `instanceId` | string | The instance this worker serves. |
+| `configRevision` | string | A digest of the instance's settings. |
+| `dataDirectory` | string | The instance's private data directory, `instances/<id>/data` in the home. It survives restarts. |
+| `config` | object | The instance's `[config]` table, already checked against the plugin's schema. Secrets are not included; ask for them with `secret/get`. |
+
+The result is ignored; send `{}`.
+
+### `instance/stop`
+
+Host → worker, request, params `{instanceId}`. Stop the instance's work. It must be safe to repeat.
+
+### `instance/health`
+
+Host → worker, request, params `{instanceId}`, with a 5-second timeout.
+
+| Result field | Type | Meaning |
+|---|---|---|
+| `status` | string | `ok` or `degraded`. |
+| `detail` | string, optional | Why it is degraded. |
+
+### `routes/enumerate`
+
+Host → worker, request, params `{instanceId}`. Return every route, not a change.
+
+| Result field | Type | Meaning |
+|---|---|---|
+| `revision` | integer | Increases when the inventory changes. |
+| `routes` | list | One entry per route, below. |
+
+Each route:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `nativeId` | string | The plugin's own stable ID for the device. The host builds the local route ID from it. |
+| `displayName` | string | The name people use for it, such as `Kitchen`. |
+| `interfaces` | list | The capability interfaces it supports, each `{name, version}`, such as `{"name": "port1/systems/zero/capability-interfaces/power", "version": "1.0"}`. |
+| `availability` | string, optional | `ready` (the default), `degraded` or `unavailable`. |
+| `attributes` | object, optional | Current values, such as `{"power": "on"}`. |
+
+### `routes/changed`
+
+Worker → host, notification. The host calls `routes/enumerate` again.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `instanceId` | string | The worker's instance. |
+| `revision` | integer | The new inventory revision. |
+
+### `attributes/query`
+
+Host → worker, request. Answer with `{attributes}`, an object of current values.
+
+| Params field | Type | Meaning |
+|---|---|---|
+| `instanceId` | string | The worker's instance. |
+| `nativeId` | string | The route. |
+| `names` | list of strings, optional | Only these attributes; all of them when absent. |
+
+### `attributes/changed`
+
+Worker → host, notification, when a device changes on its own (for example someone used its app).
+
+| Field | Type | Meaning |
+|---|---|---|
+| `instanceId` | string | The worker's instance. |
+| `nativeId` | string | The route. |
+| `revision` | integer | Increases with each change. |
+| `attributes` | object | The changed values. |
+
+### `message/dispatch`
+
+Host → worker, request: do one command.
+
+| Params field | Type | Meaning |
+|---|---|---|
+| `instanceId` | string | The worker's instance. |
+| `localRouteId` | string | The route's `nativeId`. |
+| `dispatchId` | string | Unique per command. The host never sends the same one twice. |
+| `timeoutMs` | integer | Answer within this time. |
+| `message` | object | `{header: {namespace, name, version}, body}`, the canonical Port OS message. |
+
+| Result field | Type | Meaning |
+|---|---|---|
+| `outcome` | string | `completed`: the effect happened. `accepted`: it was taken for later and has not necessarily happened. |
+| `response` | object, optional | A response message, such as `get-snapshot-response`. |
+
+Refuse what you cannot do with a typed error (see [errors](errors.md)): `UNSUPPORTED` for an interface or message the device does not have, `INVALID_PARAMS` for a bad body, `UNAVAILABLE` when the device cannot be reached and nothing was sent. If the command may have reached the device, return `OUTCOME_UNKNOWN`, never an error that invites a retry.
+
+### `message/publish`
+
+Worker → host, request. Reserved for events that must not be lost. The host refuses it with `UNSUPPORTED` until the durable event outbox exists.
+
+### `request/progress`, `request/cancel`
+
+Either direction, notifications. Reserved; neither side sends them yet.
+
+### `secret/get`
+
+Worker → host, request. The host answers `{value}` for a secret the manifest declares under `[secrets]` and that is stored for this instance (`portos secrets set`). Another instance's secret, or a name the manifest does not declare, is `DENIED`.
+
+| Params field | Type | Meaning |
+|---|---|---|
+| `instanceId` | string | The worker's instance. |
+| `name` | string | The secret's name. |
+
+### `media/create`
+
+Worker → host, request: get a file to write one image into, instead of sending it inline. Only when `hostCapabilities.media` is true; otherwise `UNSUPPORTED`.
+
+| Params field | Type | Meaning |
+|---|---|---|
+| `instanceId` | string | The worker's instance. |
+| `mimeType` | string | `image/png`, `image/jpeg` or `image/webp`. |
+| `byteLength` | integer | The exact size you will write. |
+
+| Result field | Type | Meaning |
+|---|---|---|
+| `mediaId` | string | The object's ID. |
+| `path` | string | A new, empty file to write the bytes to. Write only this file. |
+
+### `media/commit`
+
+Worker → host, request, after writing the file. The host checks its size, type and SHA-256 and answers with the media object.
+
+| Params field | Type | Meaning |
+|---|---|---|
+| `instanceId` | string | The worker's instance. |
+| `mediaId` | string | From `media/create`. |
+| `sha256` | string | The file's SHA-256, lowercase hex. |
+
+| Result field | Type | Meaning |
+|---|---|---|
+| `mediaId` | string | The object's ID. |
+| `mimeType` | string | As created. |
+| `byteLength` | integer | As created. |
+| `sha256` | string | As committed. |
+| `url` | string | `portos-media:<mediaId>`. Put it in a `MediaContent` for `responseFormat: "URL"`. |
+| `expiresAt` | integer | Unix seconds. Local clients read it with the local API's `media/get` until then. |
+
+### `shutdown`
+
+Host → worker, request, no params, after `instance/stop`. Answer, then exit.

@@ -1,0 +1,38 @@
+# Local API reference
+
+The methods a program can call on a Port OS runtime: on `portos app-server --listen stdio://` (see [embedding Port OS](../guides/cli.md#embed-in-another-program-portos-app-server)), and on a daemon's local endpoint, which the one-shot `portos` commands use.
+
+This page is written by hand. A drift test (`crates/portos/tests/docs.rs`) fails when a method the local API answers is missing from this table, or when the table names one it does not answer.
+
+## Transport
+
+- JSON-RPC 2.0, one UTF-8 JSON object per line, at most 1 MiB per line.
+- `portos app-server` reads requests on stdin and writes responses on stdout. The daemon serves the same methods on a named pipe on Windows and on `state/portos.sock` (mode 0600) in the home elsewhere.
+- Send `initialize` first. Send `shutdown` to stop an app-server; on a daemon it is `daemon/stop`, which stops the daemon.
+- Errors are JSON-RPC error objects with `data.type`, and `data.reason` where useful; see the [error reference](errors.md).
+
+## Methods
+
+| Method | Params | Result |
+|---|---|---|
+| `initialize` | `{clientInfo}` | `{protocolVersion, serverInfo, installationId}` |
+| `initialized` | — | `null` (optional acknowledgement) |
+| `daemon/status`, `daemon/health` | — | status object, `{status: "ok"}` |
+| `config/validate`, `config/plan` | — | validation, plan |
+| `config/apply` (alias `config/reload`) | — | reconcile report |
+| `instances/list` | — | `{instances}` |
+| `endpoints/list` (alias `routes/list`) | — | `{routes}` |
+| `endpoints/query` | `{query?, interface?}` | `{routes}` |
+| `endpoints/get` | `{target}` | `{route}` |
+| `attributes/query` | `{target}` | `{route, attributes}` |
+| `message/dispatch` | `{target, message: "power/turn-off[@1.0]", body?, timeoutMs?, origin?}` | dispatch outcome |
+| `media/get` | `{mediaId}` (the ID or its `portos-media:` URL) | `{mediaId, mimeType, byteLength, sha256, url, expiresAt, data}` with `data` in base64. A plugin returns a `portos-media:` URL instead of inline data when asked for `responseFormat: "URL"`, for example `snapshot/get-snapshot`. Objects live in the home's `private/media/` for 15 minutes and only as long as the runtime that stored them; `NOT_FOUND` once expired, after a restart, or when the instance was removed |
+| `cloud/status` | — | `{linked, state}`, and `scope` and `accessTokenExpiresAt` when linked. While a `cloud/link` waits for approval, `state` is `linking` with the same fields `cloud/link` returned; after a link failed, `lastLinkError` is the error. On a daemon or embedded app-server, a linked home also has `connection`: `online`, `connecting`, `offline`, `disabled`, `refused` or `revoked` |
+| `cloud/unlink` | — | `{linked: false, wasLinked, revokedAtServer}`; `revokedAtServer` is `true` only when Port OS Cloud confirmed the revocation. A link still waiting for approval is abandoned first |
+| `cloud/publication/update` | `{instance, publish}` | `{instance, publish, changed}`; sets `[cloud] publish` in the instance file and applies it when the instance is running |
+| `cloud/link` | — | `{linked: false, state: "linking", userCode, verificationUri, verificationUriComplete, expiresAt}` at once; show the code and open the address. The runtime then waits for approval in the background, so call it on a daemon or an embedded app-server, and watch `cloud/status`. Calling it again while it waits returns the same code. `CONFLICT` (`ALREADY_LINKED`) when linked |
+| `shutdown` (alias `daemon/stop`) | — | `{}` |
+
+`origin` may be `"local"` (the default) or `"mcp"`. Use `"mcp"` when you forward requests from an AI assistant, so the MCP policy applies. A client can never claim the cloud origin.
+
+Unknown params fields are errors for `media/get` and `cloud/publication/update`; other methods ignore them.
