@@ -67,6 +67,16 @@ A worker reports its devices as **routes**. Each has a `nativeId` the plugin cho
 - `portos devices show` asks the worker for current values with `attributes/query`.
 - While a worker is not running, its routes stay listed as `unavailable`.
 
+### Renaming an instance
+
+An instance is known by its `instance.id` alone, so a new `id` is a new instance, not a renamed one. Applying it stops the old instance and starts the new one with:
+
+- new route IDs, so Port OS Cloud lists its devices as new ones, and scripts that use the old IDs stop finding them;
+- an empty data directory, `instances/<new-id>/data`; and
+- no secrets, which are kept under `private/secrets/<old-id>/`.
+
+Nothing of the old instance is deleted. To keep its state, stop the runtime, move `instances/<old-id>/` and `private/secrets/<old-id>/` to the new name, change the `id` and start it again. Route IDs still change, so choose an `id` you will not want to change.
+
 ## Commands and `OUTCOME_UNKNOWN`
 
 A command is one `message/dispatch` to one route. Commands to the same route run one at a time, in the order they arrive; commands to different routes run in parallel. Each command gets a new `dispatchId` and a deadline, `timeoutMs` (30 seconds unless the caller sets one).

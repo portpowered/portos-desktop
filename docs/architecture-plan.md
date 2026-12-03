@@ -288,7 +288,7 @@ application_key = "secret://hue-home/application-key"
 publish = false
 ```
 
-Use immutable instance UUIDs persisted independently of friendly names, or explicitly document that the configured `id` cannot be renamed without migration. Multiple configured instances of the same package share a dependency environment but not their mutable state or secrets.
+Use immutable instance UUIDs persisted independently of friendly names, or explicitly document that the configured `id` cannot be renamed without migration (implemented: the second; see `docs/how-it-works/plugins.md`, "Renaming an instance"). Multiple configured instances of the same package share a dependency environment but not their mutable state or secrets.
 
 ### Reconciliation algorithm
 

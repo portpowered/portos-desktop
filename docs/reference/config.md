@@ -33,7 +33,7 @@ One file per plugin instance. The file name does not matter; `instance.id` does.
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `schema_version` | integer | required | Must be `1`. |
-| `instance.id` | string | required | Unique ID; used in route IDs and the data directory `instances/<id>/data`. |
+| `instance.id` | string | required | Unique ID; used in route IDs and the data directory `instances/<id>/data`. Changing it makes a new instance (see [renaming an instance](../how-it-works/plugins.md#renaming-an-instance)). |
 | `instance.plugin` | string | required | Installed plugin ID. |
 | `instance.version` | string | required | Installed plugin version. |
 | `instance.enabled` | bool | `true` | `false` stops the instance and withdraws its routes; its data is kept. |
