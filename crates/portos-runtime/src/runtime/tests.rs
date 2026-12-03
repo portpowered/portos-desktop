@@ -657,3 +657,42 @@ async fn f32_a_crash_never_restarts_a_tampered_plugin() {
     assert_eq!(e.spawner.spawns(), 1);
     e.rt.shutdown().await;
 }
+
+/// F04: each kind of bad edit (TOML syntax, a schema violation, a second
+/// file claiming the same instance ID) is rejected with the last accepted
+/// state still running; the next valid edit replaces the worker once.
+#[tokio::test]
+async fn f04_bad_edits_keep_the_last_good_state_and_a_good_one_replaces_once() {
+    let e = env();
+    e.th.add_mock_instance("lights", "");
+    e.rt.reconcile(None).await.unwrap();
+    let gen1 = e.rt.instances().await[0].generation_id.clone();
+    let dir = e.th.home.instances_dir();
+    let bad = [
+        ("lights.toml", "schema_version = 1\n[instance\nid = \"lights\"\n"),
+        (
+            "lights.toml",
+            "schema_version = 1\n[instance]\nid = \"lights\"\nplugin = \"mock-light\"\nversion = \"0.1.0\"\n[config]\nwatts = 60\n",
+        ),
+        ("copy.toml", "schema_version = 1\n[instance]\nid = \"lights\"\nplugin = \"mock-light\"\nversion = \"0.1.0\"\n"),
+    ];
+    for (file, text) in bad {
+        let good = std::fs::read_to_string(dir.join("lights.toml")).unwrap();
+        std::fs::write(dir.join(file), text).unwrap();
+        assert!(e.rt.reconcile(None).await.is_err(), "{file}: {text:?} was accepted");
+        assert_eq!(e.rt.instances().await[0].generation_id, gen1, "{text:?}");
+        assert_eq!(e.rt.dispatch("kitchen", off(), json!({}), Origin::Local, None).await.unwrap().outcome, Outcome::Completed);
+        if file == "copy.toml" {
+            std::fs::remove_file(dir.join(file)).unwrap();
+        } else {
+            std::fs::write(dir.join(file), good).unwrap();
+        }
+    }
+    assert_eq!(e.spawner.spawns(), 1);
+
+    e.th.add_mock_instance("lights", "[config]\nlights = [{id = \"porch\", name = \"Porch\"}]\n");
+    let r = e.rt.reconcile(None).await.unwrap();
+    assert_eq!(r.results.iter().filter(|s| s.action.is_change()).count(), 1);
+    assert_eq!(e.spawner.spawns(), 2);
+    e.rt.shutdown().await;
+}

@@ -50,7 +50,7 @@ Rows of the [test plan](../test-plan.md) that have tests so far. *Partly* means 
 | F01 | `f01_empty_config_is_ready_without_workers` | Partly: no runtime download or network check until M6 |
 | F02 | `reconcile_start_dispatch_and_attributes`, `m05_one_shot_without_daemon_uses_a_temporary_runtime`, `hue_lights_are_controlled_from_the_cli` | Mock light and Hue fake bridge |
 | F03 | `f03_instances_of_one_plugin_are_isolated`, `two_bridges_are_independent_instances` | Partly: shared managed environment arrives with M6 |
-| F04 | `invalid_config_keeps_last_accepted_state`, `reports_every_problem` | |
+| F04 | `invalid_config_keeps_last_accepted_state`, `f04_bad_edits_keep_the_last_good_state_and_a_good_one_replaces_once`, `reports_every_problem` | |
 | F05 | `config_changes_replace_disable_and_remove`, `f05_reenabled_instance_keeps_route_ids_and_data` | |
 | F06 | `planner_converges`, `config_watcher_applies_changes`, `f06_an_edit_burst_starts_one_worker_with_the_final_config` | |
 | F08 | `f08_a_restart_keeps_identity_routes_and_state`, `installation_id_is_stable` | Partly: no reboot or offline package check until M6 |
