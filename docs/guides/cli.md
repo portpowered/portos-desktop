@@ -76,6 +76,8 @@ portos devices show computer
 portos devices control computer computer-use start-session
 ```
 
+To control Philips Hue lights, follow [the Hue guide](philips-hue.md): install the `philips-hue` plugin, pair with the bridge, and run `portos devices control "Living room" power turn-off`.
+
 ## Daemon or one-shot
 
 You do not need a daemon to run commands. Each command first looks for a daemon for the home:
@@ -117,6 +119,7 @@ The full `--help` text of every command is in the [CLI reference](../reference/c
 | `portos plugin install --from <DIR> [--force]` | Installs a release; `--force` replaces the same version. |
 | `portos plugin keygen --out <FILE>` | Creates a signing key and prints its public key. |
 | `portos plugin sign --key <FILE> <DIR>` | Signs a release directory (writes `plugin.sig`). |
+| `portos secrets set <INSTANCE> <NAME>` | Stores a secret a plugin asks for (e.g. a Hue application key), read from stdin; never printed. The plugin's manifest must list the name in `permissions.secrets`; the instance reads it when it next starts. |
 | `portos cloud status \| link \| unlink` | Port OS Cloud connection (link and unlink arrive in M3). |
 
 A `<TARGET>` may be a route ID, `instance/native-id`, a native ID, or an exact display name. If a name matches more than one device, the command fails with exit code 7 and lists the candidates.

@@ -69,6 +69,9 @@ pub enum Command {
     /// Manage installed plugins.
     #[command(subcommand)]
     Plugin(PluginCmd),
+    /// Store credentials that plugins request, such as a Hue application key.
+    #[command(subcommand)]
+    Secrets(SecretsCmd),
     /// Port OS Cloud connection.
     #[command(subcommand)]
     Cloud(CloudCmd),
@@ -145,6 +148,21 @@ pub enum PluginCmd {
         key: PathBuf,
         /// Release directory containing plugin.toml.
         dir: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum SecretsCmd {
+    /// Store a secret for an instance, reading the value from stdin.
+    ///
+    /// The plugin's manifest must list the name under `permissions.secrets`.
+    /// The value is never printed or logged; a running instance reads it the
+    /// next time it starts.
+    Set {
+        /// Instance ID, e.g. `hue`.
+        instance: String,
+        /// Secret name, e.g. `application-key`.
+        name: String,
     },
 }
 

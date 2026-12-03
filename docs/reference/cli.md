@@ -23,6 +23,7 @@ Commands:
   instances   List configured plugin instances
   devices     Find, inspect and control devices
   plugin      Manage installed plugins
+  secrets     Store credentials that plugins request, such as a Hue application key
   cloud       Port OS Cloud connection
   help        Print this message or the help of the given subcommand(s)
 
@@ -370,6 +371,54 @@ Options:
       --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
       --json          Print machine-readable JSON
   -h, --help          Print help
+```
+
+## `portos secrets`
+
+```text
+Store credentials that plugins request, such as a Hue application key
+
+Usage: portos secrets [OPTIONS] <COMMAND>
+
+Commands:
+  set   Store a secret for an instance, reading the value from stdin
+  help  Print this message or the help of the given subcommand(s)
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos secrets set`
+
+```text
+Store a secret for an instance, reading the value from stdin.
+
+The plugin's manifest must list the name under `permissions.secrets`. The value is never printed or logged; a running instance reads it the next time it starts.
+
+Usage: portos secrets set [OPTIONS] <INSTANCE> <NAME>
+
+Arguments:
+  <INSTANCE>
+          Instance ID, e.g. `hue`
+
+  <NAME>
+          Secret name, e.g. `application-key`
+
+Options:
+      --home <DIR>
+          Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+
+      --no-ephemeral
+          Fail instead of starting a temporary runtime when no daemon is running
+
+      --json
+          Print machine-readable JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 ## `portos cloud`

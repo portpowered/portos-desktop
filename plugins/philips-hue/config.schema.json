@@ -1,0 +1,10 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["bridge_host"],
+  "properties": {
+    "bridge_host": {"type": "string", "minLength": 1, "description": "The bridge's address on your network, e.g. 192.168.1.20, or host:port."},
+    "request_timeout_ms": {"type": "integer", "minimum": 100, "maximum": 60000, "description": "How long to wait for the bridge (default 5000)."},
+    "poll_interval_ms": {"type": "integer", "minimum": 0, "description": "How often to read lights for changes made elsewhere (default 10000; 0 turns polling off)."}
+  }
+}

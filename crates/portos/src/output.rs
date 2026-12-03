@@ -130,6 +130,11 @@ impl Out {
         }
         if let Some(m) = v["attributes"].as_object() {
             for (k, val) in m {
+                // Canonical attributes wrap a scalar as `{"value": ...}`.
+                let val = match val.as_object() {
+                    Some(o) if o.len() == 1 => o.get("value").unwrap_or(val),
+                    _ => val,
+                };
                 println!("{k} = {}", val.as_str().map_or_else(|| val.to_string(), str::to_owned));
             }
         }
@@ -224,6 +229,14 @@ impl Out {
         } else {
             println!("Wrote the private key to {}. Keep it secret.", file.display());
             println!("Public key (add to [plugins] trusted_keys):\n{public}");
+        }
+    }
+
+    pub fn secret_set(self, instance: &str, name: &str) {
+        if self.json {
+            self.print_json(&json!({"instance": instance, "name": name, "stored": true}));
+        } else {
+            println!("Stored secret {name} for instance {instance}.");
         }
     }
 

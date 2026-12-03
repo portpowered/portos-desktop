@@ -8,6 +8,7 @@ The test strategy, levels and acceptance matrix are in [the test plan](../test-p
 cargo build --workspace          # integration tests start the real worker binaries
 cargo test --workspace
 python -m unittest discover -s sdk/python/tests
+python -m unittest discover -s tests/python
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all --check
 ```
@@ -29,6 +30,8 @@ Why build first: tests that spawn processes find binaries next to the test execu
 | L2 process | `crates/portos/tests/computer_use.rs` | MCP → daemon runtime → computer-use worker process, including image content and the MCP opt-in |
 | L2 process | `crates/portos-computer-use/tests/helper_process.rs` | The production engine drives `portos-computer-use-helper --backend fake` over its stdio: observe → act → observe, a dead helper makes the computer unavailable and ends its sessions (`SESSION_UNAVAILABLE`), clean exit on disconnect, the backend must be named, and a helper process (`--session`) registering with the broker, serving the attached worker and exiting when the attachment ends (or exit 1 when refused) |
 | L2 process | `crates/portos/tests/python_plugin.rs` | The Python plugin path: `portos` runs the Python mock light with the system Python; control, persisted state, crash → `OUTCOME_UNKNOWN`, the opt-in, no bytecode in the plugin directory |
+| L2 process | `crates/portos/tests/hue_plugin.rs` | The Philips Hue plugin through the real `portos` binary against the fake bridge process: `portos secrets set`, list, control by name, attributes, a missing or wrong application key |
+| L3 Philips Hue | `tests/python/test_philips_hue.py` | The Hue worker against the in-process fake bridge: canonical interfaces and attributes, every message, clamping, typed errors with nothing sent for bad requests, a bridge that hangs up mid-command → `OUTCOME_UNKNOWN`, an unreachable bridge → `UNAVAILABLE`, polling, `pair.py` |
 | L3 Python SDK | `sdk/python/tests/test_protocol.py` | The SDK over real pipes: handshake, binding, typed errors, malformed and oversized frames, shutdown and EOF, the minimum Python version |
 | L2 process | `crates/portos/tests/no_orphans.rs` | F23: no worker outlives `portos stop`, a hard-killed daemon, or a one-shot command (the mock worker writes `worker.pid` in its data directory) |
 | Docs | `crates/portos/tests/docs.rs` | Every subcommand and exit code is in the CLI guide; `docs/reference/cli.md` matches `--help` (regenerate with `PORTOS_UPDATE_DOCS=1`); relative Markdown links resolve |
@@ -43,6 +46,8 @@ L3 covers the Python SDK with the system Python; the locked `uv` environment arr
 - **`TestHome`:** a temporary home with `init` done and `allow_unsigned = true`. `install_mock_light(worker)` installs the mock-light plugin, and `add_mock_instance(id, extra_toml)` writes an instance file.
 - **`MockLight`:** a deterministic light plugin (power on/off with attributes). It runs in-process for L1, or as the `portos-mock-light-worker` binary for L2.
 - **`install_python_mock_light()`:** installs `tests/fixtures/plugins/mock-light-python` with `sdk/python/portos_sdk` vendored beside it, and sets `allow_system_python`. The Python mock light behaves like `MockLight` and takes the same config.
+- **`install_philips_hue()` / `install_python_plugin(dir, id, version)`:** install `plugins/philips-hue`, or any Python plugin directory in the repository, the same way.
+- **`tests/fixtures/hue-bridge/fake_bridge.py`:** a fake Philips Hue bridge (a CLIP v1 subset) with the bridge's own error replies. Python tests import `FakeBridge`; Rust tests run the file, which prints `127.0.0.1:<port>` and serves until stdin closes. `drop_puts` applies a change and then hangs up without answering.
 - **`InMemorySpawner`:** runs every worker as an in-process `MockLight` over duplex pipes instead of spawning a process. The runtime, host and protocol are the real ones. It counts spawns, so tests can assert that nothing restarted.
 - **`FakeBackend`** (in `portos-computer-use`, not testkit): a fixture app with a button and a text field. It renders its state into the PNG it returns and records every input in `effects`. `move_window()` makes earlier observations stale.
 

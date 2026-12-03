@@ -64,9 +64,22 @@ impl TestHome {
     /// Python on `PATH` (`[runtimes.python] allow_system_python`).
     #[allow(clippy::must_use_candidate)]
     pub fn install_python_mock_light(&self) -> &Self {
+        self.install_python_plugin("tests/fixtures/plugins/mock-light-python", "mock-light-python", "0.1.0")
+    }
+
+    /// Installs the Philips Hue plugin (`plugins/philips-hue`) the same way.
+    #[allow(clippy::must_use_candidate)]
+    pub fn install_philips_hue(&self) -> &Self {
+        self.install_python_plugin("plugins/philips-hue", "philips-hue", "0.1.0")
+    }
+
+    /// Installs the Python plugin at `dir` (relative to the repository) as
+    /// `id` `version`, vendoring the SDK, with the system Python allowed.
+    #[allow(clippy::must_use_candidate)]
+    pub fn install_python_plugin(&self, dir: &str, id: &str, version: &str) -> &Self {
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let pdir = self.home.plugin_dir("mock-light-python", "0.1.0");
-        copy_tree(&repo.join("tests/fixtures/plugins/mock-light-python"), &pdir).unwrap_or_else(|e| fail(&e));
+        let pdir = self.home.plugin_dir(id, version);
+        copy_tree(&repo.join(dir), &pdir).unwrap_or_else(|e| fail(&e));
         copy_tree(&repo.join("sdk/python/portos_sdk"), &pdir.join("portos_sdk")).unwrap_or_else(|e| fail(&e));
         let text = std::fs::read_to_string(self.home.config_file()).unwrap_or_else(|e| fail(&e));
         if !text.contains("allow_system_python") {

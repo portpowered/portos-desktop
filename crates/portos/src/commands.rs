@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use crate::client::{Client, Need};
 use crate::exit::{self, Failure};
 use crate::output::Out;
-use crate::{Cli, CloudCmd, Command, ConfigCmd, DevicesCmd, InstancesCmd, PluginCmd, serve};
+use crate::{Cli, CloudCmd, Command, ConfigCmd, DevicesCmd, InstancesCmd, PluginCmd, SecretsCmd, serve};
 
 pub async fn run(cli: Cli) -> Result<(), Failure> {
     let home = Home::resolve(cli.home.clone());
@@ -82,6 +82,7 @@ pub async fn run(cli: Cli) -> Result<(), Failure> {
         Command::Plugin(PluginCmd::Install { from, force }) => install_plugin(&home, &from, force, out),
         Command::Plugin(PluginCmd::Keygen { out: file }) => keygen(&file, out),
         Command::Plugin(PluginCmd::Sign { key, dir }) => sign_plugin(&key, &dir, out),
+        Command::Secrets(SecretsCmd::Set { instance, name }) => set_secret(&home, &instance, &name, out),
         Command::Cloud(CloudCmd::Status) => one_shot(&home, ne, Need::Nothing, "cloud/status", Value::Null, |v, _| out.value(v)).await,
         Command::Cloud(CloudCmd::Link) => one_shot(&home, ne, Need::Nothing, "cloud/link", Value::Null, |v, _| out.value(v)).await,
         Command::Cloud(CloudCmd::Unlink) => one_shot(&home, ne, Need::Nothing, "cloud/unlink", Value::Null, |v, _| out.value(v)).await,
@@ -213,6 +214,34 @@ fn write_private(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     options.open(file)?.write_all(bytes)
+}
+
+/// Writes `private/secrets/<instance>/<name>` (the interim store that
+/// `FileSecrets` reads) from stdin, replacing any old value atomically.
+fn set_secret(home: &Home, instance: &str, name: &str, out: Out) -> Result<(), Failure> {
+    use std::io::Read as _;
+    portos_domain::validate_name("instance id", instance).map_err(|e| Failure::new(exit::USAGE, e.to_string()))?;
+    portos_domain::validate_name("secret name", name).map_err(|e| Failure::new(exit::USAGE, e.to_string()))?;
+    let mut value = String::new();
+    std::io::stdin()
+        .read_to_string(&mut value)
+        .map_err(|e| Failure::new(exit::USAGE, format!("cannot read the secret from stdin: {e}")))?;
+    let value = value.trim_end_matches(['\r', '\n']);
+    if value.is_empty() {
+        return Err(Failure::new(
+            exit::USAGE,
+            "no secret on stdin; pipe the value in, e.g. `python pair.py <bridge> | portos secrets set ...`",
+        ));
+    }
+    home.init()?;
+    let dir = home.private_dir().join("secrets").join(instance);
+    std::fs::create_dir_all(&dir)?;
+    let staging = dir.join(format!(".{name}.new"));
+    let _ = std::fs::remove_file(&staging);
+    write_private(&staging, value.as_bytes()).map_err(|e| Failure::new(exit::FAILURE, format!("{}: {e}", staging.display())))?;
+    std::fs::rename(&staging, dir.join(name))?;
+    out.secret_set(instance, name);
+    Ok(())
 }
 
 fn sign_plugin(key_file: &Path, dir: &Path, out: Out) -> Result<(), Failure> {
