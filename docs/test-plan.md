@@ -275,7 +275,7 @@ Docs are tested on every PR that touches docs, CLI, config schemas or user-facin
 | DOC03 | Executable guide snippets: every shell block tagged `test` runs against a temporary home, fixture plugins and the local mock gateway | All pass on Windows, macOS and Linux runners; output assertions where the block declares them | Every PR (fast set), RC (all) |
 | DOC04 | Config and manifest examples in docs | Validate against shipped JSON Schemas | Every PR |
 | DOC05 | CLI help text and docs agree | Every subcommand and flag in `--help` appears in `reference/cli.md` and vice versa | Every PR |
-| DOC06 | Typed user-facing errors | Each has a stable troubleshooting anchor that exists | Every PR |
+| DOC06 | Typed user-facing errors | Each has a stable troubleshooting anchor that exists (implemented: `docs/reference/errors.md`, checked by `crates/portos/tests/docs.rs`) | Every PR |
 | DOC07 | Screenshots | Regenerated from the RC GUI test run; release blocked if any guide references a missing or stale image | RC |
 | DOC08 | Release docs completeness | Release notes, upgrade notes, versioned docs snapshot and the docs inventory for the train ([docs plan](docs-plan.md) §3) are present | RC gate |
 

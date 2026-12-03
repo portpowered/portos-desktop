@@ -138,20 +138,102 @@ fn relative_markdown_links_resolve() {
         files.push(root.join(top));
     }
     markdown_files(&root.join("docs"), &mut files);
+    markdown_files(&root.join("sdk"), &mut files);
     let mut broken = vec![];
     for file in &files {
         let text = std::fs::read_to_string(file).unwrap();
         for link in links(&text) {
-            let target = link.split('#').next().unwrap_or("").split_whitespace().next().unwrap_or("");
-            if target.is_empty() || target.contains("://") || target.starts_with("mailto:") {
+            let link = link.split_whitespace().next().unwrap_or("");
+            let (target, fragment) = link.split_once('#').unwrap_or((link, ""));
+            if target.contains("://") || target.starts_with("mailto:") {
                 continue;
             }
-            if !file.parent().unwrap().join(target).exists() {
-                broken.push(format!("{}: {link}", file.strip_prefix(&root).unwrap().display()));
+            let path = if target.is_empty() { file.clone() } else { file.parent().unwrap().join(target) };
+            let at = file.strip_prefix(&root).unwrap().display();
+            if !path.exists() {
+                broken.push(format!("{at}: {link}"));
+            } else if !fragment.is_empty()
+                && path.extension().is_some_and(|e| e == "md")
+                && !anchors(&std::fs::read_to_string(&path).unwrap()).contains(&fragment.to_owned())
+            {
+                broken.push(format!("{at}: {link} (no such heading)"));
             }
         }
     }
     assert!(broken.is_empty(), "broken relative links:\n{}", broken.join("\n"));
+}
+
+/// The anchors GitHub generates for a Markdown file's headings: lower case,
+/// punctuation dropped, spaces as hyphens, `-1`, `-2` ... for repeats.
+fn anchors(text: &str) -> Vec<String> {
+    let mut found: Vec<String> = vec![];
+    let mut fenced = false;
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+            continue;
+        }
+        let Some(title) = line.strip_prefix('#').map(|t| t.trim_start_matches('#')).filter(|t| t.starts_with(' ')) else { continue };
+        if fenced {
+            continue;
+        }
+        let slug: String = title
+            .trim()
+            .to_lowercase()
+            .chars()
+            .filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_'))
+            .map(|c| if c == ' ' { '-' } else { c })
+            .collect();
+        let repeats =
+            found.iter().filter(|a| **a == slug || a.strip_prefix(&format!("{slug}-")).is_some_and(|n| n.parse::<u32>().is_ok())).count();
+        found.push(if repeats == 0 { slug } else { format!("{slug}-{repeats}") });
+    }
+    found
+}
+
+/// DOC06: every error type and reason that reaches users has an entry,
+/// at a stable anchor, in `docs/reference/errors.md`. The desktop helper's
+/// internal reasons (`remote.rs`) never leave the worker and are not listed.
+#[test]
+fn every_error_type_and_reason_is_in_the_error_reference() {
+    let root = repo();
+    let mut names = vec![];
+    let jsonrpc = std::fs::read_to_string(root.join("crates/portos-jsonrpc/src/message.rs")).unwrap();
+    for line in jsonrpc.lines().filter(|l| l.trim_start().starts_with("c::") && l.contains("=> \"")) {
+        names.push(line.split('"').nth(1).unwrap().to_owned());
+    }
+    assert!(names.len() >= 10, "could not parse the error types: {names:?}");
+    // `fail(error_codes::X, "REASON", ...)` in the computer-use engine.
+    let engine = std::fs::read_to_string(root.join("crates/portos-computer-use/src/lib.rs")).unwrap();
+    for call in engine.split("fail(").skip(1) {
+        let (before, rest) = call.split_once('"').unwrap_or(("", ""));
+        let reason = rest.split('"').next().unwrap_or("");
+        if before.contains("error_codes::") && !reason.is_empty() && reason.chars().all(|c| c.is_ascii_uppercase() || c == '_') {
+            names.push(reason.to_owned());
+        }
+    }
+    // `reason="REASON"` in the Python plugins.
+    let mut plugins = vec![];
+    for entry in std::fs::read_dir(root.join("plugins")).unwrap() {
+        for file in std::fs::read_dir(entry.unwrap().path()).unwrap() {
+            let path = file.unwrap().path();
+            if path.extension().is_some_and(|e| e == "py") {
+                plugins.push(std::fs::read_to_string(path).unwrap());
+            }
+        }
+    }
+    for source in &plugins {
+        for rest in source.split("reason=\"").skip(1) {
+            names.push(rest.split('"').next().unwrap().to_owned());
+        }
+    }
+    assert!(names.len() >= 20, "could not parse the error reasons: {names:?}");
+    let reference = std::fs::read_to_string(root.join("docs/reference/errors.md")).unwrap();
+    let anchors = anchors(&reference);
+    let mut missing: Vec<String> = names.into_iter().filter(|n| !anchors.contains(&n.to_lowercase())).collect();
+    missing.sort();
+    missing.dedup();
+    assert!(missing.is_empty(), "docs/reference/errors.md has no `### `NAME`` entry for: {missing:?}");
 }
 
 fn help(args: &[&str]) -> String {

@@ -97,7 +97,7 @@ From an AI coding tool, add `portos mcp` as described in the [CLI guide](cli.md#
 
 ## Troubleshooting
 
-Start with `portos doctor`: it reports invalid configuration and a missing application key before you run a command.
+Start with `portos doctor`: it reports invalid configuration and a missing application key before you run a command. The plugin's typed errors are in the [error reference](../reference/errors.md#philips-hue).
 
 | What you see | Why | What to do |
 |---|---|---|

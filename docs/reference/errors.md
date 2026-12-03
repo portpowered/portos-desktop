@@ -1,0 +1,135 @@
+# Error reference
+
+Every failure from Port OS is typed. The CLI prints the message on stderr and exits with the code in the table below (see [exit codes](../guides/cli.md#exit-codes)). The local API, `portos app-server` and plugins return a JSON-RPC error whose `data.type` names the kind of failure and whose `data.reason`, when present, says more. `portos mcp` returns the message as a tool error.
+
+The anchors on this page are stable: an error's entry is always at `errors.md#<type or reason in lower case>`, for example [`#consent_required`](#consent_required). A test (`crates/portos/tests/docs.rs`) fails when the code gains a type or reason that is not listed here.
+
+**Retrying.** Unless an entry says otherwise, a failed command did not reach the device, so it is safe to retry once the cause is fixed. `OUTCOME_UNKNOWN` is the exception: the device may have acted.
+
+## Types
+
+| `data.type` | JSON-RPC code | CLI exit code |
+|---|---|---|
+| [`UNAVAILABLE`](#unavailable) | -32001 | 1 |
+| [`OVERLOADED`](#overloaded) | -32002 | 1 |
+| [`DENIED`](#denied) | -32003 | 8 |
+| [`TIMEOUT`](#timeout) | -32004 | 1 |
+| [`INCOMPATIBLE_PROTOCOL`](#incompatible_protocol) | -32005 | 1 |
+| [`OUTCOME_UNKNOWN`](#outcome_unknown) | -32006 | 6 |
+| [`NOT_FOUND`](#not_found) | -32007 | 7 |
+| [`INVALID_CONFIG`](#invalid_config) | -32008 | 3 |
+| [`UNSUPPORTED`](#unsupported) | -32009 | 1 |
+| [`CONFLICT`](#conflict) | -32010 | 7 |
+
+Standard JSON-RPC errors carry no `data.type`. Invalid parameters (-32602) exit with code 2: check the message body against the interface. Parse errors, invalid requests, unknown methods and internal errors exit with code 1.
+
+### `UNAVAILABLE`
+
+The instance, helper or device that should handle the request is not running or cannot be reached. Nothing was sent.
+
+- `portos instances list` shows each instance's status. An instance that failed to start is listed with the reason, and `portos doctor` reports missing keys and invalid settings.
+- Reasons: [`SESSION_UNAVAILABLE`](#session_unavailable), [`BRIDGE_UNREACHABLE`](#bridge_unreachable).
+
+### `OVERLOADED`
+
+Too many requests are waiting on one worker, or too many computer-use sessions are open (four per instance). Nothing was done. Retry after a moment, or end a session you no longer need with `computer-use end-session`.
+
+### `DENIED`
+
+Policy refused the request before anything was done. The message names the rule. The usual causes are:
+
+- an MCP client asked for computer use without `[mcp] allow_computer_use = true`;
+- a cloud command arrived without `[desktop] remote_control = true`;
+- a plugin refused the request: see the reasons below.
+
+Reasons: [`CONSENT_REQUIRED`](#consent_required), [`TARGET_NOT_ALLOWED`](#target_not_allowed), [`PERMISSION_DENIED`](#permission_denied), [`UNAUTHORIZED`](#unauthorized). See [Policy](../guides/cli.md#policy).
+
+### `TIMEOUT`
+
+A request without side effects, such as a read, took too long. Retrying is safe. A command that times out after it was delivered is reported as [`OUTCOME_UNKNOWN`](#outcome_unknown) instead.
+
+### `INCOMPATIBLE_PROTOCOL`
+
+A plugin worker or the desktop helper speaks a protocol version this `portos` does not support. Install a plugin release built for this version of Port OS, or update `portos`.
+
+### `OUTCOME_UNKNOWN`
+
+The command was delivered, then the worker stopped, the connection dropped or the wait ran out. **The device may have acted.** Read its state (`portos devices show <device>`) before you retry, because retrying blindly could act twice. Port OS never retries these itself.
+
+Reasons: [`PARTIAL`](#partial). Computer use also reports `OUTCOME_UNKNOWN` as the reason when the backend failed partway through an input action.
+
+### `NOT_FOUND`
+
+No device, route or session matches. `portos devices list` shows what exists. A device can disappear when its plugin stops reporting it, for example a light removed from the Hue bridge.
+
+Reasons: [`SESSION_EXPIRED`](#session_expired).
+
+### `INVALID_CONFIG`
+
+`portos.toml`, an instance file or a plugin manifest is invalid, or an instance's `[config]` breaks its plugin's schema. Run `portos config validate`, which names each file and problem, or `portos doctor`. The daemon keeps running its last valid configuration until you fix it.
+
+### `UNSUPPORTED`
+
+The device does not offer that interface or message, or the plugin cannot do it, for example color on a white-only bulb. `portos devices show <device>` lists its interfaces. Nothing was done.
+
+Reasons: [`UNSUPPORTED_OPERATION`](#unsupported_operation), [`MEDIA_TOO_LARGE`](#media_too_large).
+
+### `CONFLICT`
+
+The request no longer matches the current state. From the CLI, this usually means a device name matched several routes. The message lists the candidates; pass a route ID instead.
+
+Reasons: [`STALE_OBSERVATION`](#stale_observation).
+
+## Reasons
+
+### Computer use
+
+These come from the computer-use plugin. Its rules are in the [computer-use contract](../computer-use-contract.md).
+
+#### `CONSENT_REQUIRED`
+
+Type `DENIED`. The session would allow no applications: the instance's `allowed_apps` is empty, or the request named none. List the applications Port OS may control in the instance's `[config] allowed_apps`.
+
+#### `TARGET_NOT_ALLOWED`
+
+Type `DENIED`. The application is not in this session's allowed list, or not in the instance's `allowed_apps`. Start a session that names it, after adding it to `allowed_apps` if needed.
+
+#### `PERMISSION_DENIED`
+
+Type `DENIED`. The operating system has not granted screen capture or input control. The other cause is a full-display snapshot while `allow_display_capture` is off. The `screen-capture-permission` and `input-control-permission` attributes show what is granted.
+
+#### `SESSION_EXPIRED`
+
+Type `NOT_FOUND`. The session ended, timed out or never existed. Sessions do not survive a helper restart. Start a new one.
+
+#### `SESSION_UNAVAILABLE`
+
+Type `UNAVAILABLE`. No interactive desktop session is reachable, usually because the desktop helper is not running or the user is signed out. Nothing was sent. Open sessions end.
+
+#### `STALE_OBSERVATION`
+
+Type `CONFLICT`. The window or element from your last observation is gone or has changed. Observe again and act on the new observation.
+
+#### `UNSUPPORTED_OPERATION`
+
+Type `UNSUPPORTED`. This backend cannot do the operation, or the request asked for `URL` media, which needs the cloud media transport (M3). Check the `supported-operations` attribute, and request `BASE64` media.
+
+#### `MEDIA_TOO_LARGE`
+
+Type `UNSUPPORTED`. The image is larger than the 512 KiB inline limit. Observe a smaller window.
+
+### Philips Hue
+
+These come from the [Philips Hue plugin](../guides/philips-hue.md#troubleshooting).
+
+#### `UNAUTHORIZED`
+
+Type `DENIED`. The bridge rejected the application key: it was deleted on the bridge, or belongs to another bridge. Pair again.
+
+#### `BRIDGE_UNREACHABLE`
+
+Type `UNAVAILABLE`. The plugin could not connect to `bridge_host`. Nothing was sent. Check the address in the Hue app, and that the bridge is on and on your network.
+
+#### `PARTIAL`
+
+Type `OUTCOME_UNKNOWN`. The bridge applied part of the change, for example the brightness but not the color. Read the light's state before you retry.

@@ -301,20 +301,28 @@ fn m06_concurrent_daemons_have_one_owner() {
     let mut kids: Vec<Guard> = (0..3)
         .map(|_| Guard(portos(h).arg("daemon").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap()))
         .collect();
-    std::thread::sleep(Duration::from_secs(3));
-    let mut refused = 0;
-    let mut running = 0;
-    for k in &mut kids {
-        match k.0.try_wait().unwrap() {
-            Some(s) => {
-                assert_eq!(s.code(), Some(5));
-                refused += 1;
+    // Wait until one daemon answers and the other two have given up.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let (mut refused, mut running) = (vec![], vec![]);
+    loop {
+        refused.clear();
+        running.clear();
+        for (i, k) in kids.iter_mut().enumerate() {
+            match k.0.try_wait().unwrap() {
+                Some(s) => refused.push(s.code()),
+                None => running.push(i),
             }
-            None => running += 1,
         }
+        let answering = portos(h).args(["--no-ephemeral", "status"]).output().unwrap().status.success();
+        if answering && refused.len() == 2 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "expected one owner and two refusals; exited with {refused:?}, answering: {answering}");
+        std::thread::sleep(Duration::from_millis(100));
     }
-    assert_eq!((running, refused), (1, 2));
+    assert_eq!(refused, [Some(5), Some(5)]);
     assert!(run(h, &["stop"]).status.success());
+    assert_eq!(wait_exit(&mut kids[running[0]].0, Duration::from_secs(20)), Some(0));
 }
 
 #[test]

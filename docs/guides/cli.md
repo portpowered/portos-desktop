@@ -98,7 +98,7 @@ While it runs, the daemon watches `config/` and applies valid changes within abo
 
 ## Commands
 
-The full `--help` text of every command is in the [CLI reference](../reference/cli.md); every configuration key is in the [configuration reference](../reference/config.md).
+The full `--help` text of every command is in the [CLI reference](../reference/cli.md); every configuration key is in the [configuration reference](../reference/config.md); every error type and reason is in the [error reference](../reference/errors.md).
 
 | Command | What it does |
 |---|---|
@@ -148,6 +148,8 @@ Global options work with every command:
 | 6 | The command was sent but its outcome is unknown | The device may have acted. Check its state before retrying. |
 | 7 | No device matched the target, or the name matched several | Use `portos devices list` and pass a route ID. |
 | 8 | Policy refused the command | See [Policy](#policy). |
+
+The local API, `portos app-server` and plugins return the underlying typed error. The [error reference](../reference/errors.md) explains each `data.type` and `data.reason`, and what to do about it.
 
 Code 6 matters for anything with side effects. It means the worker stopped or the request timed out after the message was delivered. Retrying blindly could act twice.
 

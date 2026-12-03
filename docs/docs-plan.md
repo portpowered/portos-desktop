@@ -92,7 +92,7 @@ The plan files live under `docs/` (moved from the repository root), which the RE
 5. **Links and style are checked.** Link checking uses `lychee`, as Echo does. Markdown lint uses the monolith's markdown linter conventions.
 6. **Screenshots are produced by the GUI test suite** for the release candidate, not captured by hand, so they match the shipped UI.
 7. **Versioning.** Docs are versioned per release (website shows latest stable, with an archive for the previous minor). Beta-only features carry a visible "beta" label.
-8. **Typed errors link to a troubleshooting entry.** Every user-facing typed error includes a stable docs anchor, checked by DOC06.
+8. **Typed errors link to a troubleshooting entry.** Every user-facing typed error includes a stable docs anchor, checked by DOC06. *Implemented:* [`reference/errors.md`](reference/errors.md) has an entry per `data.type` and per `data.reason` from the computer-use engine and the plugins in this repository. A test fails when the code gains one without an entry, and relative links, including `#anchors`, must resolve. Error messages do not carry the anchor yet; that waits for the website's docs URL.
 
 ## 5. Ownership and review
 
