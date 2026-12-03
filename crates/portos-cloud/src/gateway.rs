@@ -50,6 +50,26 @@ pub enum ConnectError {
     Unauthorized,
     /// No connection: network, TLS, or the gateway is down.
     Unavailable(String),
+    /// The gateway will not take this computer, and trying again will not
+    /// change that (for example, the link has no auth link to connect to).
+    Refused(String),
+}
+
+/// How an open gateway connection ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Closed {
+    /// The connection dropped or the gateway asked for a later retry:
+    /// reconnect after a backoff.
+    Lost,
+    /// The gateway ends every connection after a while (at most an hour):
+    /// reconnect at once.
+    Cycle,
+    /// The gateway no longer accepts the access token: refresh it, then
+    /// reconnect.
+    Unauthorized,
+    /// The gateway refused this computer, or another connection for the
+    /// same link replaced this one: stop until the link changes.
+    Refused(String),
 }
 
 /// One open gateway connection.
@@ -57,6 +77,11 @@ pub trait GatewaySession: Send + 'static {
     /// The next command; `None` once the connection has closed.
     fn next(&mut self) -> impl Future<Output = Option<RemoteCommand>> + Send;
     fn send(&mut self, out: Outbound) -> impl Future<Output = Result<(), String>> + Send;
+    /// Why the connection ended, once [`next`](Self::next) has returned
+    /// `None`.
+    fn closed(&self) -> Closed {
+        Closed::Lost
+    }
 }
 
 /// Opens gateway connections.
@@ -80,9 +105,14 @@ pub enum State {
     Online,
     Backoff,
     Revoked,
+    /// The gateway refused this computer (see [`Closed::Refused`]).
+    Refused,
 }
 
 const MAX_BACKOFF_SECS: u64 = 60;
+/// Consecutive connections the gateway closes as unauthorized, each after a
+/// fresh token, before the client stops.
+const MAX_UNAUTHORIZED_CLOSES: u32 = 3;
 
 /// The running device client.
 pub struct Client<G: Gateway, H: Http, S: GrantStore, D: LocalDispatch> {
@@ -144,6 +174,7 @@ impl<G: Gateway, H: Http, S: GrantStore, D: LocalDispatch> Client<G, H, S, D> {
     /// Connects and serves until `stop`, unlink or revocation.
     pub async fn run(&self, stop: CancellationToken) {
         let mut failures: u32 = 0;
+        let mut unauthorized_closes: u32 = 0;
         loop {
             if stop.is_cancelled() || self.unlinked.is_cancelled() || !self.inner.tokens.is_linked().await {
                 break;
@@ -166,10 +197,43 @@ impl<G: Gateway, H: Http, S: GrantStore, D: LocalDispatch> Client<G, H, S, D> {
                     failures = 0;
                     self.state.send_replace(State::Online);
                     tracing::info!("connected to Port OS Cloud");
-                    self.serve(session, &stop).await;
+                    let closed = self.serve(session, &stop).await;
                     self.state.send_replace(State::LinkedOffline);
-                    if !self.backoff(&mut failures, &stop).await {
+                    if stop.is_cancelled() || self.unlinked.is_cancelled() {
                         break;
+                    }
+                    if closed != Closed::Unauthorized {
+                        unauthorized_closes = 0;
+                    }
+                    match closed {
+                        Closed::Cycle => {
+                            tracing::debug!("the gateway cycled the connection");
+                        }
+                        Closed::Unauthorized => {
+                            unauthorized_closes += 1;
+                            if unauthorized_closes >= MAX_UNAUTHORIZED_CLOSES {
+                                tracing::warn!("the gateway keeps refusing this computer's tokens; stopping");
+                                return self.end(State::Refused);
+                            }
+                            match self.inner.tokens.refresh_after_unauthorized(&token).await {
+                                Ok(_) => {}
+                                Err(e) if reason(&e) == "GRANT_REVOKED" => return self.end(State::Revoked),
+                                Err(_) => {
+                                    if !self.backoff(&mut failures, &stop).await {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        Closed::Refused(why) => {
+                            tracing::warn!(reason = %why, "the gateway refused this computer");
+                            return self.end(State::Refused);
+                        }
+                        Closed::Lost => {
+                            if !self.backoff(&mut failures, &stop).await {
+                                break;
+                            }
+                        }
                     }
                 }
                 Err(ConnectError::Unauthorized) => match self.inner.tokens.refresh_after_unauthorized(&token).await {
@@ -192,6 +256,10 @@ impl<G: Gateway, H: Http, S: GrantStore, D: LocalDispatch> Client<G, H, S, D> {
                     if !self.backoff(&mut failures, &stop).await {
                         break;
                     }
+                }
+                Err(ConnectError::Refused(why)) => {
+                    tracing::warn!(reason = %why, "the gateway refused this computer");
+                    return self.end(State::Refused);
                 }
             }
         }
@@ -219,16 +287,16 @@ impl<G: Gateway, H: Http, S: GrantStore, D: LocalDispatch> Client<G, H, S, D> {
         }
     }
 
-    async fn serve(&self, mut session: G::Session, stop: &CancellationToken) {
+    async fn serve(&self, mut session: G::Session, stop: &CancellationToken) -> Closed {
         // Reconcile first: whatever waited while offline.
         if self.flush(&mut session).await.is_err() {
-            return;
+            return Closed::Lost;
         }
         let (tx, mut rx) = mpsc::channel::<Outbound>(64);
         loop {
             tokio::select! {
                 cmd = session.next() => {
-                    let Some(cmd) = cmd else { break };
+                    let Some(cmd) = cmd else { return session.closed() };
                     // Detached: a command keeps running if the connection
                     // drops, and its result is recorded for a duplicate.
                     let inner = self.inner.clone();
@@ -254,6 +322,7 @@ impl<G: Gateway, H: Http, S: GrantStore, D: LocalDispatch> Client<G, H, S, D> {
                 () = self.unlinked.cancelled() => break,
             }
         }
+        Closed::Lost
     }
 
     async fn flush(&self, session: &mut G::Session) -> Result<(), String> {

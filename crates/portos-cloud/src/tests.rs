@@ -437,11 +437,21 @@ struct Conn {
     token: String,
     commands: UnboundedSender<RemoteCommand>,
     out: UnboundedReceiver<Outbound>,
+    /// How the session reports its end once `commands` is dropped.
+    closed: Arc<StdMutex<Closed>>,
+}
+
+impl Conn {
+    /// Ends the connection the way the gateway would with `how`.
+    fn close(self, how: Closed) {
+        *self.closed.lock().unwrap() = how;
+    }
 }
 
 struct FakeSession {
     commands: UnboundedReceiver<RemoteCommand>,
     out: UnboundedSender<Outbound>,
+    closed: Arc<StdMutex<Closed>>,
 }
 
 impl GatewaySession for FakeSession {
@@ -452,6 +462,10 @@ impl GatewaySession for FakeSession {
     fn send(&mut self, out: Outbound) -> impl Future<Output = Result<(), String>> + Send {
         let r = self.out.send(out).map_err(|_| "closed".to_owned());
         async move { r }
+    }
+
+    fn closed(&self) -> Closed {
+        self.closed.lock().unwrap().clone()
     }
 }
 
@@ -474,8 +488,9 @@ impl Gateway for Arc<FakeGateway> {
         } else {
             let (ctx, crx) = unbounded_channel();
             let (otx, orx) = unbounded_channel();
-            let _ = self.conns.send(Conn { token: access_token.to_owned(), commands: ctx, out: orx });
-            Ok(FakeSession { commands: crx, out: otx })
+            let closed = Arc::new(StdMutex::new(Closed::Lost));
+            let _ = self.conns.send(Conn { token: access_token.to_owned(), commands: ctx, out: orx, closed: closed.clone() });
+            Ok(FakeSession { commands: crx, out: otx, closed })
         };
         async move { result }
     }
@@ -618,6 +633,46 @@ async fn f14_a_gateway_that_keeps_refusing_tokens_is_backed_off() {
     let at: Vec<Instant> = cloud.attempts().iter().map(|a| a.1).collect();
     assert_eq!(at.len(), 4);
     assert!(at[2] > at[1] && at[3] > at[2], "no tight refresh loop: {at:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn f13_a_cycled_connection_reconnects_at_once_and_a_lost_one_backs_off() {
+    let mut cloud = Cloud::start(vec![], |_| {}).await;
+    cloud.conn().await.close(Closed::Cycle);
+    cloud.conn().await.close(Closed::Lost);
+    cloud.conn().await;
+    let at: Vec<Instant> = cloud.attempts().iter().map(|a| a.1).collect();
+    assert_eq!(at[1], at[0], "a cycle (4000) reconnects at once");
+    assert!(at[2] - at[1] >= Duration::from_millis(500), "a lost connection backs off: {at:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn f14_an_unauthorized_close_refreshes_and_reconnects_but_not_forever() {
+    let mut cloud = Cloud::start(vec![], |_| {}).await;
+    let conn = cloud.conn().await;
+    assert_eq!(conn.token, "at-1");
+    conn.close(Closed::Unauthorized);
+    let conn = cloud.conn().await;
+    assert_eq!(conn.token, "at-2", "the token is refreshed before reconnecting");
+    conn.close(Closed::Unauthorized);
+    cloud.conn().await.close(Closed::Unauthorized);
+    (&mut cloud.run).await.unwrap();
+    assert_eq!(*cloud.client.state().borrow(), State::Refused, "three unauthorized closes in a row stop the client");
+    assert!(cloud.f.stored().is_some(), "the link is kept: the user decides");
+}
+
+#[tokio::test(start_paused = true)]
+async fn f15_a_replaced_or_refused_connection_stops_the_client() {
+    let mut cloud = Cloud::start(vec![], |_| {}).await;
+    cloud.conn().await.close(Closed::Refused("replaced".into()));
+    (&mut cloud.run).await.unwrap();
+    assert_eq!(*cloud.client.state().borrow(), State::Refused);
+    assert_eq!(cloud.attempts().len(), 1, "no reconnect: another connection owns the link");
+
+    let mut cloud = Cloud::start(vec![ConnectError::Refused("no auth link".into())], |_| {}).await;
+    (&mut cloud.run).await.unwrap();
+    assert_eq!(*cloud.client.state().borrow(), State::Refused);
+    assert!(cloud.conns.try_recv().is_err());
 }
 
 #[tokio::test(start_paused = true)]

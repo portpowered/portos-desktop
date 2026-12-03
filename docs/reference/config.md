@@ -20,6 +20,7 @@ A drift test (`crates/portos-config/tests/reference_docs.rs`) fails if a key in 
 | `device_client.provider` | string | `"portos"` | The cloud provider the device client links to. |
 | `device_client.auth_url` | string | `"https://auth.portoperatingsystem.com"` | The Port OS token service. Change it only to link to a staging or test service. It must be `https://`, except on a loopback address (`127.0.0.1`, `::1`, `localhost`). |
 | `device_client.api_url` | string | `"https://api.portoperatingsystem.com"` | The Port OS REST API the link's tokens are for. Change it together with `auth_url`. |
+| `device_client.gateway_url` | string | `"wss://devices.portoperatingsystem.com/devices/{authLinkId}"` | The Port OS device gateway the daemon connects to while linked. `{authLinkId}` is replaced by the link's auth link. It must be `wss://`, except `ws://` on a loopback address. Change it together with `auth_url`. |
 | `desktop.enabled` | bool | `true` | Master switch for plugins that declare `permissions.desktop`, such as computer use. When `false`, every request to them is refused (`DENIED`), local ones included. |
 | `desktop.remote_control` | bool | `false` | Allow Port OS Cloud to control desktop plugins. Cloud requests also need the instance's `cloud.publish`. |
 | `mcp.allow_computer_use` | bool | `false` | Offer desktop plugins to local MCP clients (`portos mcp`, or `origin: "mcp"` on the local API). |

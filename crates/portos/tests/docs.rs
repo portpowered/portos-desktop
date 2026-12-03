@@ -207,8 +207,16 @@ fn every_error_type_and_reason_is_in_the_error_reference() {
     // `fail(error_codes::X, "REASON", ...)` in the computer-use engine and
     // the device client.
     let mut engine = std::fs::read_to_string(root.join("crates/portos-computer-use/src/lib.rs")).unwrap();
-    for entry in std::fs::read_dir(root.join("crates/portos-cloud/src")).unwrap() {
-        engine.push_str(&std::fs::read_to_string(entry.unwrap().path()).unwrap());
+    let mut dirs = vec![root.join("crates/portos-cloud/src")];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else {
+                engine.push_str(&std::fs::read_to_string(path).unwrap());
+            }
+        }
     }
     for call in engine.split("fail(").skip(1) {
         let (before, rest) = call.split_once('"').unwrap_or(("", ""));

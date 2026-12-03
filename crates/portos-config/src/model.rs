@@ -127,11 +127,20 @@ pub struct DeviceClientSection {
     /// The REST API the tokens are for (the RFC 8707 resource).
     #[serde(default = "default_api_url")]
     pub api_url: String,
+    /// The device gateway, ending in `{authLinkId}`.
+    #[serde(default = "default_gateway_url")]
+    pub gateway_url: String,
 }
 
 impl Default for DeviceClientSection {
     fn default() -> Self {
-        Self { enabled: false, provider: default_provider(), auth_url: default_auth_url(), api_url: default_api_url() }
+        Self {
+            enabled: false,
+            provider: default_provider(),
+            auth_url: default_auth_url(),
+            api_url: default_api_url(),
+            gateway_url: default_gateway_url(),
+        }
     }
 }
 
@@ -143,6 +152,13 @@ fn default_provider() -> String {
 pub const DEFAULT_AUTH_URL: &str = "https://auth.portoperatingsystem.com";
 /// Port OS Cloud's REST API.
 pub const DEFAULT_API_URL: &str = "https://api.portoperatingsystem.com";
+
+/// Port OS Cloud's device gateway.
+pub const DEFAULT_GATEWAY_URL: &str = "wss://devices.portoperatingsystem.com/devices/{authLinkId}";
+
+fn default_gateway_url() -> String {
+    DEFAULT_GATEWAY_URL.to_owned()
+}
 
 fn default_auth_url() -> String {
     DEFAULT_AUTH_URL.to_owned()
