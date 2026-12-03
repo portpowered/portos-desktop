@@ -124,6 +124,18 @@ impl Out {
         }
     }
 
+    /// One daemon log line: `{seq, text}` as a JSON line with `--json`,
+    /// else the text.
+    pub fn log_line(self, l: &Value) {
+        if self.json {
+            return println!("{l}");
+        }
+        match l["text"].as_str() {
+            Some(text) => println!("{text}"),
+            None => println!("-- {} line(s) missed --", l["missed"]),
+        }
+    }
+
     /// `instances create|update|delete`.
     pub fn instance_edited(self, verb: &str, v: &Value) {
         if self.json {

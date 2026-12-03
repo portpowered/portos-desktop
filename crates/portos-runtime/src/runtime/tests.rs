@@ -1253,6 +1253,18 @@ async fn instances_are_disabled_enabled_and_restarted() {
 /// app, that cannot read the home itself.
 #[tokio::test]
 async fn the_local_api_lists_plugins_and_the_applied_configuration() {
+    fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                copy_tree(&entry.path(), &to.join(entry.file_name()));
+            } else {
+                std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+            }
+        }
+    }
+
     let e = env();
     let api = LocalApi::new(e.rt.clone(), CancellationToken::new());
     let v = api.call("config/get", Value::Null).await.unwrap();
@@ -1293,9 +1305,21 @@ async fn the_local_api_lists_plugins_and_the_applied_configuration() {
     assert!(e2.message.contains("applied configuration"), "{e2:?}");
     assert!(e.th.home.plugin_dir("mock-light", "0.1.0").join("plugin.toml").is_file());
     assert!(e.rt.reconcile(None).await.unwrap().all_ok());
+    // Keep a copy to install back.
+    let copy = e.th.home.root().join("mock-light-copy");
+    copy_tree(&e.th.home.plugin_dir("mock-light", "0.1.0"), &copy);
     let v = api.call("plugins/remove", json!({"plugin": "mock-light", "version": "0.1.0"})).await.unwrap();
     assert_eq!(v["removed"], true, "{v}");
     assert!(!e.th.home.plugin_dir("mock-light", "0.1.0").exists());
+
+    let v = api.call("plugins/install", json!({"from": copy})).await.unwrap();
+    assert_eq!((&v["plugin"], &v["version"]), (&json!("mock-light"), &json!("0.1.0")), "{v}");
+    assert!(e.th.home.plugin_dir("mock-light", "0.1.0").join("plugin.toml").is_file());
+    let e2 = api.call("plugins/install", json!({"from": copy})).await.unwrap_err();
+    assert_eq!(e2.data.as_ref().unwrap()["reason"], "PLUGIN_INSTALLED", "{e2:?}");
+    api.call("plugins/install", json!({"from": copy, "force": true})).await.unwrap();
+    let e2 = api.call("plugins/install", json!({"from": "relative/dir"})).await.unwrap_err();
+    assert_eq!(e2.code, portos_jsonrpc::error_codes::INVALID_PARAMS, "{e2:?}");
     e.rt.shutdown().await;
 }
 

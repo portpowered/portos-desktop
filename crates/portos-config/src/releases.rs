@@ -1,11 +1,13 @@
 //! Installed plugin releases: listing them (`portos plugin list`,
-//! `plugins/list`) and removing one (`portos plugin remove`).
+//! `plugins/list`), installing one (`portos plugin install`,
+//! `plugins/install`) and removing one (`portos plugin remove`,
+//! `plugins/remove`).
 
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use crate::{Home, Trust, read_plugin};
+use crate::{Home, SignatureStatus, Trust, read_plugin};
 
 /// Every release under `plugins/`, checked against the home's trusted
 /// keys: `{id, version, name, signature, key, path}`, or `{id, version,
@@ -112,6 +114,98 @@ pub fn remove_plugin(home: &Home, id: &str, version: &str) -> Result<PathBuf, Re
     Ok(dir)
 }
 
+/// Why [`install_plugin`] installed nothing.
+#[derive(Debug, thiserror::Error)]
+pub enum InstallPluginError {
+    /// The source is not a plugin release that loads and verifies.
+    #[error("{}: {reason}", path.display())]
+    Invalid { path: PathBuf, reason: String },
+    #[error("{id} {version} is already installed")]
+    Exists { id: String, version: String },
+    #[error("cannot install into {}: {source}", path.display())]
+    Io { path: PathBuf, source: std::io::Error },
+}
+
+/// A release [`install_plugin`] installed.
+#[derive(Debug)]
+pub struct InstalledRelease {
+    pub id: String,
+    pub version: String,
+    pub path: PathBuf,
+    pub signature: SignatureStatus,
+}
+
+/// Copies the plugin release in `from` (a directory holding
+/// `plugin.toml`) to `plugins/<id>/<version>/`. It must load and verify
+/// as [`read_plugin`] checks it against the home's trusted keys; whether an
+/// unsigned or untrusted release may run is decided when an instance uses
+/// it. A release with the same version is replaced only with `force`. The
+/// copy is checked again before it is moved into place, and a replaced
+/// release is moved aside first, so a failure never leaves a release that
+/// looks installed but is partly copied or partly deleted.
+pub fn install_plugin(home: &Home, from: &Path, force: bool) -> Result<InstalledRelease, InstallPluginError> {
+    let trust = Trust::of_home(home);
+    let invalid = |path: &Path| {
+        let path = path.to_path_buf();
+        move |reason: String| InstallPluginError::Invalid { path, reason }
+    };
+    let io = |path: &Path| {
+        let path = path.to_path_buf();
+        move |source| InstallPluginError::Io { path, source }
+    };
+    let plugin = read_plugin(from, &trust.keys).map_err(invalid(from))?;
+    let (id, version) = (plugin.manifest.plugin.id.clone(), plugin.manifest.plugin.version.clone());
+    let dest = home.plugin_dir(&id, &version);
+    if dest.exists() && !force {
+        return Err(InstallPluginError::Exists { id, version });
+    }
+    home.init().map_err(io(home.root()))?;
+    let parent = dest.parent().unwrap_or(&dest).to_path_buf();
+    std::fs::create_dir_all(&parent).map_err(io(&parent))?;
+    // Copy beside the destination, then swap it in.
+    let staging = parent.join(format!(".{version}.installing"));
+    let _ = std::fs::remove_dir_all(&staging);
+    copy_dir(from, &staging).map_err(io(&staging))?;
+    let copied = read_plugin(&staging, &trust.keys).map_err(|e| invalid(&staging)(format!("the copy does not verify: {e}")));
+    let copied = match copied {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(e);
+        }
+    };
+    let replaced = parent.join(format!(".{version}.replaced"));
+    if dest.exists() {
+        let _ = std::fs::remove_dir_all(&replaced);
+        // Fails, changing nothing, while a running worker holds a file in it
+        // on Windows.
+        if let Err(e) = std::fs::rename(&dest, &replaced) {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(io(&dest)(e));
+        }
+    }
+    std::fs::rename(&staging, &dest).map_err(io(&dest))?;
+    let _ = std::fs::remove_dir_all(&replaced);
+    Ok(InstalledRelease { id, version, path: dest, signature: copied.signature })
+}
+
+/// Copies a release tree. Symbolic links are skipped: a plugin release is
+/// a plain tree.
+fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from)? {
+        let e = e?;
+        let ty = e.file_type()?;
+        let target = to.join(e.file_name());
+        if ty.is_dir() {
+            copy_dir(&e.path(), &target)?;
+        } else if ty.is_file() {
+            std::fs::copy(e.path(), &target)?;
+        }
+    }
+    Ok(())
+}
+
 /// The instance IDs (or, for a file without one, its file name) whose
 /// `[instance]` names `plugin` at `version`.
 fn instances_using(dir: &Path, plugin: &str, version: &str) -> Result<Vec<String>, RemovePluginError> {
@@ -189,6 +283,55 @@ mod tests {
         assert_eq!(used, [("1.0.0", json!([])), ("2.0.0", json!(["desk"]))]);
         assert!(matches!(plugin_versions(&home, "fan"), Err(RemovePluginError::NotInstalled { .. })));
         assert!(matches!(plugin_versions(&home, ".."), Err(RemovePluginError::InvalidName(_))));
+    }
+
+    fn release_source(dir: &Path, version: &str) -> PathBuf {
+        let src = dir.join(format!("src-{}", version.replace(['/', '.'], "_")));
+        std::fs::create_dir_all(src.join("bin")).unwrap();
+        let manifest = format!(
+            "manifest_version = 1\n[plugin]\nid = \"fan\"\nversion = \"{version}\"\nname = \"Fan\"\n\
+             [protocol]\nminimum = 1\nmaximum = 1\ntransport = \"stdio-jsonrpc\"\n\
+             [runtime]\nkind = \"native\"\nexecutable = \"bin/worker\"\n"
+        );
+        std::fs::write(src.join("plugin.toml"), manifest).unwrap();
+        std::fs::write(src.join(format!("bin/worker{}", std::env::consts::EXE_SUFFIX)), "x").unwrap();
+        src
+    }
+
+    #[test]
+    fn a_release_is_installed_and_replaced_only_when_forced() {
+        let (d, home) = home();
+        let src = release_source(d.path(), "1.0.0");
+        let installed = install_plugin(&home, &src, false).unwrap();
+        assert_eq!((installed.id.as_str(), installed.version.as_str()), ("fan", "1.0.0"));
+        assert_eq!(installed.path, home.plugin_dir("fan", "1.0.0"));
+        assert_eq!(installed.signature.label().0, "unsigned");
+        assert!(installed.path.join("plugin.toml").is_file());
+        assert!(matches!(install_plugin(&home, &src, false), Err(InstallPluginError::Exists { .. })));
+
+        std::fs::write(src.join("extra.txt"), "new").unwrap();
+        install_plugin(&home, &src, true).unwrap();
+        assert!(home.plugin_dir("fan", "1.0.0").join("extra.txt").is_file(), "replaced");
+        let left: Vec<_> = std::fs::read_dir(home.plugins_dir().join("fan")).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(left, ["1.0.0"], "nothing staged or replaced is left behind");
+
+        let not_a_plugin = d.path().join("empty");
+        std::fs::create_dir_all(&not_a_plugin).unwrap();
+        assert!(matches!(install_plugin(&home, &not_a_plugin, false), Err(InstallPluginError::Invalid { .. })));
+    }
+
+    #[test]
+    fn a_version_that_is_not_a_directory_name_is_refused() {
+        let (d, home) = home();
+        for version in ["../../escape", "..", ".hidden", "a/b"] {
+            let src = release_source(d.path(), version);
+            match install_plugin(&home, &src, true) {
+                Err(InstallPluginError::Invalid { reason, .. }) => assert!(reason.contains("invalid plugin version"), "{reason}"),
+                other => panic!("{version}: {other:?}"),
+            }
+        }
+        assert!(!d.path().join("escape").exists());
+        assert!(!home.plugins_dir().join("fan").exists());
     }
 
     #[test]

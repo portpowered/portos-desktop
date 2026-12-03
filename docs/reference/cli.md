@@ -25,6 +25,7 @@ Commands:
   plugin      Manage installed plugins
   doctor      Check this installation for problems (offline; never prints secrets)
   events      Print the daemon's events as they happen: instance status, applies, attribute changes
+  logs        Print the daemon's log lines as it writes them (only lines from now on)
   secrets     Store credentials that plugins request, such as a Hue application key
   cloud       Port OS Cloud connection
   service     Run the daemon as a per-user service (systemd on Linux, launchd on macOS)
@@ -533,6 +534,21 @@ Options:
       --home <DIR>     Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
       --type <TYPE>    Only these types: `instance`, `apply`, `attributes`, `routes`. Repeatable
       --count <COUNT>  Stop after this many events
+      --no-ephemeral   Fail instead of starting a temporary runtime when no daemon is running
+      --json           Print machine-readable JSON
+  -h, --help           Print help
+```
+
+## `portos logs`
+
+```text
+Print the daemon's log lines as it writes them (only lines from now on)
+
+Usage: portos logs [OPTIONS]
+
+Options:
+      --count <COUNT>  Stop after this many lines
+      --home <DIR>     Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
       --no-ephemeral   Fail instead of starting a temporary runtime when no daemon is running
       --json           Print machine-readable JSON
   -h, --help           Print help

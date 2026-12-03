@@ -71,7 +71,19 @@ impl Drop for Guard {
 }
 
 fn start_daemon(home: &Path) -> Guard {
-    let child = portos(home).arg("daemon").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    start_daemon_logging(home, "warn")
+}
+
+/// [`start_daemon`] writing log lines at `level` and above.
+fn start_daemon_logging(home: &Path, level: &str) -> Guard {
+    let child = portos(home)
+        .env("PORTOS_LOG", level)
+        .arg("daemon")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         let o = portos(home).args(["--no-ephemeral", "--json", "status"]).output().unwrap();
@@ -568,6 +580,34 @@ fn events_are_printed_as_they_happen() {
     let event: Value = serde_json::from_str(out.trim()).unwrap();
     assert_eq!((&event["type"], &event["instance"]), (&json!("instance"), &json!("lights")), "{event}");
     assert!(event["seq"].as_u64().is_some(), "{event}");
+}
+
+/// `portos logs`: needs a daemon; prints the lines it writes from now on.
+#[test]
+fn daemon_log_lines_are_printed_as_they_are_written() {
+    let th = home_with_lights();
+    let h = th.home.root();
+    assert_eq!(run(h, &["logs", "--count", "1"]).status.code(), Some(4), "needs a daemon");
+    let _daemon = start_daemon_logging(h, "info");
+    let mut logs = Command::new(workspace_bin("portos"))
+        .args(["--home", &h.display().to_string(), "--json", "logs", "--count", "1"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut err = BufReader::new(logs.stderr.take().unwrap());
+    let mut line = String::new();
+    err.read_line(&mut line).unwrap();
+    assert!(line.contains("Waiting for log lines"), "{line}");
+    // Restarting logs at info level ("instance ready").
+    assert!(run(h, &["instances", "restart", "lights"]).status.success());
+    assert_eq!(wait_exit(&mut logs, Duration::from_secs(20)), Some(0), "portos logs did not stop after one line");
+    let mut out = String::new();
+    std::io::Read::read_to_string(&mut logs.stdout.take().unwrap(), &mut out).unwrap();
+    let line: Value = serde_json::from_str(out.trim()).unwrap();
+    let text = line["text"].as_str().unwrap();
+    assert!(!text.is_empty() && !text.contains('\u{1b}'), "{line}");
+    assert!(line["seq"].as_u64().is_some(), "{line}");
 }
 
 /// `portos plugin remove`: refused while an instance file names the

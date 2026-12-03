@@ -82,7 +82,7 @@ Reasons: [`UNSUPPORTED_OPERATION`](#unsupported_operation), [`MEDIA_TOO_LARGE`](
 
 The request no longer matches the current state. From the CLI, this usually means a device name matched several routes. The message lists the candidates; pass a route ID instead.
 
-Reasons: [`STALE_OBSERVATION`](#stale_observation), [`DUPLICATE_COMMAND`](#duplicate_command), [`ALREADY_LINKED`](#already_linked), [`INSTANCE_DISABLED`](#instance_disabled), [`INSTANCE_EXISTS`](#instance_exists), [`PLUGIN_IN_USE`](#plugin_in_use).
+Reasons: [`STALE_OBSERVATION`](#stale_observation), [`DUPLICATE_COMMAND`](#duplicate_command), [`ALREADY_LINKED`](#already_linked), [`INSTANCE_DISABLED`](#instance_disabled), [`INSTANCE_EXISTS`](#instance_exists), [`PLUGIN_IN_USE`](#plugin_in_use), [`PLUGIN_INSTALLED`](#plugin_installed).
 
 ## Reasons
 
@@ -265,6 +265,10 @@ Type `CONFLICT`. `portos instances create` (or `instances/create`) named an ID t
 #### `PLUGIN_IN_USE`
 
 Type `CONFLICT`. The local API's `plugins/remove` named a release that an instance file still names, applied or not, or that the applied configuration still runs; `data.instances` lists them. Nothing was removed. Remove those instances or move them to another version, then try again. `portos plugin remove` reports the same with exit code 7.
+
+#### `PLUGIN_INSTALLED`
+
+Type `CONFLICT`. The local API's `plugins/install` found that version of the plugin already installed. Nothing was changed. Pass `force: true` to replace it, or give the new release another version. `portos plugin install` reports the same with exit code 1; pass `--force` there.
 
 ### Philips Hue
 

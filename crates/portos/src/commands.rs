@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use portos_config::{Home, Trust, load_snapshot, plan, read_plugin, signing};
+use portos_config::{Home, load_snapshot, plan, read_plugin, signing};
 use portos_runtime::ipc;
 use serde_json::{Value, json};
 
@@ -86,6 +86,7 @@ pub async fn run(cli: Cli) -> Result<(), Failure> {
         Command::Plugin(PluginCmd::Sign { key, dir }) => sign_plugin(&key, &dir, out),
         Command::Doctor => doctor(&home, out).await,
         Command::Events { types, count } => crate::events::run(&home, types, count, out).await,
+        Command::Logs { count } => crate::events::logs(&home, count, out).await,
         Command::Secrets(SecretsCmd::Set { instance, name }) => set_secret(&home, &instance, &name, out),
         Command::Cloud(CloudCmd::Status) => one_shot(&home, ne, Need::Nothing, "cloud/status", Value::Null, |v, _| out.value(v)).await,
         Command::Cloud(CloudCmd::Link { no_browser }) => link(&home, out, no_browser).await,
@@ -669,27 +670,11 @@ fn sign_plugin(key_file: &Path, dir: &Path, out: Out) -> Result<(), Failure> {
 }
 
 fn install_plugin(home: &Home, from: &Path, force: bool, out: Out) -> Result<(), Failure> {
-    let trust = Trust::of_home(home);
-    let plugin = read_plugin(from, &trust.keys).map_err(|e| Failure::new(exit::FAILURE, format!("{}: {e}", from.display())))?;
-    let (id, version) = (&plugin.manifest.plugin.id, &plugin.manifest.plugin.version);
-    portos_domain::validate_name("plugin id", id).map_err(|e| Failure::new(exit::FAILURE, e.to_string()))?;
-    let dest = home.plugin_dir(id, version);
-    if dest.exists() && !force {
-        return Err(Failure::new(exit::FAILURE, format!("{id} {version} is already installed; pass --force to replace it")));
-    }
-    home.init()?;
-    let parent = dest.parent().ok_or_else(|| Failure::new(exit::FAILURE, "invalid plugin directory"))?;
-    std::fs::create_dir_all(parent)?;
-    // Copy beside the destination, then swap it in.
-    let staging = parent.join(format!(".{version}.installing"));
-    let _ = std::fs::remove_dir_all(&staging);
-    copy_dir(from, &staging)?;
-    read_plugin(&staging, &trust.keys).map_err(|e| Failure::new(exit::FAILURE, format!("copied plugin does not verify: {e}")))?;
-    if dest.exists() {
-        std::fs::remove_dir_all(&dest)?;
-    }
-    std::fs::rename(&staging, &dest)?;
-    out.installed(id, version, &dest, plugin.signature.label());
+    let r = portos_config::install_plugin(home, from, force).map_err(|e| match e {
+        portos_config::InstallPluginError::Exists { .. } => Failure::new(exit::FAILURE, format!("{e}; pass --force to replace it")),
+        e => Failure::new(exit::FAILURE, e.to_string()),
+    })?;
+    out.installed(&r.id, &r.version, &r.path, r.signature.label());
     Ok(())
 }
 
@@ -705,21 +690,5 @@ fn remove_plugin(home: &Home, id: &str, version: &str, out: Out) -> Result<(), F
         Failure::new(code, e.to_string())
     })?;
     out.removed(id, version, &dir);
-    Ok(())
-}
-
-fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(to)?;
-    for e in std::fs::read_dir(from)? {
-        let e = e?;
-        let ty = e.file_type()?;
-        let target = to.join(e.file_name());
-        if ty.is_dir() {
-            copy_dir(&e.path(), &target)?;
-        } else if ty.is_file() {
-            std::fs::copy(e.path(), &target)?;
-        }
-        // Symlinks are skipped: a plugin release is a plain tree.
-    }
     Ok(())
 }

@@ -449,6 +449,11 @@ pub fn read_plugin(dir: &Path, trusted_keys: &[ed25519_dalek::VerifyingKey]) -> 
         return Err(format!("unsupported manifest_version {}", manifest.manifest_version));
     }
     validate_name("plugin id", &manifest.plugin.id).map_err(|e| e.to_string())?;
+    // The version names the release's directory under plugins/<id>/.
+    let version = &manifest.plugin.version;
+    if version.is_empty() || version.starts_with('.') || !is_safe_component(version) {
+        return Err(format!("invalid plugin version {version:?}: it must be usable as a directory name"));
+    }
     let p = &manifest.protocol;
     if !(p.minimum..=p.maximum).contains(&portos_domain::protocol::PROTOCOL_VERSION) {
         return Err(format!(

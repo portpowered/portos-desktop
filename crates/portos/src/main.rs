@@ -86,6 +86,12 @@ pub enum Command {
         #[arg(long)]
         count: Option<usize>,
     },
+    /// Print the daemon's log lines as it writes them (only lines from now on).
+    Logs {
+        /// Stop after this many lines.
+        #[arg(long)]
+        count: Option<usize>,
+    },
     /// Store credentials that plugins request, such as a Hue application key.
     #[command(subcommand)]
     Secrets(SecretsCmd),
@@ -324,7 +330,43 @@ fn init_tracing(cli: &Cli) {
             .and_then(|level| tracing_subscriber::EnvFilter::try_new(level).ok())
             .unwrap_or_else(|| tracing_subscriber::EnvFilter::new(if long_running { "info" } else { "warn" }))
     });
-    let _ = tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).with_target(false).try_init();
+    let _ = tracing_subscriber::fmt().with_env_filter(filter).with_writer(LogTee).with_target(false).try_init();
+}
+
+/// Writes each log line to stderr and hands it to `logs/subscribe`
+/// subscribers.
+struct LogTee;
+
+/// One log line, written out when the formatter is done with it.
+struct LogLine(Vec<u8>);
+
+impl std::io::Write for LogLine {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Drop for LogLine {
+    fn drop(&mut self) {
+        if self.0.is_empty() {
+            return;
+        }
+        let _ = std::io::Write::write_all(&mut std::io::stderr().lock(), &self.0);
+        portos_runtime::logs::publish(&String::from_utf8_lossy(&self.0));
+    }
+}
+
+impl tracing_subscriber::fmt::MakeWriter<'_> for LogTee {
+    type Writer = LogLine;
+
+    fn make_writer(&self) -> LogLine {
+        LogLine(Vec::new())
+    }
 }
 
 /// `[daemon] log_level` from the home's `portos.toml`, if it parses.

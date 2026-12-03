@@ -56,47 +56,74 @@ impl LocalApi {
     /// [`LOCAL_EVENT_BUFFER`](crate::runtime::LOCAL_EVENT_BUFFER) events
     /// behind gets one `gap` event saying how many it missed.
     fn subscribe(&self, peer: Peer, params: Value) -> Result<Value, RpcError> {
-        use tokio::sync::broadcast::error::RecvError;
         let p: SubscribeParams = parse(params)?;
+        let (rx, seq) = self.runtime.subscribe_events();
+        let wanted = move |event: &Value| p.types.as_ref().is_none_or(|t| t.iter().any(|t| event["type"] == t.as_str()));
+        let id = self.forward(peer, rx, ("events/event", "event"), wanted)?;
+        Ok(json!({"subscription": id, "seq": seq}))
+    }
+
+    /// `logs/subscribe`: forwards this process's log lines to `peer` as
+    /// `logs/line` notifications until it unsubscribes or disconnects. Lines
+    /// are not stored: only those written from now on are sent.
+    fn subscribe_logs(&self, peer: Peer, params: Value) -> Result<Value, RpcError> {
+        let _: LogSubscribeParams = parse(params)?;
+        let (rx, seq) = crate::logs::subscribe();
+        let id = self.forward(peer, rx, ("logs/line", "line"), |_: &Value| true)?;
+        Ok(json!({"subscription": id, "seq": seq}))
+    }
+
+    /// Sends each wanted item from `rx` to `peer` as a `method`
+    /// notification `{subscription, <key>: item}`. A subscriber that falls
+    /// behind gets one `{"type": "gap", "missed": n}` item instead of the
+    /// ones it missed. Subscriptions of all kinds share
+    /// [`MAX_SUBSCRIPTIONS`] and end with `*/unsubscribe`, the connection or
+    /// the server.
+    fn forward(
+        &self,
+        peer: Peer,
+        mut rx: tokio::sync::broadcast::Receiver<Value>,
+        (method, key): (&'static str, &'static str),
+        wanted: impl Fn(&Value) -> bool + Send + 'static,
+    ) -> Result<String, RpcError> {
+        use tokio::sync::broadcast::error::RecvError;
         let subs = self.subscriptions.clone();
         let token = self.stop.child_token();
         let id = {
             let mut live = subs.live();
             if live.len() >= MAX_SUBSCRIPTIONS {
-                return Err(RpcError::new(error_codes::OVERLOADED, format!("at most {MAX_SUBSCRIPTIONS} event subscriptions at once")));
+                return Err(RpcError::new(error_codes::OVERLOADED, format!("at most {MAX_SUBSCRIPTIONS} subscriptions at once")));
             }
             let id = format!("sub-{}", subs.next.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1);
             live.insert(id.clone(), token.clone());
             id
         };
-        let (mut rx, seq) = self.runtime.subscribe_events();
-        let wanted = move |event: &Value| p.types.as_ref().is_none_or(|t| t.iter().any(|t| event["type"] == t.as_str()));
         let task_id = id.clone();
         tokio::spawn(async move {
             loop {
-                let event = tokio::select! {
-                    // Ending wins over an event that is also ready.
+                let item = tokio::select! {
+                    // Ending wins over an item that is also ready.
                     biased;
                     () = token.cancelled() => break,
                     () = peer.closed() => break,
                     r = rx.recv() => match r {
-                        Ok(event) if wanted(&event) => event,
+                        Ok(item) if wanted(&item) => item,
                         Ok(_) => continue,
                         Err(RecvError::Lagged(missed)) => json!({"type": "gap", "missed": missed}),
                         Err(RecvError::Closed) => break,
                     },
                 };
-                if peer.notify("events/event", json!({"subscription": task_id, "event": event})).await.is_err() {
+                if peer.notify(method, json!({"subscription": task_id, key: item})).await.is_err() {
                     break;
                 }
             }
             subs.live().remove(&task_id);
         });
-        Ok(json!({"subscription": id, "seq": seq}))
+        Ok(id)
     }
 
-    /// `events/unsubscribe`: ends a subscription; no more of its events are
-    /// sent once this returns.
+    /// `events/unsubscribe` and `logs/unsubscribe`: ends a subscription; no
+    /// more of its items are sent once this returns.
     fn unsubscribe(&self, params: Value) -> Result<Value, RpcError> {
         let p: UnsubscribeParams = parse(params)?;
         let token = self.subscriptions.live().remove(&p.subscription);
@@ -120,7 +147,8 @@ impl LocalApi {
             "events/subscribe" => {
                 Err(RpcError::new(error_codes::UNSUPPORTED, "events/subscribe needs a connection to a daemon or app-server"))
             }
-            "events/unsubscribe" => self.unsubscribe(params),
+            "logs/subscribe" => Err(RpcError::new(error_codes::UNSUPPORTED, "logs/subscribe needs a connection to a daemon or app-server")),
+            "events/unsubscribe" | "logs/unsubscribe" => self.unsubscribe(params),
             "daemon/diagnostics" => Ok(self.diagnostics().await),
             "daemon/stop" | "shutdown" => {
                 self.stop.cancel();
@@ -278,6 +306,22 @@ impl LocalApi {
                     .map_err(|e| RpcError::internal(format!("plugin listing failed: {e}")))?;
                 Ok(json!({"plugins": plugins}))
             }
+            "plugins/install" => {
+                let p: InstallParams = parse(params)?;
+                if !p.from.is_absolute() {
+                    return Err(RpcError::invalid_params(format!(
+                        "`from` must be an absolute path, not {:?}",
+                        p.from.display().to_string()
+                    )));
+                }
+                let home = rt.home().clone();
+                let r = tokio::task::spawn_blocking(move || portos_config::install_plugin(&home, &p.from, p.force))
+                    .await
+                    .map_err(|e| RpcError::internal(format!("plugin install failed: {e}")))?
+                    .map_err(install_error)?;
+                let (signature, key) = r.signature.label();
+                Ok(json!({"plugin": r.id, "version": r.version, "path": r.path.display().to_string(), "signature": signature, "key": key}))
+            }
             "plugins/versions" => {
                 let p: PluginParams = parse(params)?;
                 let home = rt.home().clone();
@@ -394,8 +438,10 @@ impl Handler for LocalApi {
     fn request(&self, peer: Peer, method: String, params: Value) -> BoxFuture<Result<Value, RpcError>> {
         let api = self.clone();
         Box::pin(async move {
-            if method == "events/subscribe" {
-                return api.subscribe(peer, params);
+            match method.as_str() {
+                "events/subscribe" => return api.subscribe(peer, params),
+                "logs/subscribe" => return api.subscribe_logs(peer, params),
+                _ => {}
             }
             api.call(&method, params).await
         })
@@ -447,6 +493,11 @@ struct SubscribeParams {
     types: Option<Vec<String>>,
 }
 
+/// `logs/subscribe` takes no parameters yet.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LogSubscribeParams {}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct UnsubscribeParams {
@@ -471,6 +522,17 @@ struct UpdateInstanceParams {
 }
 
 /// A plugin release could not be listed or removed; nothing was changed.
+fn install_error(e: portos_config::InstallPluginError) -> RpcError {
+    use portos_config::InstallPluginError as E;
+    match &e {
+        E::Invalid { .. } => RpcError::invalid_params(e.to_string()),
+        E::Exists { .. } => {
+            RpcError::new(error_codes::CONFLICT, format!("{e}; pass force to replace it")).with_data("reason", json!("PLUGIN_INSTALLED"))
+        }
+        E::Io { .. } => RpcError::internal(e.to_string()),
+    }
+}
+
 fn release_error(e: portos_config::RemovePluginError) -> RpcError {
     use portos_config::RemovePluginError as E;
     match &e {
@@ -488,6 +550,15 @@ fn release_error(e: portos_config::RemovePluginError) -> RpcError {
 #[serde(deny_unknown_fields)]
 struct PluginParams {
     plugin: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InstallParams {
+    /// A release directory on this computer.
+    from: std::path::PathBuf,
+    #[serde(default)]
+    force: bool,
 }
 
 #[derive(Deserialize)]

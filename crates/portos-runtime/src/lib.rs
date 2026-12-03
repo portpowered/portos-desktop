@@ -11,6 +11,7 @@ mod deps;
 pub mod diagnostics;
 pub mod ipc;
 mod lock;
+pub mod logs;
 mod runtime;
 mod watch;
 
