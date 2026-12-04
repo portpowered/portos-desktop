@@ -187,3 +187,4 @@ The lamp is now a Port OS device like any other: `portos daemon` keeps it runnin
 - **Changes made elsewhere.** Poll the device or listen for its events in a background task, call `publish_attributes` when something changes, and call `ctx.routes_changed(revision)` when devices appear or disappear.
 - **Tests.** Drive the worker over stdio from `unittest`, against a fake device, as [`tests/python/test_philips_hue.py`](../../tests/python/test_philips_hue.py) does with a fake bridge.
 - **The SDK.** Its [README](../../sdk/python/README.md) covers packaging details; the API is documented in `portos_sdk/__init__.py`.
+- **A real device.** [Adding an integration](add-an-integration.md) is the path for a plugin in this repository: a template plugin, mapping to the catalog, a fake device for tests, and sharing with Port OS Cloud.

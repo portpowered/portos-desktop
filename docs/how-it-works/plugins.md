@@ -1,6 +1,6 @@
 # How plugins work
 
-A plugin connects Port OS to devices or services it does not know about. This page explains how the runtime runs plugins: releases and instances, the worker lifecycle, routes, commands, restarts, trust, and how workers get secrets and store images. To write one, follow the [plugin-authoring guide](../guides/plugin-authoring.md); the wire format is in the [plugin protocol reference](../reference/plugin-protocol.md).
+A plugin connects Port OS to devices or services it does not know about. This page explains how the runtime runs plugins: releases and instances, the worker lifecycle, routes, commands, restarts, trust, and how workers get secrets and store images. To write one, follow the [plugin-authoring guide](../guides/plugin-authoring.md), and to add one to this repository, [adding an integration](../guides/add-an-integration.md); the wire format is in the [plugin protocol reference](../reference/plugin-protocol.md).
 
 ## Releases and instances
 

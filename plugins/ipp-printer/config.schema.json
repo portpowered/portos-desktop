@@ -10,6 +10,6 @@
     "discovery_timeout_ms": {"type": "integer", "minimum": 100, "maximum": 30000, "description": "How long to listen for mDNS answers (default 3000)."},
     "request_timeout_ms": {"type": "integer", "minimum": 100, "maximum": 60000, "description": "How long to wait for a printer (default 5000)."},
     "poll_interval_ms": {"type": "integer", "minimum": 0, "description": "How often to look for printers and read their state and supplies (default 60000; 0 turns polling off)."},
-    "allow_print": {"type": "boolean", "description": "Lets this instance print: its printers gain the printer interface (print-document, get-job, cancel-job). Off by default, so the plugin only reads. Anyone who can send this computer's devices a command can then print, using paper and toner."}
+    "allow_print": {"type": "boolean", "description": "Lets this instance print: its printers accept print-document. Off by default, so the plugin only reads printers and the jobs it sent. Anyone who can send this computer's devices a command can then print, using paper and toner."}
   }
 }

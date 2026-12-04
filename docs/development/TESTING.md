@@ -166,7 +166,7 @@ L3 covers the Python SDK with the system Python; the locked `uv` environment arr
   - ```` ```sh test ```` lines must exit 0. `portos` runs the real binary with `PORTOS_HOME` set to a fresh home. `mkdir <dir>` and `cp -r <src> <dest>` work in the working directory; `<src>/.` copies a directory's contents. End a line with `# -> text` to also require `text` in its output.
   - ```` ```<lang> file=<path> ```` blocks are the content of that file. `./path` is in the working directory, and any other path is in the home. A TOML block for a file that already exists is merged into it, for example ```` ```toml file=config/portos.toml ```` after `portos init`.
 
-  The working directory looks like a checkout. It holds `sdk/python/portos_sdk`, `plugins/philips-hue` and `plugins/google-cast`, and `./computer-use`, a release of the bundled plugin. Pipes, variables and other programs are refused. Leave untagged anything that needs a daemon, the network or hardware. The CLI quickstart, the [plugin-authoring guide](../guides/plugin-authoring.md) (which runs a Python worker) and the Hue guide's install step are tagged.
+  The working directory looks like a checkout. It holds `sdk/python/portos_sdk`, `plugins/philips-hue` and `plugins/google-cast`, and `./computer-use`, a release of the bundled plugin. Pipes, variables and other programs are refused. Leave untagged anything that needs a daemon, the network or hardware. The CLI quickstart, [getting started](../guides/getting-started.md), the [plugin-authoring guide](../guides/plugin-authoring.md) (which runs a Python worker) and the Hue guide's install step are tagged.
 
 ## Flaky tests
 

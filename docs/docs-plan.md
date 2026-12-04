@@ -37,7 +37,9 @@ docs/
   guides/                      # task-oriented, mirrored to the website for customer-facing ones
     install-windows.md  install-macos.md  install-linux.md  install-cli-archive.md
     connect-to-port-os.md  computer-use-permissions.md  use-with-ai-assistants.md
+    getting-started.md         #   daemon, CLI and plugins in one path
     run-as-daemon.md  embed-app-server.md  local-mcp-codex-claude.md
+    add-an-integration.md      #   adding a new device integration to the runtime
     philips-hue.md (R2)  troubleshooting.md  uninstall-and-data.md  upgrade.md
   reference/                   # drift-checked in CI against the code
     cli.md                     #   generated from clap command definitions; never hand-edited
