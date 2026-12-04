@@ -129,7 +129,7 @@ The printers' `printer` interface then has `print-document` too:
 | `get-job` | `jobId` | `get-job-response` |
 | `cancel-job` | `jobId` | `cancel-job-response` |
 
-Each reply has the `job`: its `jobId` (a string, such as `"101"`), its `state` (`PENDING`, `HELD`, `PROCESSING`, `STOPPED`, `CANCELED`, `ABORTED` or `COMPLETED`), and `pagesCompleted` when the printer counts pages. After `cancel-job` the state reads `CANCELED` once the printer has stopped the job. A completed `print-document` means the printer accepted the job, not that the paper is out yet: follow it with `get-job`.
+Each reply has the `job`: its `jobId` (a string, such as `"101"`), its `state` (`PENDING`, `HELD`, `PROCESSING`, `STOPPED`, `CANCELED`, `ABORTED` or `COMPLETED`), and `pagesCompleted` when the printer counts pages. After `cancel-job` the state reads `CANCELED` once the printer has stopped the job. A completed `print-document` means the printer accepted the job, not that the paper is out yet: follow it with `get-job`. While a job it sent is not done, the plugin also reads the printer every 2 seconds, whatever `poll_interval_ms` says, so `printer-state` shows it `PROCESSING`, or `STOPPED` and why; it stops once the job is done, or after 15 minutes.
 
 What it prints:
 

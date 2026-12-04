@@ -715,8 +715,21 @@ class WorkerTests(unittest.TestCase):
         for name in ("get-job", "cancel-job"):
             self.assertEqual(error(dispatch(w, name, {"jobId": 7})), ("NOT_FOUND", "UNKNOWN_JOB"), name)
         self.assertEqual(error(dispatch(w, "get-job", {"jobId": "x"}))[0], "INVALID_PARAMS")
-        self.assertEqual(len(printer.requests), before)
+        about_7 = [r for r in printer.requests[before:] if "job-id" in r[3] and integer(r[3]["job-id"][0]) == 7]
+        self.assertEqual(about_7, [], "nothing was asked about job 7")
         self.assertEqual(printer.jobs[7]["state"], 3)
+
+    def test_the_printer_is_watched_while_its_job_prints(self):
+        printer = self.printer()
+        w = self.started(printer, allow_print=True)  # no polling
+        reply = dispatch(w, "print-document", {"document": {"data": b64(JPEG), "mimeType": "image/jpeg"}})
+        self.assertIn("result", reply, reply)
+        printer.state, printer.jobs[101]["state"] = 4, 5
+        state = lambda value: lambda p: p["attributes"].get("printer-state", {}).get("value") == value  # noqa: E731
+        w.notification("attributes/changed", state("PROCESSING"))
+        printer.state, printer.jobs[101]["state"] = 3, 9
+        w.notification("attributes/changed", state("IDLE"))
+        self.assertIn(GET_JOB_ATTRIBUTES, printer.operations(), "it followed the job")
 
     def test_a_png_is_drawn_as_pwg_raster_on_the_default_media(self):
         printer = self.printer()

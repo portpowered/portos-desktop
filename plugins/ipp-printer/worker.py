@@ -84,6 +84,11 @@ CONTROL = re.compile(r"[\x00-\x20\x7f/:]+")
 MAX_DOCUMENT_BYTES = 512 * 1024
 # A job's document can take the printer a while to take in.
 MIN_PRINT_TIMEOUT = 60.0
+# While jobs this worker sent are not done, their printer is read this
+# often, so printer-state shows them printing; for at most WATCH_LIMIT.
+WATCH_INTERVAL = 2.0
+WATCH_LIMIT = 15 * 60.0
+DONE_JOB_STATES = (7, 8, 9)  # canceled, aborted, completed
 MAX_COPIES = 99
 # The most PWG raster drawn for one job, all copies together.
 MAX_RASTER_BYTES = 64 * 1024 * 1024
@@ -514,6 +519,9 @@ class Printers(Instance):
         self.allow_print = False
         # The jobs this worker sent, by (printer native ID, job-id), oldest first.
         self.jobs: "collections.OrderedDict[Tuple[str, int], str]" = collections.OrderedDict()
+        # Per printer, the jobs being watched and the task watching them.
+        self.watched: Dict[str, set] = {}
+        self.watchers: Dict[str, "asyncio.Task[None]"] = {}
 
     async def validate_config(self, config):
         if not isinstance(config.get("allow_print", False), bool):
@@ -547,6 +555,44 @@ class Printers(Instance):
         if self.poller is not None:
             self.poller.cancel()
             self.poller = None
+        for task in self.watchers.values():
+            task.cancel()
+        self.watchers.clear()
+
+    def watch(self, native: str, job_id: int) -> None:
+        """Reads the printer every WATCH_INTERVAL until its watched jobs are
+        done, publishing what changes, such as PROCESSING while it prints."""
+        self.watched.setdefault(native, set()).add(job_id)
+        if native not in self.watchers or self.watchers[native].done():
+            self.watchers[native] = asyncio.ensure_future(self.watching(native))
+
+    async def watching(self, native: str) -> None:
+        deadline = asyncio.get_running_loop().time() + WATCH_LIMIT
+        try:
+            while self.watched.get(native) and asyncio.get_running_loop().time() < deadline:
+                await asyncio.sleep(WATCH_INTERVAL)
+                printer = self.printers.get(native)
+                if printer is None:
+                    break
+                before = self.snapshot()
+                await self.read(printer, quiet=True)
+                for job_id in list(self.watched[native]):
+                    try:
+                        values = await self.call(ipp.get_job_attributes, printer.host, printer.port, printer.path, self.timeout, job_id)
+                    except IppError as e:
+                        if e.status is not None:  # the printer no longer knows it
+                            self.watched[native].discard(job_id)
+                        continue
+                    state = (values.get("job-state") or [None])[0]
+                    if state in DONE_JOB_STATES:
+                        self.watched[native].discard(job_id)
+                await self.publish_changes(before)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001 - a failed watch only loses updates
+            print(f"ipp-printer: watching {native} failed: {e}", file=sys.stderr)
+        finally:
+            self.watched.pop(native, None)
 
     async def health(self):
         if self.problem is not None:
@@ -716,6 +762,7 @@ class Printers(Instance):
             raise job_error(printer, e, "printed it", effect=True) from None
         job_id = values["job-id"][0]
         self.remember(native, job_id, request.title)
+        self.watch(native, job_id)
         return job_response("print-document", job_of(job_id, values))
 
     @message("printer/get-job")
