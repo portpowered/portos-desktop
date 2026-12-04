@@ -354,8 +354,8 @@ fn install_plugin(th: &TestHome, plugin: &str) -> Result<(), String> {
         "philips-hue" => {
             th.install_philips_hue();
         }
-        "google-cast" => {
-            th.install_python_plugin("plugins/google-cast", "google-cast", "0.1.0");
+        id @ ("google-cast" | "sonos" | "roku" | "airplay" | "ipp-printer") => {
+            th.install_python_plugin(&format!("plugins/{id}"), id, "0.1.0");
         }
         other => return Err(format!("uses plugin `{other}`, which this test does not know how to install; add it to install_plugin")),
     }

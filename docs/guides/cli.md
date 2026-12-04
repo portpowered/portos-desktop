@@ -91,7 +91,7 @@ portos devices show computer
 portos devices control computer computer-use start-session
 ```
 
-To control Philips Hue lights, follow [the Hue guide](philips-hue.md): install the `philips-hue` plugin, pair with the bridge, and run `portos devices control "Living room" power turn-off`. For a Chromecast or another Google Cast device, follow [the Google Cast guide](google-cast.md): there is nothing to pair.
+To control Philips Hue lights, follow [the Hue guide](philips-hue.md): install the `philips-hue` plugin, pair with the bridge, and run `portos devices control "Living room" power turn-off`. For a Chromecast or another Google Cast device, follow [the Google Cast guide](google-cast.md): there is nothing to pair. The same goes for [Sonos players](sonos.md) and [Rokus](roku.md); the [AirPlay](airplay.md) and [IPP printer](ipp-printer.md) plugins only report what they find.
 
 ## Daemon or one-shot
 

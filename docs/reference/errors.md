@@ -313,3 +313,31 @@ Type `CONFLICT`. `play` or `pause` was sent while nothing plays on the device. N
 #### Refusals from the device
 
 When a Cast device refuses a command, the reason is the device's own refusal type, such as `INVALID_REQUEST`, `LAUNCH_ERROR` or `LOAD_FAILED`, with type `UNAVAILABLE`; the device changed nothing. `INVALID_PLAYER_STATE` comes with type `CONFLICT`: the player could not do that in its current state, for example pausing while it loads.
+
+### IPP printers
+
+These come from the [IPP printer plugin](../guides/ipp-printer.md#troubleshooting). It also uses `DEVICE_UNREACHABLE` (the plugin could not connect to the printer), as described for Google Cast.
+
+#### Errors from the printer
+
+When the printer answers Get-Printer-Attributes with an IPP error, the reason is `IPP_STATUS_` and the status code in four hex digits, such as `IPP_STATUS_0403` (client-error-not-authorized), with type `UNAVAILABLE`. When something on the printer's address answers with an HTTP error, the reason is `HTTP_STATUS_` and the HTTP status, such as `HTTP_STATUS_404`. Either way the plugin only asked to read; nothing changed.
+
+### Sonos
+
+These come from the [Sonos plugin](../guides/sonos.md#troubleshooting). It also uses `DEVICE_UNREACHABLE` (the player is off, out of battery, asleep or has a new address; nothing was sent) and `NO_MEDIA_SESSION` (`play` or `pause` with nothing to resume or pause; the player changed nothing), as described for Google Cast.
+
+#### Faults from the player
+
+When a Sonos player refuses a command with a UPnP fault, the reason is `UPNP_ERROR_` and the fault's code, such as `UPNP_ERROR_402` (invalid arguments), with type `UNAVAILABLE`; the player changed nothing. `UPNP_ERROR_701` (transition not available) comes with type `CONFLICT`: the player could not do that in its current state, for example `next` on a radio station. A player that answers with an HTTP error and no fault gives `HTTP_` and the status, such as `HTTP_503`, with type `UNAVAILABLE`.
+
+### Roku
+
+These come from the [Roku plugin](../guides/roku.md#troubleshooting). It also uses `DEVICE_UNREACHABLE` (port 8060 does not answer, for example with **Control by mobile apps** Disabled; nothing was sent) and `NO_MEDIA_SESSION` (`play`, `pause`, `rewind` or `fast-forward` with nothing playing; nothing was sent), as described for Google Cast.
+
+#### `ECP_LIMITED`
+
+Type `DENIED`. The Roku refused the command (HTTP 403) because its **Control by mobile apps** setting is **Limited**. Nothing changed. On the Roku, set Settings › System › Advanced system settings › Control by mobile apps › Network access to **Permissive** (or **Enabled**).
+
+#### `DEVICE_REFUSED`
+
+Type `UNAVAILABLE`. The Roku answered the request with an HTTP error other than 403 or 404; it did nothing.

@@ -1,0 +1,26 @@
+manifest_version = 1
+
+[plugin]
+id = "roku"
+version = "0.1.0"
+name = "Roku"
+
+[protocol]
+minimum = 1
+maximum = 1
+transport = "stdio-jsonrpc"
+
+[runtime]
+kind = "python"
+python = "3.9"
+entrypoint = "worker.py"
+
+[instance]
+config_schema = "config.schema.json"
+
+[execution]
+startup_timeout_ms = 15000
+shutdown_timeout_ms = 5000
+
+[permissions]
+local_network = true
