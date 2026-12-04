@@ -94,7 +94,7 @@ The other attributes are the plugin's own:
 - `levelPercent` is `null` when the printer does not say how full a supply is. Many say only that some is left.
 - `low` is `true` when the level is at or below the printer's own low mark (`marker-low-levels`).
 - Each printer says what it is: its make and model (`printer-make-and-model`) become the route's manufacturer and model, and its kind is `PRINTER`.
-- These attributes stay on this computer. Port OS Cloud has no profile for printers yet, so a printer is not shared even when the instance is published.
+- When the instance is published, a printer is declared to Port OS Cloud in the `printer` profile with only its `reachability`. Port OS Cloud has no interface for printer status yet, so the other attributes stay on this computer.
 
 A printer's ID comes from its UUID, for example `printers/2c1a4f9e-0b7d-4e33-9a51-6d2f0c8e7b10`. It stays the same when the printer gets a new IP address. A printer that reports no UUID is named by its address and port instead. A printer that stops answering is listed as `unavailable` with `reachability` `UNREACHABLE`; a printer that answered once stays listed until the daemon restarts, because mDNS answers are easily lost on Wi-Fi.
 

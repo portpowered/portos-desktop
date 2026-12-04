@@ -553,13 +553,14 @@ struct Profile {
     interfaces: &'static [&'static str],
 }
 
-const PROFILES: [Profile; 2] = [
+const PROFILES: [Profile; 3] = [
     Profile { id: "computer", types: &["COMPUTER", "LAPTOP"], interfaces: &["snapshot", "connectivity"] },
     Profile {
         id: "media",
         types: &["SPEAKER", "TELEVISION", "STREAMING_DEVICE", "MUSIC_SYSTEM", "SCREEN"],
         interfaces: &["speaker", "media-player", "connectivity"],
     },
+    Profile { id: "printer", types: &["PRINTER"], interfaces: &["connectivity"] },
 ];
 
 /// A shared route as Port OS Cloud's route discovery takes it, or `None`
@@ -727,6 +728,11 @@ mod tests {
         // Without a fitting type, the interfaces pick the profile and its first type.
         let speaker = declaration(&route(&["LIGHT"], &["speaker"], json!({}))).unwrap();
         assert_eq!((speaker["pluginProfileId"].as_str(), &speaker["ontologicalTypes"]), (Some("media"), &json!(["SPEAKER"])));
+
+        // A printer: its kind picks the profile, though connectivity alone would not.
+        let printer = declaration(&route(&["PRINTER"], &["connectivity"], json!({}))).unwrap();
+        assert_eq!((printer["pluginProfileId"].as_str(), &printer["ontologicalTypes"]), (Some("printer"), &json!(["PRINTER"])));
+        assert_eq!(printer["interfaces"], json!([{"name": format!("{CAPABILITY_PREFIX}connectivity"), "version": "1.0"}]));
 
         // A light fits no profile yet.
         assert!(declaration(&route(&["LIGHT"], &["power", "brightness"], json!({}))).is_none());

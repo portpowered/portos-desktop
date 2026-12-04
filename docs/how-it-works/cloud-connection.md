@@ -115,6 +115,7 @@ What goes into the outbox is what this computer shares. Only routes of instances
 |---|---|---|
 | `computer` | `COMPUTER`, `LAPTOP` | `snapshot`, `connectivity` |
 | `media` | `SPEAKER`, `TELEVISION`, `STREAMING_DEVICE`, `MUSIC_SYSTEM`, `SCREEN` | `speaker`, `media-player`, `connectivity` |
+| `printer` | `PRINTER` | `connectivity` |
 
 The route's own kinds pick the profile, or else its interfaces. A route that fits no profile, such as a light, is not declared. Only the profile's interfaces are declared, with no list of messages or attributes, so Port OS Cloud takes everything the profile has for them. The route's name is its display name, and the manufacturer and model the plugin reports go along, so two entries for one device (a TV through its Chromecast and through another provider, for example) can be told apart; nothing matches on them. A declaration carries at most 32 routes, the most Port OS Cloud takes; any more shared routes are left out, with a warning in the log.
 
