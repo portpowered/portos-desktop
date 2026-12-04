@@ -171,6 +171,7 @@ class RokuTests(unittest.TestCase):
             {k: tv_route[k] for k in ("displayName", "availability", "ontologicalTypes", "manufacturer", "model")},
             {"displayName": "Living Room TV", "availability": "ready", "ontologicalTypes": ["TELEVISION"], "manufacturer": "TCL", "model": "TCL Roku TV"},
         )
+        self.assertEqual(tv_route["macAddresses"], ["00:0d:4b:00:00:01", "00:0d:4b:00:00:02"], "Wi-Fi, then Ethernet, from device-info")
         self.assertEqual(names(tv_route), ["application-launcher", "media-player", "power", "speaker"])
         self.assertEqual(
             tv_route["attributes"],

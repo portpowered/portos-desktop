@@ -226,7 +226,15 @@ class AirPlayTests(unittest.TestCase):
         responder = self.responder([{"name": "Living Room", "address": "127.0.0.1", "port": tv.port, "txt": txt}])
         route = self.discovered(responder).routes()["02-00-00-00-00-71"]
         self.assertEqual((route["manufacturer"], route["model"], route["ontologicalTypes"]), ("TCL", "55X400", ["TELEVISION"]))
+        self.assertNotIn("macAddresses", route, "a made-up (locally administered) device ID is no MAC address")
         self.assertReadOnly(tv)
+
+    def test_a_device_id_that_is_a_hardware_address_is_its_mac(self):
+        speaker = self.receiver(info={"name": "Kitchen", "model": "Era 100", "manufacturer": "Sonos", "deviceID": "00:0E:58:A0:B1:C2"})
+        txt = {"deviceid": "00:0E:58:A0:B1:C2", "manufacturer": "Sonos", "model": "Era 100"}
+        responder = self.responder([{"name": "Kitchen", "address": "127.0.0.1", "port": speaker.port, "txt": txt}])
+        route = self.discovered(responder).routes()["00-0e-58-a0-b1-c2"]
+        self.assertEqual(route["macAddresses"], ["00:0e:58:a0:b1:c2"])
 
     def test_a_receiver_that_refuses_info_is_described_by_its_txt_record(self):
         mac = self.receiver(refuse=True)

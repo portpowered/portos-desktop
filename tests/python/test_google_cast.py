@@ -314,6 +314,17 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual((tv["model"], tv.get("manufacturer")), ("BRAVIA 4K VH2", None))
         self.assertNotIn("model", worker.device_route("n", worker.Device("n", "h", 8009, "x")))
 
+        # Its MAC address is the neighbor table's; until it has one, there is none.
+        from unittest import mock
+
+        device = worker.Device("n", "192.0.2.71", 8009, "Living Room TV")
+        self.assertNotIn("macAddresses", worker.device_route("n", device))
+        with mock.patch.object(worker, "neighbor_mac", side_effect=["00:1a:11:00:00:71", None]) as table:
+            worker.look_up_mac(device)
+            worker.look_up_mac(device)
+        table.assert_called_with("192.0.2.71")
+        self.assertEqual(worker.device_route("n", device)["macAddresses"], ["00:1a:11:00:00:71"], "kept when the table forgets it")
+
     def test_nothing_answering_is_an_empty_list(self):
         responder = FakeResponder([]).start()
         self.addCleanup(responder.stop)

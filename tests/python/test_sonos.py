@@ -168,6 +168,8 @@ class SonosTests(unittest.TestCase):
             (route["displayName"], route["availability"], route["ontologicalTypes"], route["manufacturer"], route["model"]),
             ("Living Room", "ready", ["SPEAKER"], "Sonos", "Sonos Roam 2"),
         )
+        # The MAC in its UUID; a player on 127.0.0.1 has no neighbor-table entry.
+        self.assertEqual(route["macAddresses"], ["00:0e:58:a0:b1:c2"])
         self.assertEqual(
             route["attributes"],
             {"volume": {"value": 25}, "muted": {"value": False}, "playback-state": {"value": "STOPPED"}, "now-playing": {"active": False}},

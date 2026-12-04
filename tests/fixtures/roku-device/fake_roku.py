@@ -125,6 +125,8 @@ class FakeRoku:
                 ("udn", f"29600012-0000-1000-8000-{self.serial.lower()}"),
                 ("serial-number", self.serial),
                 ("device-id", "S00000000000"),
+                ("wifi-mac", "00:0d:4b:00:00:01"),
+                ("ethernet-mac", "00:0d:4b:00:00:02"),
                 ("vendor-name", self.vendor),
                 ("model-name", self.model),
                 ("model-number", "7000X"),

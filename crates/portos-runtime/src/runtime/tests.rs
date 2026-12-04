@@ -1737,3 +1737,14 @@ async fn m13_a_declined_or_abandoned_runtime_link_stores_nothing() {
     cloud_status_until(&api, "the new link", |s| s["linked"] == true).await;
     e.rt.shutdown().await;
 }
+
+#[test]
+fn routes_keep_each_hardware_mac_address_once_in_one_form() {
+    let raw: Vec<String> = ["00-0e-58-A0-B1-C2", "00:00:00:00:00:00", "00:0e:58:a0:b1:c2", "09:00:00:00:00:71", "001a11000071"]
+        .iter()
+        .map(|m| (*m).to_owned())
+        .collect();
+    assert_eq!(mac_addresses(&raw), ["00:0e:58:a0:b1:c2", "00:1a:11:00:00:71"]);
+    let many: Vec<String> = (0..20).map(|i| format!("00:11:22:33:44:{i:02x}")).collect();
+    assert_eq!(mac_addresses(&many).len(), MAX_MAC_ADDRESSES);
+}

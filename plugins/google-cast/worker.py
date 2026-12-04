@@ -34,6 +34,7 @@ from portos_sdk import (
     Instance,
     RpcError,
     message,
+    neighbor_mac,
     route,
     run,
 )
@@ -56,9 +57,10 @@ class Device:
         self.model = model
         self.capabilities = capabilities
         self.status: Optional[Dict[str, Any]] = None  # last read; None while unreachable
+        self.mac: Optional[str] = None  # from this computer's neighbor table
 
     def same(self, other: "Device") -> bool:
-        return (self.host, self.port, self.name) == (other.host, other.port, other.name)
+        return (self.host, self.port, self.name, self.mac) == (other.host, other.port, other.name, other.mac)
 
 
 def route_safe(text: str) -> str:
@@ -142,7 +144,9 @@ def attributes(device: Device) -> Dict[str, Any]:
 
 def device_route(native: str, device: Device) -> Dict[str, Any]:
     """The route for one device. Its model is the one mDNS gives (``md``);
-    Cast says nothing about the manufacturer."""
+    Cast says nothing about the manufacturer. Its MAC address is the one
+    this computer's neighbor table holds for it: some devices, such as
+    Google TVs, report all zeros for their own."""
     return route(
         native,
         device.name,
@@ -151,7 +155,14 @@ def device_route(native: str, device: Device) -> Dict[str, Any]:
         availability="ready" if device.status is not None else "unavailable",
         ontological_types=ontological_types(device),
         model=device.model or None,
+        mac_addresses=[device.mac],
     )
+
+
+def look_up_mac(device: Device) -> None:
+    """Reads the device's MAC from this computer's neighbor table, keeping
+    the one known when the table has none now. Blocking."""
+    device.mac = neighbor_mac(device.host) or device.mac
 
 
 def number(body: Dict[str, Any], key: str, low: Optional[float] = None, high: Optional[float] = None) -> float:
@@ -261,11 +272,12 @@ class Cast(Instance):
             # time is kept; reading it shows whether it is still there.
             found = dict(self.devices, **found)
         self.problem = None if found else "no Cast device answered on the local network"
-        changed = list(found) != list(self.devices) or any(not found[n].same(self.devices[n]) for n in found)
         for native, device in found.items():
             known = self.devices.get(native)
-            if known is not None:
-                device.status = known.status
+            if known is not None and known is not device:
+                device.status, device.mac = known.status, known.mac
+        await asyncio.gather(*(self.call(look_up_mac, d) for d in found.values()))
+        changed = list(found) != list(self.devices) or any(not found[n].same(self.devices[n]) for n in found)
         self.devices = found
         await asyncio.gather(*(self.read(n, quiet=True) for n in list(self.devices)))
         return changed

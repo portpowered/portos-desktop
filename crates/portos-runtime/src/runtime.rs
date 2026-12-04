@@ -883,6 +883,7 @@ impl Runtime {
                     ontological_types: wr.ontological_types.clone(),
                     manufacturer: wr.manufacturer.clone(),
                     model: wr.model.clone(),
+                    mac_addresses: mac_addresses(&wr.mac_addresses),
                 });
             }
         }
@@ -1551,6 +1552,23 @@ fn valid_routes(instance: &str, routes: Vec<WorkerRoute>) -> Vec<WorkerRoute> {
             ok
         })
         .collect()
+}
+
+/// The most hardware addresses one route keeps.
+const MAX_MAC_ADDRESSES: usize = 8;
+
+/// A route's MAC addresses as the registry keeps them: normalized, in the
+/// plugin's order, each once, at most [`MAX_MAC_ADDRESSES`]. Ones that name
+/// no hardware (all zeros, group or locally administered) are dropped, so
+/// Port OS Cloud never refuses a declaration for them.
+fn mac_addresses(raw: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for mac in raw.iter().filter_map(|m| portos_domain::normalize_mac(m)) {
+        if !out.contains(&mac) && out.len() < MAX_MAC_ADDRESSES {
+            out.push(mac);
+        }
+    }
+    out
 }
 
 /// Reads the installation ID without creating it: `None` when the home has

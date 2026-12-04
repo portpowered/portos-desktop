@@ -691,6 +691,7 @@ mod tests {
             ontological_types: types.iter().map(|t| (*t).to_owned()).collect(),
             manufacturer: None,
             model: None,
+            mac_addresses: Vec::new(),
         }
     }
 

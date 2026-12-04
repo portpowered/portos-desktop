@@ -714,6 +714,7 @@ impl<B: ComputerBackend + Clone> Plugin for ComputerUsePlugin<B> {
                 ontological_types: vec!["COMPUTER".into()],
                 manufacturer: None,
                 model: None,
+                mac_addresses: Vec::new(),
             }],
         })
     }

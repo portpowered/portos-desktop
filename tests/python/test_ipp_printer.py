@@ -502,6 +502,30 @@ class DiscoveredWorkerTests(unittest.TestCase):
         asyncio.run(scenario())
         self.assertLessEqual(threading.active_count(), threads, "no thread left behind")
 
+    def test_a_printer_that_answers_carries_its_neighbor_table_mac(self):
+        from unittest import mock
+
+        worker = load_worker()
+        printer = FakePrinter().start()
+        self.addCleanup(printer.stop)
+        responder = FakeResponder([printer_answer("Office Printer", printer.port, uuid=NATIVE)]).start()
+        self.addCleanup(responder.stop)
+
+        async def scenario():
+            printers = worker.Printers()
+            printers.mdns_address = responder.address
+            with mock.patch.object(worker, "neighbor_mac", side_effect=["00:1a:11:00:00:63", None]) as table:
+                await printers.start(Ctx(), {"poll_interval_ms": 0, "discovery_timeout_ms": 500, "request_timeout_ms": 2000})
+                [route] = await printers.enumerate_routes()
+                self.assertEqual(route["macAddresses"], ["00:1a:11:00:00:63"])
+                await printers.refresh()
+                [route] = await printers.enumerate_routes()
+                self.assertEqual(route["macAddresses"], ["00:1a:11:00:00:63"], "kept when the table forgets it")
+            table.assert_called_with("127.0.0.1")
+            await printers.stop()
+
+        asyncio.run(scenario())
+
     def test_nothing_on_the_network_is_degraded(self):
         worker = load_worker()
         responder = FakeResponder([]).start()

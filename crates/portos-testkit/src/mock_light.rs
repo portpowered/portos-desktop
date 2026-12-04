@@ -122,6 +122,7 @@ impl Plugin for MockLight {
                         ontological_types: vec![if s.speaker { "SPEAKER" } else { "LIGHT" }.into()],
                         manufacturer: None,
                         model: None,
+                        mac_addresses: Vec::new(),
                     }
                 })
                 .collect();

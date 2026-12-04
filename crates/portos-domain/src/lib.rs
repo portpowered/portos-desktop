@@ -12,4 +12,4 @@ pub mod route;
 
 pub use message::{CAPABILITY_PREFIX, Message, MessageHeader, MessageRef, MessageRefError};
 pub use names::{NameError, local_route_id, validate_name};
-pub use route::{Availability, InterfaceRef, Route, WorkerRoute};
+pub use route::{Availability, InterfaceRef, Route, WorkerRoute, normalize_mac};

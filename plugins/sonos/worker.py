@@ -29,6 +29,7 @@ from portos_sdk import (
     Instance,
     RpcError,
     message,
+    neighbor_mac,
     route,
     run,
 )
@@ -54,9 +55,10 @@ class Device:
         self.coordinator: Optional[Tuple[str, int]] = None  # its address; None when the player is its own coordinator
         self.hidden = False  # a bonded satellite or a bridge, not a room of its own
         self.status: Optional[Dict[str, Any]] = None  # last read; None while unreachable
+        self.mac: Optional[str] = None  # from this computer's neighbor table
 
     def same(self, other: "Device") -> bool:
-        return (self.host, self.port, self.name, self.model) == (other.host, other.port, other.name, other.model)
+        return (self.host, self.port, self.name, self.model, self.mac) == (other.host, other.port, other.name, other.model, other.mac)
 
     def transport_address(self) -> Tuple[str, int]:
         return self.coordinator or (self.host, self.port)
@@ -105,8 +107,19 @@ def attributes(device: Device) -> Dict[str, Any]:
     }
 
 
+def uuid_mac(uuid: str) -> Optional[str]:
+    """The MAC address in a player's UUID: ``RINCON_`` then the twelve hex
+    digits of its address, then a port such as ``01400``."""
+    head = uuid.strip().upper()
+    if not head.startswith("RINCON_") or len(head) < 19:
+        return None
+    return head[7:19]
+
+
 def device_route(native: str, device: Device) -> Dict[str, Any]:
-    """The route for one player. Its model is the description's modelName."""
+    """The route for one player. Its model is the description's modelName;
+    its MAC addresses are the one in its UUID and the one this computer's
+    neighbor table holds for it (the SDK keeps each once)."""
     return route(
         native,
         device.name,
@@ -116,7 +129,14 @@ def device_route(native: str, device: Device) -> Dict[str, Any]:
         ontological_types=["SPEAKER"],
         manufacturer="Sonos",
         model=device.model or None,
+        mac_addresses=[uuid_mac(device.uuid), device.mac],
     )
+
+
+def look_up_mac(device: Device) -> None:
+    """Reads the player's MAC from this computer's neighbor table, keeping
+    the one known when the table has none now. Blocking."""
+    device.mac = neighbor_mac(device.host) or device.mac
 
 
 def number(body: Dict[str, Any], key: str, low: float, high: float) -> float:
@@ -224,10 +244,12 @@ class Sonos(Instance):
             known = self.devices.get(native)
             if known is not None and known is not device:
                 device.status, device.group, device.coordinator, device.hidden = known.status, known.group, known.coordinator, known.hidden
+                device.mac = known.mac
         players = await self.topology(found.values())
         for device in found.values():
             self.place(device, players)
         found = {n: d for n, d in found.items() if not d.hidden}
+        await asyncio.gather(*(self.call(look_up_mac, d) for d in found.values()))
         self.problem = None if found else "no Sonos player answered on the local network"
         changed = list(found) != list(self.devices) or any(not found[n].same(self.devices[n]) for n in found)
         self.devices = found

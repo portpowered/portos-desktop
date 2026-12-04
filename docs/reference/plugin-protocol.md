@@ -115,6 +115,7 @@ Each route:
 | `ontologicalTypes` | list of strings, optional | What kind of device it is, from the Port OS catalog's types, most specific first, such as `["TELEVISION"]`. Port OS Cloud uses it when the route is shared. |
 | `manufacturer` | string, optional | Who made the device, as it reports itself, such as `Signify`. Shown by Port OS Cloud when the route is shared; nothing matches on it. |
 | `model` | string, optional | The device's model, as it reports itself, such as `BRAVIA 4K VH2`. Shown by Port OS Cloud when the route is shared; nothing matches on it. |
+| `macAddresses` | list of strings, optional | The device's hardware (MAC) addresses, so two routes for one device can be recognized as one, such as `["00:0e:58:a0:b1:c2"]`. Six octets separated by `:` or `-`, or twelve hex digits. The runtime keeps at most 8, each once, lower case and colon-separated, and drops any that name no hardware: all zeros, group (multicast) addresses and locally administered ones, such as a phone's private Wi-Fi address. The Python SDK's `neighbor_mac(host)` reads a host's address from this computer's neighbor (ARP) table. |
 
 ### `routes/changed`
 

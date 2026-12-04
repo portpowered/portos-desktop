@@ -21,7 +21,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import ipp
 import ipp_discovery
 from ipp import IppError
-from portos_sdk import INVALID_CONFIG, NOT_FOUND, UNAVAILABLE, Instance, RpcError, route, run
+from portos_sdk import INVALID_CONFIG, NOT_FOUND, UNAVAILABLE, Instance, RpcError, neighbor_mac, route, run
 
 VERSION = "0.1.0"
 # printer-state (RFC 8011 section 5.4.11).
@@ -49,6 +49,7 @@ class Printer:
         # What it last said about itself, kept while it cannot be read.
         self.reported_name = ""
         self.reported_make_and_model = ""
+        self.mac: Optional[str] = None  # from this computer's neighbor table
 
     @property
     def address(self) -> Tuple[str, int, str]:
@@ -176,6 +177,7 @@ def printer_route(printer: Printer) -> Dict[str, Any]:
         ontological_types=["PRINTER"],
         manufacturer=manufacturer,
         model=model,
+        mac_addresses=[printer.mac],
     )
 
 
@@ -303,6 +305,8 @@ class Printers(Instance):
                 value = printer.first(key)
                 if isinstance(value, str) and value.strip():
                     setattr(printer, field, value.strip())
+            # The printer just answered, so the neighbor table has its address.
+            printer.mac = await self.call(neighbor_mac, printer.host) or printer.mac
         except IppError as e:
             printer.attrs, printer.error = None, e
             if not quiet:

@@ -25,7 +25,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import airplay_discovery
 from airplay_discovery import InfoError
-from portos_sdk import INVALID_CONFIG, NOT_FOUND, UNAVAILABLE, Instance, RpcError, route, run
+from portos_sdk import INVALID_CONFIG, NOT_FOUND, UNAVAILABLE, Instance, RpcError, neighbor_mac, route, run
 
 VERSION = "0.1.0"
 MAX_ID = 128
@@ -59,6 +59,10 @@ class Device:
         # What /info said: a dict once read (empty when the receiver refused
         # it), None while it has not been read.
         self.info: Optional[Dict[str, str]] = None
+        # Its AirPlay device ID: a MAC address on Apple's and some others'
+        # receivers, made up on many others (the SDK keeps only real ones).
+        self.device_id = ""
+        self.mac: Optional[str] = None  # from this computer's neighbor table
 
 
 def route_safe(text: str) -> str:
@@ -101,6 +105,7 @@ def describe(host: str, port: int, name: str, txt: Dict[str, str], info: Optiona
         manufacturer = "Apple"
     device = Device(native, host, port, clean(name) or fields.get("name") or host, manufacturer, model)
     device.info = info
+    device.device_id = device_id
     return device
 
 
@@ -155,7 +160,14 @@ def device_route(native: str, device: Device) -> Dict[str, Any]:
         ontological_types=ontological_types(device),
         manufacturer=device.manufacturer or None,
         model=device.model or None,
+        mac_addresses=[device.device_id, device.mac],
     )
+
+
+def look_up_mac(device: Device) -> None:
+    """Reads the receiver's MAC from this computer's neighbor table,
+    keeping the one known when the table has none now. Blocking."""
+    device.mac = neighbor_mac(device.host) or device.mac
 
 
 def identify(host: str, port: int, timeout: float, discovery_timeout: float) -> Optional[Device]:
@@ -279,8 +291,13 @@ class AirPlay(Instance):
             # this time is kept; checking it shows whether it is still there.
             found = dict(self.devices, **found)
         self.problem = None if found else "no AirPlay receiver answered on the local network"
+        for native, device in found.items():
+            known = self.devices.get(native)
+            if known is not None and known is not device:
+                device.mac = known.mac
         self.devices = found
         await asyncio.gather(*(self.check(d) for d in found.values() if self.hosts is None or d.reachable is None))
+        await asyncio.gather(*(self.call(look_up_mac, d) for d in found.values() if d.reachable))
 
     async def update(self, change=None) -> None:
         """Runs ``change`` (by default a refresh) and tells the host what it

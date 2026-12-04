@@ -33,6 +33,7 @@ from portos_sdk import (
     Instance,
     RpcError,
     message,
+    neighbor_mac,
     route,
     run,
 )
@@ -63,6 +64,7 @@ class Device:
         self.info: Dict[str, str] = dict(info or {})  # last device-info read
         self.state: Optional[Dict[str, Any]] = None  # last read; None while unreachable
         self.limited = False  # the device refused a command with 403
+        self.mac: Optional[str] = None  # from this computer's neighbor table
 
     @property
     def name(self) -> str:
@@ -167,7 +169,9 @@ def attributes(device: Device) -> Dict[str, Any]:
 
 def device_route(native: str, device: Device) -> Dict[str, Any]:
     """The route for one device, with the vendor and model its device-info
-    reports (a Roku TV's vendor is the TV's brand)."""
+    reports (a Roku TV's vendor is the TV's brand). Its MAC addresses are
+    the Wi-Fi and Ethernet ones device-info reports and the one this
+    computer's neighbor table holds for it (the SDK keeps each once)."""
     return route(
         native,
         device.name,
@@ -177,7 +181,14 @@ def device_route(native: str, device: Device) -> Dict[str, Any]:
         ontological_types=ontological_types(device),
         manufacturer=device.info.get("vendor-name") or None,
         model=device.info.get("model-name") or None,
+        mac_addresses=[device.info.get("wifi-mac"), device.info.get("ethernet-mac"), device.mac],
     )
+
+
+def look_up_mac(device: Device) -> None:
+    """Reads the device's MAC from this computer's neighbor table, keeping
+    the one known when the table has none now. Blocking."""
+    device.mac = neighbor_mac(device.host) or device.mac
 
 
 def number(body: Dict[str, Any], key: str, low: float, high: float) -> float:
@@ -303,8 +314,9 @@ class Roku(Instance):
         for native, device in found.items():
             known = self.devices.get(native)
             if known is not None and known is not device:
-                device.state, device.limited = known.state, known.limited
+                device.state, device.limited, device.mac = known.state, known.limited, known.mac
                 device.info = device.info or known.info
+        await asyncio.gather(*(self.call(look_up_mac, d) for d in found.values()))
         self.devices = found
         await asyncio.gather(*(self.read(n, quiet=True) for n in list(self.devices)))
 

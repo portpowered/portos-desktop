@@ -119,6 +119,8 @@ What goes into the outbox is what this computer shares. Only routes of instances
 
 The route's own kinds pick the profile, or else its interfaces. A route that fits no profile, such as a light, is not declared. Only the profile's interfaces are declared, with no list of messages or attributes, so Port OS Cloud takes everything the profile has for them. The route's name is its display name, and the manufacturer and model the plugin reports go along, so two entries for one device (a TV through its Chromecast and through another provider, for example) can be told apart; nothing matches on them. A declaration carries at most 32 routes, the most Port OS Cloud takes; any more shared routes are left out, with a warning in the log.
 
+The route's MAC addresses (`macAddresses`) are not declared yet: Port OS Cloud does not take them, so a device that two plugins report (a TV through its Chromecast and through AirPlay, for example) appears there twice.
+
 Port OS Cloud takes route IDs of letters, digits, `.`, `_`, `:` and `-`, at most 128 characters. A route is known there by its local route ID when that fits, and otherwise, as for a Cast device (`cast/...`), by `h:` and 40 hex digits of the local route ID's SHA-256 digest. Either stays the same as long as the local route ID does. Commands from Port OS Cloud name the route by this ID, and its replies and state go to it.
 
 **Their state** is sent for the declared interfaces only. An attribute goes up when it is one of the interface's attributes in the Port OS catalog: `volume` or `speaker/volume` of `speaker`, for example. A value that is not an object is sent as `{"value": value}`. Other attributes are the plugin's own and stay on the computer.

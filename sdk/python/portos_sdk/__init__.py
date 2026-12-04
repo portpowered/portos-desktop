@@ -17,10 +17,14 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import hashlib
+import ipaddress
 import json
 import os
+import re
+import subprocess
 import sys
 import threading
+import time
 import traceback
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
@@ -31,6 +35,8 @@ __all__ = [
     "Instance",
     "RpcError",
     "message",
+    "neighbor_mac",
+    "normalize_mac",
     "route",
     "run",
 ]
@@ -127,6 +133,7 @@ def route(
     ontological_types: Optional[List[str]] = None,
     manufacturer: Optional[str] = None,
     model: Optional[str] = None,
+    mac_addresses: Optional[List[Optional[str]]] = None,
 ) -> Dict[str, Any]:
     """Builds a route for :meth:`Instance.enumerate_routes`.
 
@@ -134,7 +141,9 @@ def route(
     namespace) to its version (``"1.0"``). ``ontological_types`` says what
     kind of device it is, from the Port OS catalog (``["TELEVISION"]``),
     most specific first. ``manufacturer`` and ``model`` are what the device
-    reports about itself; blank ones are left out.
+    reports about itself; blank ones are left out. ``mac_addresses`` are the
+    device's hardware addresses, which let Port OS tell that two routes are
+    one device; only those :func:`normalize_mac` accepts are kept, each once.
     """
     result: Dict[str, Any] = {
         "nativeId": native_id,
@@ -149,7 +158,99 @@ def route(
     for key, value in (("manufacturer", manufacturer), ("model", model)):
         if value and value.strip():
             result[key] = value.strip()
+    macs: List[str] = []
+    for mac in (normalize_mac(m) for m in mac_addresses or [] if m):
+        if mac and mac not in macs:
+            macs.append(mac)
+    if macs:
+        result["macAddresses"] = macs
     return result
+
+
+_MAC = re.compile(r"(?<![0-9A-Fa-f:-])(?:[0-9A-Fa-f]{1,2}[:-]){5}[0-9A-Fa-f]{1,2}(?![0-9A-Fa-f:-])")
+
+
+def normalize_mac(raw: Optional[str]) -> Optional[str]:
+    """A MAC address in the form routes carry (``00:0e:58:a0:b1:c2``), or
+    None when ``raw`` does not name a device's hardware.
+
+    Takes six octets separated by ``:`` or ``-`` (an octet may drop its
+    leading zero, as macOS prints them) or twelve hex digits. Refuses all
+    zeros, group (multicast) addresses and locally administered ones, such
+    as the private addresses phones and computers make up per network.
+    Mirrors ``portos_domain::normalize_mac``.
+    """
+    text = (raw or "").strip()
+    if re.fullmatch(r"[0-9A-Fa-f]{12}", text):
+        octets = [text[i : i + 2] for i in range(0, 12, 2)]
+    elif _MAC.fullmatch(text):
+        octets = [o.zfill(2) for o in re.split(r"[:-]", text)]
+    else:
+        return None
+    first = int(octets[0], 16)
+    if first & 0b11 or all(int(o, 16) == 0 for o in octets):
+        return None
+    return ":".join(octets).lower()
+
+
+_NEIGHBORS: Dict[str, Tuple[Optional[str], float]] = {}
+_NEIGHBORS_LOCK = threading.Lock()
+NEIGHBOR_HIT_SECONDS = 300.0
+NEIGHBOR_MISS_SECONDS = 60.0
+
+
+def neighbor_mac(host: str, timeout: float = 2.0) -> Optional[str]:
+    """The hardware address this computer's neighbor (ARP) table holds for
+    ``host``, an IPv4 address on the local network, or None.
+
+    Reads the table only (``/proc/net/arp`` on Linux, ``arp`` elsewhere) and
+    sends nothing: the entry is there because the plugin just talked to the
+    device. A host off the local network has no entry, so a router's address
+    is never returned for it. Blocking; call it off the event loop. Answers
+    are kept for a few minutes.
+    """
+    try:
+        ip = ipaddress.IPv4Address(host.strip())
+    except ValueError:
+        return None
+    if ip.is_loopback or ip.is_multicast or ip.is_unspecified:
+        return None
+    key, now = str(ip), time.monotonic()
+    with _NEIGHBORS_LOCK:
+        cached = _NEIGHBORS.get(key)
+        if cached is not None and now < cached[1]:
+            return cached[0]
+    mac = _parse_neighbors(_read_neighbors(key, timeout), key)
+    with _NEIGHBORS_LOCK:
+        _NEIGHBORS[key] = (mac, now + (NEIGHBOR_HIT_SECONDS if mac else NEIGHBOR_MISS_SECONDS))
+    return mac
+
+
+def _read_neighbors(ip: str, timeout: float) -> str:
+    try:
+        if sys.platform.startswith("linux") and os.path.exists("/proc/net/arp"):
+            with open("/proc/net/arp", encoding="ascii", errors="replace") as f:
+                return f.read()
+        args = ["arp", "-a", ip] if sys.platform == "win32" else ["arp", "-n", ip]
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        done = subprocess.run(args, capture_output=True, text=True, timeout=timeout, creationflags=flags, check=False)
+        return done.stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def _parse_neighbors(table: str, ip: str) -> Optional[str]:
+    """The MAC on the line of ``table`` for ``ip``: Windows ``arp -a``,
+    macOS and BSD ``arp -n``, and Linux ``/proc/net/arp`` all put the
+    address and its MAC on one line."""
+    for line in table.splitlines():
+        tokens = [t.strip("()") for t in line.split()]
+        if ip not in tokens:
+            continue
+        found = _MAC.search(line)
+        if found:
+            return normalize_mac(found.group(0))
+    return None
 
 
 def _namespace(interface: str) -> str:
