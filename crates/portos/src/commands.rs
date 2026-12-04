@@ -62,11 +62,8 @@ pub async fn run(cli: Cli) -> Result<(), Failure> {
             let need = need_for(&home, &target);
             one_shot(&home, ne, need, "attributes/query", json!({"target": target}), |v, _| out.attributes(v)).await
         }
-        Command::Devices(DevicesCmd::Control { target, capability, message, body, timeout_ms }) => {
-            let body: Option<Value> = match body {
-                Some(b) => Some(serde_json::from_str(&b).map_err(|e| Failure::new(exit::USAGE, format!("--body is not valid JSON: {e}")))?),
-                None => None,
-            };
+        Command::Devices(DevicesCmd::Control { target, capability, message, body, body_file, timeout_ms }) => {
+            let body = control_body(body, body_file)?;
             let need = need_for(&home, &target);
             let params = strip_nulls(json!({
                 "target": target,
@@ -115,6 +112,24 @@ pub async fn run(cli: Cli) -> Result<(), Failure> {
 }
 
 /// The trusted release keys, saying so when they are the development test trust.
+/// The body of `devices control`: `--body`, or the JSON in `--body-file`.
+/// A UTF-8 byte order mark, which Windows PowerShell 5 writes, is skipped.
+fn control_body(body: Option<String>, body_file: Option<std::path::PathBuf>) -> Result<Option<Value>, Failure> {
+    match (body, body_file) {
+        (Some(b), _) => {
+            Ok(Some(serde_json::from_str(&b).map_err(|e| Failure::new(exit::USAGE, format!("--body is not valid JSON: {e}")))?))
+        }
+        (None, Some(path)) => {
+            let text = std::fs::read_to_string(&path)
+                .map_err(|e| Failure::new(exit::USAGE, format!("cannot read --body-file {}: {e}", path.display())))?;
+            let value = serde_json::from_str(text.trim_start_matches('\u{feff}'))
+                .map_err(|e| Failure::new(exit::USAGE, format!("--body-file {} is not valid JSON: {e}", path.display())))?;
+            Ok(Some(value))
+        }
+        (None, None) => Ok(None),
+    }
+}
+
 fn update_keys() -> Result<(Vec<ed25519_dalek::VerifyingKey>, bool), Failure> {
     let (keys, test_trust) = update::trusted_keys()?;
     if test_trust {

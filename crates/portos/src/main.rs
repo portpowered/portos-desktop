@@ -213,8 +213,11 @@ pub enum DevicesCmd {
         /// Message name, optionally `@version`, e.g. `turn-off`.
         message: String,
         /// Message body as JSON.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "body_file")]
         body: Option<String>,
+        /// Read the message body as JSON from this file, for bodies too large for a command line.
+        #[arg(long, value_name = "PATH")]
+        body_file: Option<std::path::PathBuf>,
         /// Dispatch timeout in milliseconds.
         #[arg(long)]
         timeout_ms: Option<u64>,

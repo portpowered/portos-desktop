@@ -174,6 +174,21 @@ fn one_shot_errors_have_documented_exit_codes() {
     assert_eq!(o.status.code(), Some(7), "ambiguous name");
     assert!(stderr(&o).contains("more/kitchen") || stderr(&o).contains(":more:kitchen"));
     assert_eq!(run(h, &["devices", "control", "more/kitchen", "power", "turn-off", "--body", "{"]).status.code(), Some(2));
+    // A body too large for a command line comes from a file.
+    let body = h.join("body.json");
+    std::fs::write(&body, "{}").unwrap();
+    let file = body.to_str().unwrap();
+    assert!(run(h, &["devices", "control", "more/kitchen", "power", "turn-off", "--body-file", file]).status.success());
+    let missing = h.join("missing.json");
+    let o = run(h, &["devices", "control", "more/kitchen", "power", "turn-off", "--body-file", missing.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(stderr(&o).contains("cannot read --body-file"), "{}", stderr(&o));
+    std::fs::write(&body, "{").unwrap();
+    assert_eq!(run(h, &["devices", "control", "more/kitchen", "power", "turn-off", "--body-file", file]).status.code(), Some(2));
+    assert_eq!(
+        run(h, &["devices", "control", "more/kitchen", "power", "turn-off", "--body", "{}", "--body-file", file]).status.code(),
+        Some(2)
+    );
     let o = run(h, &["--json", "devices", "control", "more/kitchen", "power", "turn-on"]);
     let v: Value = serde_json::from_slice(&o.stdout).unwrap();
     assert_eq!(v["outcome"], "completed");

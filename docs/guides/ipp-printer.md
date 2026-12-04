@@ -2,7 +2,7 @@
 
 The `ipp-printer` plugin makes every network printer that speaks IPP a Port OS device that reports its state and its supply levels: whether it is idle, printing or stopped, why, and how much toner or ink is left. Driverless printers (IPP Everywhere, AirPrint, Mopria) all do. You can then read them with `portos devices show`, from a daemon, or from an AI coding tool through `portos mcp`, for example to answer "is the printer low on toner?".
 
-The plugin is read-only. The only request it sends a printer is IPP Get-Printer-Attributes: it never prints, cancels a job or changes a setting. Everything stays on your network: the plugin finds printers with mDNS and reads them directly, never through a cloud service.
+The plugin is read-only unless you let it print. Until then, the only request it sends a printer is IPP Get-Printer-Attributes: it never prints, cancels a job or changes a setting. With `allow_print`, it can also [print images](#4-print). Everything stays on your network: the plugin finds printers with mDNS and talks to them directly over IPP, never through a cloud service or a print queue such as CUPS.
 
 > **Status (development builds).** The plugin is in this repository (`plugins/ipp-printer`) and runs with the system Python (3.9 or newer, standard library only). Packaged, signed releases with a managed Python arrive with M6. Until then, install it from a checkout as shown below.
 
@@ -51,6 +51,7 @@ With an empty `[config]` the plugin finds printers itself. To list printers from
 | `discovery_timeout_ms` | `3000` | How long to wait for printers to answer the mDNS query. |
 | `request_timeout_ms` | `5000` | How long to wait for a printer. |
 | `poll_interval_ms` | `60000` | How often to look for printers and read their state and supplies. `0` turns polling off; each `portos devices show` then reads the printer when asked. |
+| `allow_print` | `false` | Lets this instance print: its printers gain the `printer` interface. See [Print](#4-print). |
 
 For example, to read one printer whose address you know:
 
@@ -100,6 +101,60 @@ A printer's ID comes from its UUID, for example `printers/2c1a4f9e-0b7d-4e33-9a5
 
 From an AI coding tool, add `portos mcp` as described in the [CLI guide](cli.md#use-from-an-ai-coding-tool-portos-mcp); the printers appear to it as devices.
 
+## 4. Print
+
+Printing is off by default, because it uses paper and toner and most printers ask nobody for a password. To turn it on for an instance, add `allow_print` to its `[config]`:
+
+```toml
+schema_version = 1
+
+[instance]
+id = "printers"
+plugin = "ipp-printer"
+version = "0.1.0"
+
+[config]
+allow_print = true
+```
+
+Anyone who can send this computer's devices a command can then print: you, a daemon's local clients, and AI tools you gave `portos mcp`. Port OS Cloud cannot print yet, because it has no printer interface.
+
+The printers then gain the `printer` interface:
+
+| Message | Body | Reply |
+|---|---|---|
+| `print-document` | `document` (required): `{data, mimeType}`, the document in base64. Optional: `title`, `copies` (1 to 99), `sides` (`ONE_SIDED`, `TWO_SIDED_LONG_EDGE` or `TWO_SIDED_SHORT_EDGE`), `colorMode` (`AUTO`, `COLOR` or `MONOCHROME`) and `media`, a PWG media name such as `na_letter_8.5x11in` or `iso_a4_210x297mm`. | `print-job` |
+| `get-job` | `jobId` | `print-job` |
+| `cancel-job` | `jobId` | none |
+
+A `print-job` reply has the `jobId`, its `state` (`PENDING`, `HELD`, `PROCESSING`, `STOPPED`, `CANCELED`, `ABORTED` or `COMPLETED`), the printer's `stateReasons`, the `title`, and `pagesCompleted` when the printer counts pages. A completed `print-document` means the printer accepted the job, not that the paper is out yet: follow it with `get-job`.
+
+What it prints:
+
+- **The printer's own formats, as they are.** Most driverless printers take JPEG (`image/jpeg`); some also take PDF. The error for a format the printer lacks lists what it takes.
+- **PNG** (`image/png`), drawn by the plugin as a PWG raster page, which every IPP Everywhere printer takes. The image is scaled to fit the page inside a quarter-inch margin and centered, and transparent parts are left white. In `MONOCHROME` the page is drawn in gray. Each copy is drawn as a page of its own on its own sheet, because many printers ignore `copies` for raster, so `sides` has no effect on a PNG.
+- **At most 512 KiB** per document, because it travels inline in one message. Sending a URL instead is not supported yet.
+
+Each job is first checked with IPP Validate-Job, which prints nothing. If the printer would refuse it or ignore part of it, such as two-sided printing on a printer without a duplexer, nothing is printed and the error says what it lacks. `get-job` and `cancel-job` work only on jobs this instance sent to that printer since the daemon started, so other people's jobs are left alone.
+
+For example, to print a photo from the command line, put the body in a file and pass it with `--body-file`, because an image is too large for a command line:
+
+```powershell
+$data = [Convert]::ToBase64String([IO.File]::ReadAllBytes("photo.jpg"))
+@{ document = @{ data = $data; mimeType = "image/jpeg" }; title = "Photo"; colorMode = "MONOCHROME" } | ConvertTo-Json | Set-Content print.json
+portos devices control "Office Printer" printer print-document --body-file print.json --json
+portos devices control "Office Printer" printer get-job --body '{"jobId": 101}'
+```
+
+On macOS or Linux:
+
+```sh
+printf '{"document": {"mimeType": "image/jpeg", "data": "%s"}, "title": "Photo"}' "$(base64 < photo.jpg | tr -d '\n')" > print.json
+portos devices control "Office Printer" printer print-document --body-file print.json --json
+```
+
+If the connection drops after the printer received the job, the error is `OUTCOME_UNKNOWN`: the printer may be printing it. Look at the printer before you send it again; the plugin never sends a job twice by itself.
+
 ## Troubleshooting
 
 The plugin's errors have type [`UNAVAILABLE`](../reference/errors.md#unavailable), with the reasons in the [error reference](../reference/errors.md#ipp-printers).
@@ -109,11 +164,18 @@ The plugin's errors have type [`UNAVAILABLE`](../reference/errors.md#unavailable
 | No printers in `portos devices list`, and the instance is `degraded` | No printer answered the mDNS query. Some routers and guest networks block it, and a VPN can take the query to another network. | Check that the computer is on the same network as the printer, then set `hosts`. |
 | Exit code 1, `DEVICE_UNREACHABLE` | The printer is off, asleep without network standby, or changed its address. | Turn it on. With `hosts`, check the address. |
 | Exit code 1, `IPP_STATUS_` and four hex digits, such as `IPP_STATUS_0403` | The printer answered with an IPP error, here `client-error-not-authorized`: it may require a login for attribute requests. | Check the printer's IPP settings in its web page. |
+| Exit code 8, `PRINTING_DISABLED` | The instance does not allow printing. | Set `allow_print = true` in its `[config]`. |
+| Exit code 2, `UNSUPPORTED_DOCUMENT_FORMAT` | The printer cannot print that kind of document. | Send a JPEG or a PNG. To print a PDF on a printer without PDF support, save its pages as images first. |
+| Exit code 2, `IPP_STATUS_040B` | The printer lacks a choice the job asked for, such as that media or two-sided printing. The message names it. | Leave the option out, or pick one the printer has. |
+| Exit code 6, `OUTCOME_UNKNOWN` | The connection dropped after the printer received the job or the cancel. | Check the printer before you try again. |
 | Exit code 1, `HTTP_STATUS_` and a number, such as `HTTP_STATUS_404` | Something answered on the address that is not the printer's IPP service, or the path is wrong. | Check the URI in `hosts`; most printers use `/ipp/print`. |
 
 ## Limits
 
-- Read only. The plugin cannot print, pause the printer, cancel jobs or reset counters, and it does not list jobs.
+- Read only unless `allow_print` is set. Even then, it cannot pause the printer, reset counters, or list or cancel jobs it did not send.
+- It prints only formats the printer takes itself, and PNG. A PDF prints only on a printer that takes PDF; Word and other documents do not print at all.
+- One document per job, at most 512 KiB, sent inline. A PNG is drawn as one page per copy of at most 6 million pixels, all copies together at most 64 MiB of raster, and an interlaced PNG is refused.
+- The jobs it sent are remembered only until the daemon restarts.
 - IPP over TLS (`ipps://`) and printers that require a login are not supported.
 - Supply levels are the printer's own estimate, and some printers report them only in coarse steps.
 - Only IPv4 addresses are found with mDNS; an IPv6 printer can be given in `hosts`.

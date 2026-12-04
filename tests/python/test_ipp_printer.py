@@ -2,7 +2,9 @@
 
 Runs ``plugins/ipp-printer/worker.py`` as a real subprocess with the SDK
 vendored beside it, drives it over stdio the way the host does, and checks
-what reached the fake printer over HTTP. Discovery is checked against a
+what reached the fake printer over HTTP. Nothing is printed: the fake
+printer keeps each job's document, and the PWG raster pages the plugin
+draws are read back with the fake's own reader. Discovery is checked against a
 fake mDNS responder, and the worker's handling of printers that come and
 go with discovery runs in process with the responder's address. Standard
 library only:
@@ -11,6 +13,7 @@ library only:
 """
 
 import asyncio
+import base64
 import importlib.util
 import json
 import os
@@ -23,6 +26,7 @@ import tempfile
 import threading
 import time
 import unittest
+import zlib
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -36,7 +40,22 @@ sys.dont_write_bytecode = True
 
 import ipp  # noqa: E402
 import ipp_discovery  # noqa: E402
-from fake_printer import GET_PRINTER_ATTRIBUTES, UUID, FakePrinter, FakeResponder, parse_request, printer_answer  # noqa: E402
+import raster  # noqa: E402
+from fake_printer import (  # noqa: E402
+    CANCEL_JOB,
+    GET_JOB_ATTRIBUTES,
+    GET_PRINTER_ATTRIBUTES,
+    PRINT_JOB,
+    UUID,
+    VALIDATE_JOB,
+    FakePrinter,
+    FakeResponder,
+    integer,
+    parse_request,
+    printer_answer,
+    read_pwg_raster,
+    split_request,
+)
 
 PREFIX = "port1/systems/zero/capability-interfaces/"
 NATIVE = UUID[len("urn:uuid:") :]
@@ -141,7 +160,61 @@ class Worker:
 def error(reply):
     assert "error" in reply, reply
     data = reply["error"].get("data") or {}
+    if reply["error"]["code"] == -32602:  # Standard JSON-RPC: no type in data.
+        return "INVALID_PARAMS", data.get("reason")
     return data.get("type"), data.get("reason")
+
+
+def dispatch(w, name, body, native=NATIVE, interface="printer"):
+    w.next_dispatch = getattr(w, "next_dispatch", 0) + 1
+    msg = {"header": {"namespace": PREFIX + interface, "name": name, "version": "1.0"}, "body": body}
+    params = {"instanceId": "printers", "localRouteId": native, "dispatchId": f"d{w.next_dispatch}", "timeoutMs": 30000, "message": msg}
+    return w.call("message/dispatch", params)
+
+
+def png(width, height, color_type, depth, rows, filters=(0,), palette=None, transparency=None, interlace=0, crc_ok=True):
+    """A PNG written here, apart from the plugin's decoder: ``rows`` are
+    the unfiltered scanlines (bytes, samples packed), and row y is filtered
+    with ``filters[y % len(filters)]``."""
+    samples = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[color_type]
+    bpp = max(1, samples * depth // 8)
+
+    def paeth(a, b, c):
+        p = a + b - c
+        pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+        return a if pa <= pb and pa <= pc else b if pb <= pc else c
+
+    out, prev = b"", bytes(len(rows[0]))
+    for y, row in enumerate(rows):
+        kind = filters[y % len(filters)]
+        line = bytearray()
+        for i, x in enumerate(row):
+            a = row[i - bpp] if i >= bpp else 0
+            b = prev[i]
+            c = prev[i - bpp] if i >= bpp else 0
+            predictor = (0, a, b, (a + b) // 2, paeth(a, b, c))[kind]
+            line.append((x - predictor) & 0xFF)
+        out += bytes([kind]) + bytes(line)
+        prev = row
+
+    def chunk(kind, body):
+        crc = zlib.crc32(kind + body) ^ (0 if crc_ok else 1)
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", crc)
+
+    data = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, depth, color_type, 0, 0, interlace))
+    if palette is not None:
+        data += chunk(b"PLTE", palette)
+    if transparency is not None:
+        data += chunk(b"tRNS", transparency)
+    compressed = zlib.compress(out)
+    return data + chunk(b"IDAT", compressed[:5]) + chunk(b"IDAT", compressed[5:]) + chunk(b"IEND", b"")
+
+
+JPEG = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00" + bytes(range(64)) + b"\xff\xd9"  # only its first bytes matter to the plugin
+
+
+def b64(data):
+    return base64.b64encode(data).decode()
 
 
 class CodecTests(unittest.TestCase):
@@ -224,6 +297,21 @@ class CodecTests(unittest.TestCase):
             with self.assertRaises(ValueError, msg=what):
                 ipp.decode(data)
 
+    def test_job_requests_carry_their_attributes_and_the_document_after_them(self):
+        job = [(ipp.INTEGER, "copies", [2]), (ipp.KEYWORD, "sides", ["two-sided-long-edge"]), (ipp.KEYWORD, "media", ["iso_a4_210x297mm"])]
+        data = ipp.job_request(ipp.PRINT_JOB, "ipp://printer.local:631/ipp/print", 5, "image/jpeg", "Holiday", job) + JPEG
+        operation, request_id, attrs, document = split_request(data)
+        self.assertEqual((operation, request_id, document), (PRINT_JOB, 5, JPEG))
+        self.assertEqual(list(attrs)[:3], ["attributes-charset", "attributes-natural-language", "printer-uri"])
+        self.assertEqual((attrs["job-name"], attrs["document-format"], attrs["requesting-user-name"]), (["Holiday"], ["image/jpeg"], ["portos"]))
+        self.assertEqual((integer(attrs["copies"][0]), attrs["sides"], attrs["media"]), (2, ["two-sided-long-edge"], ["iso_a4_210x297mm"]))
+        message = ipp.decode(ipp.job_request(ipp.VALIDATE_JOB, "ipp://p/ipp/print", 6, "image/jpeg", "x", job))
+        self.assertEqual((message.code, sorted(message.values(ipp.JOB_ATTRIBUTES))), (VALIDATE_JOB, ["copies", "media", "sides"]))
+        operation, _, attrs, _ = split_request(ipp.job_id_request(ipp.GET_JOB_ATTRIBUTES, "ipp://p/ipp/print", 7, 101))
+        self.assertEqual((operation, integer(attrs["job-id"][0]), attrs["requested-attributes"]), (GET_JOB_ATTRIBUTES, 101, ipp.JOB_REQUESTED))
+        operation, _, attrs, _ = split_request(ipp.job_id_request(ipp.CANCEL_JOB, "ipp://p/ipp/print", 8, 101))
+        self.assertEqual((operation, integer(attrs["job-id"][0]), "requested-attributes" in attrs), (CANCEL_JOB, 101, False))
+
     def test_printer_addresses(self):
         self.assertEqual(ipp.split_uri("ipp://192.168.1.40:631/ipp/print"), ("192.168.1.40", 631, "/ipp/print"))
         self.assertEqual(ipp.split_uri("ipp://printer.local/ipp/print/2"), ("printer.local", 631, "/ipp/print/2"))
@@ -233,6 +321,113 @@ class CodecTests(unittest.TestCase):
         for bad in ("ipps://192.168.1.40/ipp/print", "ipp://user:pw@192.168.1.40/", "ipp:///ipp/print", "ipp://192.168.1.40:99999/", "ipp://192.168.1.40/?x=1"):
             with self.assertRaises(ValueError, msg=bad):
                 ipp.split_uri(bad)
+
+
+class RasterTests(unittest.TestCase):
+    """PNG decoding and PWG raster pages, against PNGs written by ``png``
+    and pages read by the fake printer's reader."""
+
+    def test_every_filter_gives_back_the_pixels(self):
+        rows = [bytes((x * 37 + y * 11 + k * 101) % 256 for x in range(7) for k in range(3)) for y in range(6)]
+        for filters in ((0,), (1,), (2,), (3,), (4,), (0, 1, 2, 3, 4, 2)):
+            image = raster.decode_png(png(7, 6, 2, 8, rows, filters))
+            self.assertEqual((image.width, image.height, image.channels, image.rows), (7, 6, 3, rows), filters)
+
+    def test_each_color_type_comes_out_as_gray_or_rgb_on_white(self):
+        gray = raster.decode_png(png(3, 1, 0, 8, [b"\x00\x80\xff"]))
+        self.assertEqual((gray.channels, gray.rows), (1, [b"\x00\x80\xff"]))
+        bits = raster.decode_png(png(10, 1, 0, 1, [b"\xa5\x40"], (1,)))
+        self.assertEqual(bits.rows, [b"\xff\x00\xff\x00\x00\xff\x00\xff\x00\xff"], "1-bit gray, padded to a whole byte")
+        deep = raster.decode_png(png(2, 1, 0, 16, [b"\x12\x34\xab\xcd"], (4,)))
+        self.assertEqual(deep.rows, [b"\x12\xab"], "16-bit samples keep their high byte")
+        alpha = raster.decode_png(png(3, 1, 4, 8, [b"\x00\xff\x00\x00\x00\x80"]))
+        self.assertEqual(alpha.rows, [b"\x00\xff\x7f"], "opaque black, transparent, half black on white")
+        rgba = raster.decode_png(png(2, 1, 6, 8, [b"\x10\x20\x30\xff\x00\x00\x00\x00"], (3,)))
+        self.assertEqual((rgba.channels, rgba.rows), (3, [b"\x10\x20\x30\xff\xff\xff"]))
+        palette = b"\xff\x00\x00\x00\x00\xff\x00\x00\x00"
+        indexed = raster.decode_png(png(4, 1, 3, 2, [bytes([0b00011001])], palette=palette, transparency=b"\xff\xff\x00"))
+        self.assertEqual(indexed.rows, [b"\xff\x00\x00\x00\x00\xff\xff\xff\xff\x00\x00\xff"], "2-bit indices; entry 2 is transparent")
+        grays = raster.decode_png(png(2, 1, 3, 8, [b"\x01\x00"], palette=b"\x00\x00\x00\x80\x80\x80"))
+        self.assertEqual((grays.channels, grays.rows), (1, [b"\x80\x00"]), "a gray palette gives a gray image")
+        self.assertEqual(raster.to_gray(rgba).rows, [b"\x1d\xff"], "(77 R + 150 G + 29 B) / 256")
+        self.assertEqual(raster.to_rgb(gray).rows, [b"\x00\x00\x00\x80\x80\x80\xff\xff\xff"])
+
+    def test_what_cannot_be_drawn_is_refused(self):
+        rows = [b"\x00" * 3]
+        bad = {
+            "not a PNG": JPEG,
+            "interlaced": png(1, 1, 2, 8, rows, interlace=1),
+            "damaged": png(1, 1, 2, 8, rows, crc_ok=False),
+            "too many pixels": png(1, 1, 2, 8, rows)[:16] + struct.pack(">II", 3000, 2001) + png(1, 1, 2, 8, rows)[24:],
+            "no such depth": png(1, 1, 2, 4, [b"\x00\x00"]),
+            "truncated": png(1, 1, 2, 8, rows)[:40],
+            "no palette": png(1, 1, 3, 8, [b"\x00"]),
+            "unknown filter": png(1, 1, 2, 8, rows)[:33] + b"",
+        }
+        for what, data in bad.items():
+            with self.assertRaises(raster.ImageError, msg=what):
+                raster.decode_png(data)
+
+    def test_a_page_has_the_image_fitted_and_centered_inside_the_margin(self):
+        # Two pixels side by side: red, blue.
+        image = raster.decode_png(png(2, 1, 2, 8, [b"\xff\x00\x00\x00\x00\xff"]))
+        [page] = read_pwg_raster(raster.pwg_raster(image, "na_letter_8.5x11in", 300))
+        self.assertEqual(
+            {k: page[k] for k in ("media_class", "resolution", "page_size", "width", "height", "bits_per_color", "bytes_per_line", "color_space", "num_colors", "num_copies", "total_pages", "page_size_name")},
+            {
+                "media_class": "PwgRaster",
+                "resolution": (300, 300),
+                "page_size": (612, 792),
+                "width": 2550,
+                "height": 3300,
+                "bits_per_color": 8,
+                "bytes_per_line": 7650,
+                "color_space": 19,
+                "num_colors": 3,
+                "num_copies": 0,
+                "total_pages": 1,
+                "page_size_name": "na_letter_8.5x11in",
+            },
+        )
+        # 8 inches across inside the quarter-inch margins: 2400 pixels, so
+        # 1200 tall, centered.
+        self.assertEqual(page["image_box"], (75, 1050, 2475, 2250))
+        rows = page["rows"]
+        white = b"\xff" * 7650
+        self.assertEqual((rows[0], rows[1049], rows[2250], rows[-1]), (white,) * 4)
+        middle = rows[1650]
+        self.assertEqual(middle[:75 * 3], b"\xff" * 225)
+        self.assertEqual(middle[75 * 3 : 1275 * 3], b"\xff\x00\x00" * 1200)
+        self.assertEqual(middle[1275 * 3 : 2475 * 3], b"\x00\x00\xff" * 1200)
+        self.assertEqual(middle[2475 * 3 :], b"\xff" * 225)
+        self.assertTrue(all(r == middle for r in rows[1050:2250]))
+
+    def test_a_large_gray_image_is_scaled_down_onto_a4(self):
+        rows = [bytes(((x // 100) % 2) * 255 for x in range(3000)) for _ in range(40)]
+        image = raster.decode_png(png(3000, 40, 0, 8, rows, (2,)))
+        [page] = read_pwg_raster(raster.pwg_raster(image, "iso_a4_210x297mm", 300))
+        self.assertEqual((page["width"], page["height"], page["color_space"], page["num_colors"]), (2480, 3508, 18, 1))
+        left, top, right, bottom = page["image_box"]
+        self.assertEqual((left, right - left), (75, 2330))
+        line = page["rows"][(top + bottom) // 2][left:right]
+        self.assertEqual(len(line), 2330)
+        stripes = [line[int((k + 0.5) * 2330 / 30)] for k in range(30)]  # the middle of each stripe
+        self.assertEqual(stripes, [0, 255] * 15, "every 100-pixel stripe survives")
+
+    def test_copies_are_pages_within_a_size_limit(self):
+        image = raster.decode_png(png(2, 2, 0, 8, [bytes([0, 255]), bytes([255, 0])]))
+        one = raster.pwg_raster(image, "na_letter_8.5x11in", 300)
+        three = raster.pwg_raster(image, "na_letter_8.5x11in", 300, copies=3)
+        self.assertEqual(len(three) - 4, 3 * (len(one) - 4))
+        self.assertEqual([p["total_pages"] for p in read_pwg_raster(three)], [3, 3, 3])
+        with self.assertRaises(raster.RasterTooLarge):
+            raster.pwg_raster(image, "na_letter_8.5x11in", 300, copies=3, max_bytes=2 * (len(one) - 4))
+
+    def test_media_sizes_come_from_their_names(self):
+        self.assertEqual(raster.media_points("na_letter_8.5x11in"), (612.0, 792.0))
+        self.assertEqual([round(v, 2) for v in raster.media_points("iso_a4_210x297mm")], [595.28, 841.89])
+        with self.assertRaises(raster.ImageError):
+            raster.media_points("custom_envelope")
 
 
 class WorkerFunctionTests(unittest.TestCase):
@@ -255,6 +450,43 @@ class WorkerFunctionTests(unittest.TestCase):
         )
         self.assertEqual([(s["levelPercent"], s["low"]) for s in supplies], [(10, True), (None, False), (None, False), (None, False), (None, False)])
         self.assertEqual(supplies[4], {"name": "Waste", "color": None, "type": "waste-toner", "levelPercent": None, "low": False})
+
+    def test_print_bodies_are_checked_before_anything_is_sent(self):
+        worker = load_worker()
+        jpeg = {"data": b64(JPEG), "mimeType": "image/jpeg"}
+        request = worker.print_request({"document": jpeg, "title": "Trip\nphotos", "copies": 2, "sides": "TWO_SIDED_LONG_EDGE", "colorMode": "monochrome", "media": "iso_a4_210x297mm"})
+        self.assertEqual(
+            (request.data, request.mime_type, request.title, request.copies, request.sides, request.color_mode, request.media),
+            (JPEG, "image/jpeg", "Trip photos", 2, "two-sided-long-edge", "monochrome", "iso_a4_210x297mm"),
+        )
+        self.assertEqual(worker.print_request({"document": jpeg}).title, "Port OS")
+        bad = {
+            "no document": ({}, "INVALID_PARAMS", None),
+            "a url": ({"document": {"url": "https://example.com/a.jpg", "mimeType": "image/jpeg"}}, "UNSUPPORTED", "DOCUMENT_URL_UNSUPPORTED"),
+            "not base64": ({"document": {"data": "%%%", "mimeType": "image/jpeg"}}, "INVALID_PARAMS", None),
+            "too large": ({"document": {"data": b64(JPEG + bytes(worker.MAX_DOCUMENT_BYTES)), "mimeType": "image/jpeg"}}, "INVALID_PARAMS", "DOCUMENT_TOO_LARGE"),
+            "mislabeled": ({"document": {"data": b64(b"%PDF-1.7"), "mimeType": "image/jpeg"}}, "INVALID_PARAMS", "INVALID_DOCUMENT"),
+            "no type": ({"document": {"data": b64(JPEG)}}, "INVALID_PARAMS", None),
+            "no copies": ({"document": jpeg, "copies": 0}, "INVALID_PARAMS", None),
+            "too many copies": ({"document": jpeg, "copies": 100}, "INVALID_PARAMS", None),
+            "copies as a flag": ({"document": jpeg, "copies": True}, "INVALID_PARAMS", None),
+            "unknown sides": ({"document": jpeg, "sides": "both"}, "INVALID_PARAMS", None),
+            "unknown color": ({"document": jpeg, "colorMode": "sepia"}, "INVALID_PARAMS", None),
+            "media not a PWG name": ({"document": jpeg, "media": "A4 paper"}, "INVALID_PARAMS", None),
+        }
+        for what, (body, code, reason) in bad.items():
+            with self.assertRaises(worker.RpcError, msg=what) as raised:
+                worker.print_request(body)
+            types = {worker.INVALID_PARAMS: "INVALID_PARAMS", worker.UNSUPPORTED: "UNSUPPORTED"}
+            self.assertEqual((types.get(raised.exception.code), raised.exception.reason), (code, reason), what)
+
+    def test_the_lowest_raster_resolution_from_300_dpi_is_used(self):
+        worker = load_worker()
+        self.assertEqual(worker.resolution({"pwg-raster-document-resolution-supported": [(600, 600, 3), (300, 300, 3)]}), 300)
+        self.assertEqual(worker.resolution({"pwg-raster-document-resolution-supported": [(600, 600, 3)]}), 600)
+        self.assertEqual(worker.resolution({"pwg-raster-document-resolution-supported": [(150, 150, 3)]}), 150)
+        self.assertEqual(worker.resolution({"pwg-raster-document-resolution-supported": [(300, 600, 3)]}), None, "unequal resolutions are not drawn")
+        self.assertIsNone(worker.resolution({}))
 
 
 class WorkerTests(unittest.TestCase):
@@ -393,6 +625,115 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual((routes[a_native].get("manufacturer"), routes[a_native]["model"]), (None, "LaserWriter"))
         self.assertEqual(b.requests[0][0], "/ipp/print/2")
         self.assertEqual(error(w.query("no-such-printer"))[0], "NOT_FOUND")
+
+    def test_printing_is_off_unless_the_instance_allows_it(self):
+        printer = self.printer()
+        w = self.started(printer)
+        self.assertEqual([i["name"] for i in w.routes()[NATIVE]["interfaces"]], [PREFIX + "connectivity"])
+        for name, body in (("print-document", {"document": {"data": b64(JPEG), "mimeType": "image/jpeg"}}), ("cancel-job", {"jobId": 1}), ("get-job", {"jobId": 1})):
+            self.assertEqual(error(dispatch(w, name, body)), ("DENIED", "PRINTING_DISABLED"), name)
+        self.assertEqual(set(printer.operations()), {GET_PRINTER_ATTRIBUTES}, "nothing but reads reached the printer")
+        for value in ("yes", 1):
+            self.assertEqual(error(Worker(self).start({"hosts": [printer.uri], "allow_print": value}))[0], "INVALID_CONFIG")
+
+    def test_a_jpeg_is_validated_then_printed_as_it_is_and_its_job_followed_and_canceled(self):
+        printer = self.printer()
+        w = self.started(printer, allow_print=True)
+        self.assertEqual([i["name"] for i in w.routes()[NATIVE]["interfaces"]], [PREFIX + "connectivity", PREFIX + "printer"])
+        body = {"document": {"data": b64(JPEG), "mimeType": "image/jpeg"}, "title": "Boarding pass", "copies": 2, "sides": "TWO_SIDED_LONG_EDGE", "colorMode": "MONOCHROME"}
+        reply = dispatch(w, "print-document", body)
+        self.assertEqual(reply["result"]["outcome"], "completed", reply)
+        response = reply["result"]["response"]
+        self.assertEqual(response["header"], {"namespace": PREFIX + "printer", "name": "print-job", "version": "1.0"})
+        self.assertEqual(response["body"], {"jobId": 101, "state": "PENDING", "stateReasons": [], "title": "Boarding pass"})
+        ops = printer.operations()
+        self.assertEqual(ops[-3:], [GET_PRINTER_ATTRIBUTES, VALIDATE_JOB, PRINT_JOB], "read what it takes, check, then print once")
+        [(fmt, attrs, document)] = printer.documents
+        self.assertEqual((fmt, document), ("image/jpeg", JPEG))
+        self.assertEqual((attrs["job-name"], integer(attrs["copies"][0]), attrs["sides"], attrs["print-color-mode"]), (["Boarding pass"], 2, ["two-sided-long-edge"], ["monochrome"]))
+        self.assertNotIn("media", attrs, "a JPEG goes on the printer's default media")
+
+        printer.jobs[101].update(state=5, pages=1)
+        job = dispatch(w, "get-job", {"jobId": 101})["result"]["response"]["body"]
+        self.assertEqual(job, {"jobId": 101, "state": "PROCESSING", "stateReasons": ["job-printing"], "title": "Boarding pass", "pagesCompleted": 1})
+        self.assertEqual(dispatch(w, "cancel-job", {"jobId": "101"})["result"], {"outcome": "completed"})
+        self.assertEqual(printer.jobs[101]["state"], 7)
+        self.assertEqual(error(dispatch(w, "cancel-job", {"jobId": 101})), ("CONFLICT", "IPP_STATUS_0404"), "already canceled")
+        self.assertEqual(dispatch(w, "get-job", {"jobId": 101})["result"]["response"]["body"]["state"], "CANCELED")
+
+        # Only its own jobs: another job on the printer is left alone.
+        printer.jobs[7] = {"state": 3, "name": "someone else's", "pages": 0}
+        before = len(printer.requests)
+        for name in ("get-job", "cancel-job"):
+            self.assertEqual(error(dispatch(w, name, {"jobId": 7})), ("NOT_FOUND", "UNKNOWN_JOB"), name)
+        self.assertEqual(error(dispatch(w, "get-job", {"jobId": "x"}))[0], "INVALID_PARAMS")
+        self.assertEqual(len(printer.requests), before)
+        self.assertEqual(printer.jobs[7]["state"], 3)
+
+    def test_a_png_is_drawn_as_pwg_raster_on_the_default_media(self):
+        printer = self.printer()
+        w = self.started(printer, allow_print=True)
+        image = png(4, 2, 2, 8, [b"\xff\x00\x00" * 4, b"\x00\x00\xff" * 4], (4,))
+        reply = dispatch(w, "print-document", {"document": {"data": b64(image), "mimeType": "image/png"}})
+        self.assertEqual(reply["result"]["response"]["body"]["jobId"], 101, reply)
+        [(fmt, attrs, document)] = printer.documents
+        self.assertEqual((fmt, attrs["media"]), ("image/pwg-raster", ["na_letter_8.5x11in"]))
+        [page] = read_pwg_raster(document)
+        self.assertEqual((page["resolution"], page["width"], page["color_space"], page["page_size_name"]), ((300, 300), 2550, 19, "na_letter_8.5x11in"))
+        left, top, right, bottom = page["image_box"]
+        self.assertEqual(page["rows"][top][left * 3 : left * 3 + 3], b"\xff\x00\x00")
+        self.assertEqual(page["rows"][bottom - 1][left * 3 : left * 3 + 3], b"\x00\x00\xff")
+
+        # In monochrome, on A4: a gray page.
+        reply = dispatch(w, "print-document", {"document": {"data": b64(image), "mimeType": "image/png"}, "colorMode": "MONOCHROME", "media": "iso_a4_210x297mm"})
+        self.assertIn("result", reply, reply)
+        fmt, attrs, document = printer.documents[1]
+        [page] = read_pwg_raster(document)
+        self.assertEqual((attrs["media"], attrs["print-color-mode"], page["color_space"], page["width"]), (["iso_a4_210x297mm"], ["monochrome"], 18, 2480))
+
+        # Copies are drawn as pages, each on its own sheet, because printers
+        # may ignore the copies attribute of a raster job.
+        reply = dispatch(w, "print-document", {"document": {"data": b64(image), "mimeType": "image/png"}, "copies": 3, "sides": "TWO_SIDED_LONG_EDGE"})
+        self.assertIn("result", reply, reply)
+        fmt, attrs, document = printer.documents[2]
+        pages = read_pwg_raster(document)
+        self.assertEqual(len(pages), 3)
+        self.assertEqual([p["total_pages"] for p in pages], [3, 3, 3])
+        self.assertTrue(all(p["rows"] == pages[0]["rows"] for p in pages))
+        self.assertNotIn("copies", attrs)
+        self.assertEqual(attrs["sides"], ["one-sided"])
+
+    def test_what_the_printer_cannot_take_is_refused_before_printing(self):
+        printer = self.printer()
+        w = self.started(printer, allow_print=True)
+        pdf = {"document": {"data": b64(b"%PDF-1.7\n"), "mimeType": "application/pdf"}}
+        self.assertEqual(error(dispatch(w, "print-document", pdf)), ("INVALID_PARAMS", "UNSUPPORTED_DOCUMENT_FORMAT"))
+        broken = {"document": {"data": b64(png(1, 1, 2, 8, [b"\x00" * 3], interlace=1)), "mimeType": "image/png"}}
+        self.assertEqual(error(dispatch(w, "print-document", broken)), ("INVALID_PARAMS", "INVALID_DOCUMENT"))
+        a3 = {"document": {"data": b64(JPEG), "mimeType": "image/jpeg"}, "media": "iso_a3_297x420mm"}
+        self.assertEqual(error(dispatch(w, "print-document", a3)), ("INVALID_PARAMS", "IPP_STATUS_040B"), "Validate-Job refused it")
+        self.assertNotIn(PRINT_JOB, printer.operations())
+        # A printer without PWG raster takes no PNG.
+        printer.formats = ["image/jpeg"]
+        png_body = {"document": {"data": b64(png(1, 1, 2, 8, [b"\x00" * 3])), "mimeType": "image/png"}}
+        self.assertEqual(error(dispatch(w, "print-document", png_body)), ("INVALID_PARAMS", "UNSUPPORTED_DOCUMENT_FORMAT"))
+        self.assertEqual(printer.documents, [])
+
+    def test_a_job_whose_answer_is_lost_has_an_unknown_outcome_and_is_not_sent_again(self):
+        printer = self.printer()
+        printer.drop_print = True
+        w = self.started(printer, allow_print=True)
+        reply = dispatch(w, "print-document", {"document": {"data": b64(JPEG), "mimeType": "image/jpeg"}})
+        self.assertEqual(error(reply), ("OUTCOME_UNKNOWN", None))
+        self.assertEqual(printer.operations().count(PRINT_JOB), 1)
+        self.assertEqual(error(dispatch(w, "get-job", {"jobId": 101})), ("NOT_FOUND", "UNKNOWN_JOB"), "no job ID came back")
+
+    def test_an_unreachable_printer_prints_nothing(self):
+        printer = self.printer()
+        w = self.started(printer, allow_print=True)
+        printer.stop()
+        reply = dispatch(w, "print-document", {"document": {"data": b64(JPEG), "mimeType": "image/jpeg"}})
+        self.assertEqual(error(reply), ("UNAVAILABLE", "DEVICE_UNREACHABLE"))
 
     def test_bad_hosts_are_invalid_config(self):
         for hosts in ("192.168.1.40", ["ipps://192.168.1.40/ipp/print"], ["ipp://user:pw@192.168.1.40/"], [""]):

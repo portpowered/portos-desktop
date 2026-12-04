@@ -91,7 +91,7 @@ portos devices show computer
 portos devices control computer computer-use start-session
 ```
 
-To control Philips Hue lights, follow [the Hue guide](philips-hue.md): install the `philips-hue` plugin, pair with the bridge, and run `portos devices control "Living room" power turn-off`. For a Chromecast or another Google Cast device, follow [the Google Cast guide](google-cast.md): there is nothing to pair. The same goes for [Sonos players](sonos.md) and [Rokus](roku.md); the [AirPlay](airplay.md) and [IPP printer](ipp-printer.md) plugins only report what they find.
+To control Philips Hue lights, follow [the Hue guide](philips-hue.md): install the `philips-hue` plugin, pair with the bridge, and run `portos devices control "Living room" power turn-off`. For a Chromecast or another Google Cast device, follow [the Google Cast guide](google-cast.md): there is nothing to pair. The same goes for [Sonos players](sonos.md) and [Rokus](roku.md). The [AirPlay](airplay.md) plugin only reports what it finds, and so does the [IPP printer](ipp-printer.md) plugin unless you let it print.
 
 ## Daemon or one-shot
 
@@ -136,7 +136,7 @@ The full `--help` text of every command is in the [CLI reference](../reference/c
 | `portos instances restart <instance>` | Stop the instance's worker and start a new one with the applied configuration. It also starts a `manual` instance, or one that stopped restarting after crashing too often. Needs a running daemon (exit code 4 without one); a disabled instance is refused with [`INSTANCE_DISABLED`](../reference/errors.md#instance_disabled) (exit code 7). |
 | `portos devices list [--query Q] [--interface I]` | Devices (routes). `--query` matches a name or ID substring; `--interface` filters, e.g. `power`. |
 | `portos devices show <TARGET>` | A device's current attributes. |
-| `portos devices control <TARGET> <CAPABILITY> <MESSAGE> [--body JSON] [--timeout-ms N]` | Sends a capability message, e.g. `portos devices control "Living room" power turn-off`. |
+| `portos devices control <TARGET> <CAPABILITY> <MESSAGE> [--body JSON \| --body-file PATH] [--timeout-ms N]` | Sends a capability message, e.g. `portos devices control "Living room" power turn-off`. `--body-file` reads the body's JSON from a file, for bodies too large for a command line, such as a document to print. An unreadable file or invalid JSON exits with code 2. |
 | `portos devices commands [<DISPATCH_ID>]` | The daemon's last 256 commands, newest first, or the one with that dispatch ID (`devices control --json` prints it): its device, message, state (`running`, `completed`, `accepted`, `failed` or `outcomeUnknown`), error and the plugin's progress. Needs a running daemon (exit code 4 without one); an unknown ID exits 7. |
 | `portos plugin list` | Installed plugin releases. |
 | `portos plugin install --from <DIR> [--force]` | Installs a release; `--force` replaces the same version. |

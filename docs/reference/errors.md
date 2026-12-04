@@ -21,7 +21,7 @@ The anchors on this page are stable: an error's entry is always at `errors.md#<t
 | [`UNSUPPORTED`](#unsupported) | -32009 | 1 |
 | [`CONFLICT`](#conflict) | -32010 | 7 |
 
-Standard JSON-RPC errors carry no `data.type`. Invalid parameters (-32602) exit with code 2: check the message body against the interface. Parse errors, invalid requests, unknown methods and internal errors exit with code 1.
+Standard JSON-RPC errors carry no `data.type`. Invalid parameters (-32602) exit with code 2: check the message body against the interface. Some carry a `data.reason`, such as the IPP printer plugin's [`INVALID_DOCUMENT`](#invalid_document). Parse errors, invalid requests, unknown methods and internal errors exit with code 1.
 
 ### `UNAVAILABLE`
 
@@ -44,7 +44,7 @@ Policy refused the request before anything was done. The message names the rule.
 - a cloud command arrived without `[desktop] remote_control = true`;
 - a plugin refused the request: see the reasons below.
 
-Reasons: [`CONSENT_REQUIRED`](#consent_required), [`TARGET_NOT_ALLOWED`](#target_not_allowed), [`PERMISSION_DENIED`](#permission_denied), [`UNAUTHORIZED`](#unauthorized), [`LINK_DENIED`](#link_denied), [`GRANT_REVOKED`](#grant_revoked), [`PAIRING_REFUSED`](#pairing_refused), [`UPDATE_SIGNATURE_INVALID`](#update_signature_invalid), [`UPDATE_EXPIRED`](#update_expired), [`UPDATE_DOWNGRADE`](#update_downgrade), [`UPDATE_CHECKSUM_MISMATCH`](#update_checksum_mismatch), [`UPDATE_TOO_LARGE`](#update_too_large), [`UPDATE_MANAGED_INSTALL`](#update_managed_install). See [Policy](../guides/cli.md#policy).
+Reasons: [`CONSENT_REQUIRED`](#consent_required), [`TARGET_NOT_ALLOWED`](#target_not_allowed), [`PERMISSION_DENIED`](#permission_denied), [`UNAUTHORIZED`](#unauthorized), [`PRINTING_DISABLED`](#printing_disabled), [`LINK_DENIED`](#link_denied), [`GRANT_REVOKED`](#grant_revoked), [`PAIRING_REFUSED`](#pairing_refused), [`UPDATE_SIGNATURE_INVALID`](#update_signature_invalid), [`UPDATE_EXPIRED`](#update_expired), [`UPDATE_DOWNGRADE`](#update_downgrade), [`UPDATE_CHECKSUM_MISMATCH`](#update_checksum_mismatch), [`UPDATE_TOO_LARGE`](#update_too_large), [`UPDATE_MANAGED_INSTALL`](#update_managed_install). See [Policy](../guides/cli.md#policy).
 
 ### `TIMEOUT`
 
@@ -66,7 +66,7 @@ Reasons: [`PARTIAL`](#partial), [`INTERRUPTED`](#interrupted). Computer use also
 
 No device, route or session matches. `portos devices list` shows what exists. A device can disappear when its plugin stops reporting it, for example a light removed from the Hue bridge.
 
-Reasons: [`SESSION_EXPIRED`](#session_expired), [`NOT_LINKED`](#not_linked), [`UPDATE_NOT_A_RELEASE`](#update_not_a_release), [`UPDATE_NO_ARCHIVE`](#update_no_archive), [`UPDATE_NO_PREVIOUS`](#update_no_previous).
+Reasons: [`SESSION_EXPIRED`](#session_expired), [`NOT_LINKED`](#not_linked), [`UNKNOWN_JOB`](#unknown_job), [`UPDATE_NOT_A_RELEASE`](#update_not_a_release), [`UPDATE_NO_ARCHIVE`](#update_no_archive), [`UPDATE_NO_PREVIOUS`](#update_no_previous).
 
 ### `INVALID_CONFIG`
 
@@ -76,7 +76,7 @@ Reasons: [`SESSION_EXPIRED`](#session_expired), [`NOT_LINKED`](#not_linked), [`U
 
 The device does not offer that interface or message, or the plugin cannot do it, for example color on a white-only bulb. `portos devices show <device>` lists its interfaces. Nothing was done.
 
-Reasons: [`UNSUPPORTED_OPERATION`](#unsupported_operation), [`BACKEND_UNAVAILABLE`](#backend_unavailable), [`MEDIA_TOO_LARGE`](#media_too_large), [`MEDIA_TYPE_NOT_ALLOWED`](#media_type_not_allowed), [`UPDATE_NO_TRUSTED_KEY`](#update_no_trusted_key).
+Reasons: [`UNSUPPORTED_OPERATION`](#unsupported_operation), [`BACKEND_UNAVAILABLE`](#backend_unavailable), [`MEDIA_TOO_LARGE`](#media_too_large), [`MEDIA_TYPE_NOT_ALLOWED`](#media_type_not_allowed), [`DOCUMENT_URL_UNSUPPORTED`](#document_url_unsupported), [`UPDATE_NO_TRUSTED_KEY`](#update_no_trusted_key).
 
 ### `CONFLICT`
 
@@ -316,11 +316,40 @@ When a Cast device refuses a command, the reason is the device's own refusal typ
 
 ### IPP printers
 
-These come from the [IPP printer plugin](../guides/ipp-printer.md#troubleshooting). It also uses `DEVICE_UNREACHABLE` (the plugin could not connect to the printer), as described for Google Cast.
+These come from the [IPP printer plugin](../guides/ipp-printer.md#troubleshooting). It also uses `DEVICE_UNREACHABLE` (the plugin could not connect to the printer; nothing was printed), as described for Google Cast.
+
+#### `PRINTING_DISABLED`
+
+Type `DENIED`. A `printer` message was sent to an instance without `allow_print = true` in its `[config]`. Nothing was sent to the printer. See [Print](../guides/ipp-printer.md#4-print).
+
+#### `UNSUPPORTED_DOCUMENT_FORMAT`
+
+Type `INVALID_PARAMS` (-32602). The printer cannot print the document's `mimeType`: it is neither a format the printer lists nor a PNG the plugin can draw for it. The message lists what the printer takes. Nothing was sent to the printer.
+
+#### `INVALID_DOCUMENT`
+
+Type `INVALID_PARAMS` (-32602). The document is not what its `mimeType` says, or it is a PNG the plugin cannot draw: interlaced, damaged, or over 6 million pixels. Nothing was sent to the printer.
+
+#### `DOCUMENT_TOO_LARGE`
+
+Type `INVALID_PARAMS` (-32602). The document is over 512 KiB, the most that fits inline in one message, or the copies of a PNG drawn as raster pages would be over 64 MiB together. Nothing was sent to the printer.
+
+#### `DOCUMENT_URL_UNSUPPORTED`
+
+Type `UNSUPPORTED`. The document was given as a `url`; only inline `data` is supported for now. Nothing was sent to the printer.
+
+#### `UNKNOWN_JOB`
+
+Type `NOT_FOUND`. `get-job` or `cancel-job` named a job this instance did not send to that printer, or sent before the daemon restarted. The plugin never reads or cancels other people's jobs.
 
 #### Errors from the printer
 
-When the printer answers Get-Printer-Attributes with an IPP error, the reason is `IPP_STATUS_` and the status code in four hex digits, such as `IPP_STATUS_0403` (client-error-not-authorized), with type `UNAVAILABLE`. When something on the printer's address answers with an HTTP error, the reason is `HTTP_STATUS_` and the HTTP status, such as `HTTP_STATUS_404`. Either way the plugin only asked to read; nothing changed.
+When the printer answers with an IPP error, the reason is `IPP_STATUS_` and the status code in four hex digits, such as `IPP_STATUS_0403` (client-error-not-authorized). When something on the printer's address answers with an HTTP error, the reason is `HTTP_STATUS_` and the HTTP status, such as `HTTP_STATUS_404`. Either way the printer did not act on the request.
+
+- Reading the printer: type `UNAVAILABLE`.
+- `print-document`: the job is checked with Validate-Job first. When the printer would not take it as asked, such as media or sides it lacks (`IPP_STATUS_040B`), or would ignore part of it (`IPP_STATUS_0001`), the type is `INVALID_PARAMS` and nothing is printed. Other refusals, such as `IPP_STATUS_0506` (not accepting jobs), are `UNAVAILABLE`.
+- `cancel-job` on a job that has already finished or was canceled: `IPP_STATUS_0404` with type `CONFLICT`.
+- When the printer may have taken a job or a cancel but gave no answer, the error is [`OUTCOME_UNKNOWN`](#outcome_unknown): check the printer before you send it again.
 
 ### Sonos
 

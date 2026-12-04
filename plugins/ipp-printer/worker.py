@@ -1,33 +1,82 @@
 """IPP printers: each network printer that speaks IPP (driverless printers
-advertise ``_ipp._tcp``) becomes a read-only Port OS device that reports
-its state and its supply (toner or ink) levels.
+advertise ``_ipp._tcp``) becomes a Port OS device that reports its state
+and its supply (toner or ink) levels, and, only where the instance allows
+it, prints images.
 
-Read only: the only IPP operation sent is Get-Printer-Attributes. The
-plugin never prints, cancels or changes anything. Local only: printers are
-found with mDNS and read over IPP on the LAN. Config: ``hosts`` (optional
-printer URIs or addresses; when absent, printers are discovered),
-``discovery_timeout_ms``, ``request_timeout_ms``, ``poll_interval_ms``
-(0 turns polling off).
+Read only by default: the only IPP operation sent is Get-Printer-Attributes.
+With ``allow_print`` the routes gain the ``printer`` interface, whose
+``print-document`` checks the job with Validate-Job and then sends it with
+Print-Job; ``get-job`` and ``cancel-job`` act only on jobs this worker sent.
+Local only: printers are found with mDNS and used over IPP on the LAN.
+Config: ``hosts`` (optional printer URIs or addresses; when absent,
+printers are discovered), ``discovery_timeout_ms``, ``request_timeout_ms``,
+``poll_interval_ms`` (0 turns polling off), ``allow_print``.
 
 A printer's native ID is its UUID, so it survives the printer changing its
 IP address or name.
 """
 
 import asyncio
+import base64
+import binascii
+import collections
 import re
 import sys
 from typing import Any, Dict, List, Optional, Tuple
 
 import ipp
 import ipp_discovery
+import raster
 from ipp import IppError
-from portos_sdk import INVALID_CONFIG, NOT_FOUND, UNAVAILABLE, Instance, RpcError, neighbor_mac, route, run
+from portos_sdk import (
+    CAPABILITY_PREFIX,
+    CONFLICT,
+    DENIED,
+    INVALID_CONFIG,
+    INVALID_PARAMS,
+    NOT_FOUND,
+    OUTCOME_UNKNOWN,
+    UNAVAILABLE,
+    UNSUPPORTED,
+    Instance,
+    RpcError,
+    message,
+    neighbor_mac,
+    route,
+    run,
+)
 
 VERSION = "0.1.0"
 # printer-state (RFC 8011 section 5.4.11).
 STATES = {3: "idle", 4: "processing", 5: "stopped"}
 # marker-levels below 0: -1 not available, -2 unknown, -3 some remaining.
 CONTROL = re.compile(r"[\x00-\x20\x7f/:]+")
+
+# A document arrives inline in one plugin-protocol line (at most 1 MiB), so
+# its base64 must leave room for the rest of the message.
+MAX_DOCUMENT_BYTES = 512 * 1024
+# A job's document can take the printer a while to take in.
+MIN_PRINT_TIMEOUT = 60.0
+MAX_COPIES = 99
+# The most PWG raster drawn for one job, all copies together.
+MAX_RASTER_BYTES = 64 * 1024 * 1024
+MAX_JOBS = 256
+DEFAULT_MEDIA = "na_letter_8.5x11in"
+# job-state (RFC 8011 section 5.3.7).
+JOB_STATES = {3: "PENDING", 4: "HELD", 5: "PROCESSING", 6: "STOPPED", 7: "CANCELED", 8: "ABORTED", 9: "COMPLETED"}
+SIDES = ("one-sided", "two-sided-long-edge", "two-sided-short-edge")
+COLOR_MODES = ("auto", "color", "monochrome")
+MEDIA_NAME = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}$")
+# The first bytes of each format the plugin knows, to refuse a mislabeled document.
+SIGNATURES = {
+    "image/jpeg": b"\xff\xd8\xff",
+    "image/png": raster.PNG_SIGNATURE,
+    "image/pwg-raster": b"RaS2",
+    "image/urf": b"UNIRAST",
+    "application/pdf": b"%PDF-",
+}
+# IPP statuses that mean the request itself was wrong, not the printer.
+BAD_REQUEST_STATUSES = {0x0001, 0x0400, 0x0408, 0x040A, 0x040B}
 
 
 class Printer:
@@ -166,12 +215,13 @@ def attributes(printer: Printer) -> Dict[str, Any]:
     return result
 
 
-def printer_route(printer: Printer) -> Dict[str, Any]:
+def printer_route(printer: Printer, allow_print: bool = False) -> Dict[str, Any]:
     manufacturer, model = split_make_and_model(make_and_model(printer))
+    interfaces = {"connectivity": "1.0", "printer": "1.0"} if allow_print else {"connectivity": "1.0"}
     return route(
         printer.native or native_id(printer),
         display_name(printer),
-        {"connectivity": "1.0"},
+        interfaces,
         attributes=attributes(printer),
         availability="ready" if printer.attrs is not None else "unavailable",
         ontological_types=["PRINTER"],
@@ -192,6 +242,192 @@ def read_error(printer: Printer, e: IppError) -> RpcError:
     return RpcError(UNAVAILABLE, f"{who}: {e.message}")
 
 
+class PrintRequest:
+    """A checked print-document body."""
+
+    def __init__(self, data: bytes, mime_type: str, title: str, copies: Optional[int], sides: Optional[str], color_mode: Optional[str], media: Optional[str]) -> None:
+        self.data = data
+        self.mime_type = mime_type
+        self.title = title
+        self.copies = copies
+        self.sides = sides
+        self.color_mode = color_mode
+        self.media = media
+
+
+def body_of(msg: Dict[str, Any]) -> Dict[str, Any]:
+    body = msg.get("body")
+    return body if isinstance(body, dict) else {}
+
+
+def keyword(body: Dict[str, Any], field: str, allowed: Tuple[str, ...]) -> Optional[str]:
+    """An optional choice, given as an IPP keyword (two-sided-long-edge) or
+    in Port OS style (TWO_SIDED_LONG_EDGE)."""
+    value = body.get(field)
+    if value is None:
+        return None
+    text = value.strip().lower().replace("_", "-") if isinstance(value, str) else None
+    if text not in allowed:
+        raise RpcError(INVALID_PARAMS, f"{field} must be one of {', '.join(a.upper().replace('-', '_') for a in allowed)}")
+    return text
+
+
+def print_request(body: Dict[str, Any]) -> PrintRequest:
+    """Checks a print-document body. Raises INVALID_PARAMS or UNSUPPORTED."""
+    document = body.get("document")
+    if not isinstance(document, dict):
+        raise RpcError(INVALID_PARAMS, "document is required: {data (base64), mimeType}")
+    if document.get("url") is not None:
+        raise RpcError(UNSUPPORTED, "document url is not supported yet; send the document inline as data", reason="DOCUMENT_URL_UNSUPPORTED")
+    data, mime_type = document.get("data"), document.get("mimeType")
+    if not isinstance(data, str) or not data:
+        raise RpcError(INVALID_PARAMS, "document.data must be the document in base64")
+    if not isinstance(mime_type, str) or not mime_type.strip():
+        raise RpcError(INVALID_PARAMS, "document.mimeType is required, such as image/jpeg")
+    if len(data) > (MAX_DOCUMENT_BYTES + 2) // 3 * 4 + 4:
+        raise RpcError(INVALID_PARAMS, f"the document is larger than {MAX_DOCUMENT_BYTES // 1024} KiB", reason="DOCUMENT_TOO_LARGE")
+    try:
+        raw = base64.b64decode(data, validate=True)
+    except (binascii.Error, ValueError):
+        raise RpcError(INVALID_PARAMS, "document.data is not valid base64") from None
+    if len(raw) > MAX_DOCUMENT_BYTES:
+        raise RpcError(INVALID_PARAMS, f"the document is larger than {MAX_DOCUMENT_BYTES // 1024} KiB", reason="DOCUMENT_TOO_LARGE")
+    mime = mime_type.split(";")[0].strip().lower()
+    signature = SIGNATURES.get(mime)
+    if signature is not None and not raw.startswith(signature):
+        raise RpcError(INVALID_PARAMS, f"the document is not {mime}", reason="INVALID_DOCUMENT")
+    title = body.get("title", "Port OS")
+    if not isinstance(title, str):
+        raise RpcError(INVALID_PARAMS, "title must be a string")
+    title = re.sub(r"[\x00-\x1f\x7f]+", " ", title).strip()[:255] or "Port OS"
+    copies = body.get("copies")
+    if copies is not None and (isinstance(copies, bool) or not isinstance(copies, int) or not 1 <= copies <= MAX_COPIES):
+        raise RpcError(INVALID_PARAMS, f"copies must be a whole number from 1 to {MAX_COPIES}")
+    media = body.get("media")
+    if media is not None and (not isinstance(media, str) or not MEDIA_NAME.match(media)):
+        raise RpcError(INVALID_PARAMS, "media must be a PWG media name, such as na_letter_8.5x11in or iso_a4_210x297mm")
+    return PrintRequest(raw, mime, title, copies, keyword(body, "sides", SIDES), keyword(body, "colorMode", COLOR_MODES), media)
+
+
+def resolution(caps: Dict[str, List[Any]]) -> Optional[int]:
+    """The PWG raster resolution to draw at, in dots per inch: the lowest
+    the printer takes from 300 up, else its highest."""
+    dpis = []
+    for value in caps.get("pwg-raster-document-resolution-supported") or []:
+        if isinstance(value, tuple) and len(value) == 3 and value[0] == value[1] and value[0] > 0:
+            dpis.append(value[0] if value[2] == 3 else round(value[0] * 2.54))  # 3: dpi, 4: dots per cm
+    if not dpis:
+        return None
+    return min((d for d in dpis if d >= 300), default=max(dpis))
+
+
+def printable_formats(caps: Dict[str, List[Any]]) -> List[str]:
+    """What print-document takes for this printer: what it takes itself,
+    and PNG when it takes PWG raster."""
+    native = [f for f in caps.get("document-format-supported") or [] if isinstance(f, str) and f != "application/octet-stream"]
+    if "image/pwg-raster" in native and "image/png" not in native:
+        native.append("image/png")
+    return native
+
+
+def prepare(request: PrintRequest, caps: Dict[str, List[Any]]) -> Tuple[str, bytes, Optional[str]]:
+    """(document-format, document, media to ask for) for a request: the
+    document as it is when the printer takes its format, else a PNG drawn
+    as PWG raster, one page per copy. Raises RpcError."""
+    native = [f for f in caps.get("document-format-supported") or [] if isinstance(f, str)]
+    if request.mime_type in native and request.mime_type != "application/octet-stream":
+        return request.mime_type, request.data, request.media
+    dpi = resolution(caps)
+    if request.mime_type != "image/png" or "image/pwg-raster" not in native or dpi is None:
+        formats = ", ".join(printable_formats(caps)) or "nothing Port OS can send"
+        raise RpcError(INVALID_PARAMS, f"this printer cannot print {request.mime_type}; it takes {formats}", reason="UNSUPPORTED_DOCUMENT_FORMAT")
+    types = [t for t in caps.get("pwg-raster-document-type-supported") or [] if isinstance(t, str)]
+    media = request.media or next((m for m in caps.get("media-default") or [] if isinstance(m, str)), DEFAULT_MEDIA)
+    try:
+        image = raster.decode_png(request.data)
+        gray = request.color_mode == "monochrome" or image.channels == 1
+        if gray and "sgray_8" in types:
+            image = raster.to_gray(image)
+        elif "srgb_8" in types:
+            image = raster.to_rgb(image)
+        elif "sgray_8" in types:
+            image = raster.to_gray(image)
+        else:
+            raise RpcError(INVALID_PARAMS, "this printer takes no 8-bit gray or RGB raster", reason="UNSUPPORTED_DOCUMENT_FORMAT")
+        return "image/pwg-raster", raster.pwg_raster(image, media, dpi, request.copies or 1, MAX_RASTER_BYTES), media
+    except raster.RasterTooLarge as e:
+        raise RpcError(INVALID_PARAMS, f"{e}; print fewer copies or a smaller image", reason="DOCUMENT_TOO_LARGE") from None
+    except raster.ImageError as e:
+        raise RpcError(INVALID_PARAMS, str(e), reason="INVALID_DOCUMENT") from None
+
+
+def job_attributes(request: PrintRequest, document_format: str, media: Optional[str]) -> List[Tuple[int, str, List[Any]]]:
+    """The job's attributes. A PNG's copies are already pages of its raster
+    (``prepare``), so they are not asked for again, and the job is
+    one-sided so that each copy gets its own sheet."""
+    job: List[Tuple[int, str, List[Any]]] = []
+    drawn = document_format == "image/pwg-raster" and request.mime_type == "image/png"
+    if request.copies is not None and not drawn:
+        job.append((ipp.INTEGER, "copies", [request.copies]))
+    if drawn and (request.copies or 1) > 1:
+        job.append((ipp.KEYWORD, "sides", ["one-sided"]))
+    elif request.sides is not None:
+        job.append((ipp.KEYWORD, "sides", [request.sides]))
+    if request.color_mode is not None:
+        job.append((ipp.KEYWORD, "print-color-mode", [request.color_mode]))
+    if media is not None:
+        job.append((ipp.KEYWORD, "media", [media]))
+    return job
+
+
+def job_body(job_id: int, values: Dict[str, List[Any]], title: Optional[str]) -> Dict[str, Any]:
+    """A print-job message body from the job attributes the printer gave."""
+
+    def first(key: str) -> Any:
+        found = values.get(key) or [None]
+        return found[0]
+
+    body: Dict[str, Any] = {"jobId": job_id}
+    state = first("job-state")
+    body["state"] = JOB_STATES.get(state) if isinstance(state, int) else None
+    body["stateReasons"] = [r for r in values.get("job-state-reasons") or [] if isinstance(r, str) and r and r != "none"]
+    name = first("job-name")
+    if isinstance(name, str) and name:
+        body["title"] = name
+    elif title:
+        body["title"] = title
+    pages = first("job-impressions-completed")
+    if isinstance(pages, int) and not isinstance(pages, bool) and pages >= 0:
+        body["pagesCompleted"] = pages
+    return body
+
+
+def print_job_response(body: Dict[str, Any]) -> Dict[str, Any]:
+    return {"header": {"namespace": CAPABILITY_PREFIX + "printer", "name": "print-job", "version": "1.0"}, "body": body}
+
+
+def job_error(printer: Printer, e: IppError, operation: str, effect: bool) -> RpcError:
+    """A failed job request. ``effect``: the request changes something
+    (Print-Job, Cancel-Job), so one that may have reached the printer
+    without an answer saying what it did has an unknown outcome."""
+    who = display_name(printer)
+    if effect and (e.sent or (e.http_status is not None and e.http_status >= 500)):
+        return RpcError(OUTCOME_UNKNOWN, f"{who}: {e.message}; the printer may have {operation}")
+    if e.status is not None:
+        code = INVALID_PARAMS if e.status in BAD_REQUEST_STATUSES else CONFLICT if e.status == 0x0404 else UNAVAILABLE
+        return RpcError(code, f"{who}: {e.message}", reason=f"IPP_STATUS_{e.status:04X}")
+    return read_error(printer, e)
+
+
+def job_id_of(body: Dict[str, Any]) -> int:
+    job_id = body.get("jobId")
+    if isinstance(job_id, str) and job_id.isdigit():
+        job_id = int(job_id)
+    if isinstance(job_id, bool) or not isinstance(job_id, int) or not 0 < job_id <= 0x7FFFFFFF:
+        raise RpcError(INVALID_PARAMS, "jobId must be the job ID print-document returned")
+    return job_id
+
+
 class Printers(Instance):
     def __init__(self) -> None:
         self.ctx: Any = None
@@ -204,8 +440,13 @@ class Printers(Instance):
         self.poller: Optional["asyncio.Task[None]"] = None
         self.lock: Optional[asyncio.Lock] = None  # made in start, on the running loop
         self.problem: Optional[str] = None  # why the last look for printers failed
+        self.allow_print = False
+        # The jobs this worker sent, by (printer native ID, job-id), oldest first.
+        self.jobs: "collections.OrderedDict[Tuple[str, int], str]" = collections.OrderedDict()
 
     async def validate_config(self, config):
+        if not isinstance(config.get("allow_print", False), bool):
+            raise RpcError(INVALID_CONFIG, "allow_print must be true or false")
         hosts = config.get("hosts")
         if hosts is None:
             return
@@ -225,6 +466,7 @@ class Printers(Instance):
             self.hosts = [ipp.split_uri(h) for h in config["hosts"]]
         self.discovery_timeout = config.get("discovery_timeout_ms", 3000) / 1000
         self.timeout = config.get("request_timeout_ms", 5000) / 1000
+        self.allow_print = config.get("allow_print", False)
         await self.refresh()
         interval = config.get("poll_interval_ms", 60000) / 1000
         if interval > 0:
@@ -317,7 +559,7 @@ class Printers(Instance):
         """Each printer's route without its attributes, and its attributes."""
         result = {}
         for native, printer in self.printers.items():
-            r = printer_route(printer)
+            r = printer_route(printer, self.allow_print)
             result[native] = ({k: v for k, v in r.items() if k != "attributes"}, attributes(printer))
         return result
 
@@ -345,7 +587,7 @@ class Printers(Instance):
                 await self.ctx.publish_attributes(native, self.revision, attrs)
 
     async def enumerate_routes(self):
-        return [printer_route(p) for p in self.printers.values()]
+        return [printer_route(p, self.allow_print) for p in self.printers.values()]
 
     async def find(self, native: str) -> Printer:
         if native not in self.printers:
@@ -362,6 +604,69 @@ class Printers(Instance):
         finally:
             await self.publish_changes(before)
         return attributes(printer)
+
+    # --- Printing (only with allow_print) ----------------------------------
+
+    def check_print_allowed(self) -> None:
+        if not self.allow_print:
+            raise RpcError(DENIED, "printing is off for this instance; set allow_print = true in its [config] to turn it on", reason="PRINTING_DISABLED")
+
+    def remember(self, native: str, job_id: int, title: str) -> None:
+        self.jobs[(native, job_id)] = title
+        self.jobs.move_to_end((native, job_id))
+        while len(self.jobs) > MAX_JOBS:
+            self.jobs.popitem(last=False)
+
+    def own_job(self, native: str, body: Dict[str, Any]) -> int:
+        job_id = job_id_of(body)
+        if (native, job_id) not in self.jobs:
+            raise RpcError(NOT_FOUND, f"no job {job_id} sent by this instance to this printer", reason="UNKNOWN_JOB")
+        return job_id
+
+    @message("printer/print-document")
+    async def print_document(self, native, msg):
+        self.check_print_allowed()
+        request = print_request(body_of(msg))
+        printer = await self.find(native)
+        try:
+            caps = await self.call(ipp.get_printer_attributes, printer.host, printer.port, printer.path, self.timeout, ipp.PRINT_CAPABILITIES)
+        except IppError as e:
+            raise read_error(printer, e) from None
+        document_format, document, media = await self.call(prepare, request, caps)
+        job = job_attributes(request, document_format, media)
+        where = (printer.host, printer.port, printer.path)
+        try:
+            await self.call(ipp.validate_job, *where, self.timeout, document_format, request.title, job)
+        except IppError as e:
+            raise job_error(printer, e, "printed it", effect=False) from None
+        try:
+            values = await self.call(ipp.print_job, *where, max(self.timeout, MIN_PRINT_TIMEOUT), document_format, request.title, job, document)
+        except IppError as e:
+            raise job_error(printer, e, "printed it", effect=True) from None
+        job_id = values["job-id"][0]
+        self.remember(native, job_id, request.title)
+        return print_job_response(job_body(job_id, values, request.title))
+
+    @message("printer/get-job")
+    async def get_job(self, native, msg):
+        self.check_print_allowed()
+        job_id = self.own_job(native, body_of(msg))
+        printer = await self.find(native)
+        try:
+            values = await self.call(ipp.get_job_attributes, printer.host, printer.port, printer.path, self.timeout, job_id)
+        except IppError as e:
+            raise job_error(printer, e, "", effect=False) from None
+        return print_job_response(job_body(job_id, values, self.jobs.get((native, job_id))))
+
+    @message("printer/cancel-job")
+    async def cancel_job(self, native, msg):
+        self.check_print_allowed()
+        job_id = self.own_job(native, body_of(msg))
+        printer = await self.find(native)
+        try:
+            await self.call(ipp.cancel_job, printer.host, printer.port, printer.path, self.timeout, job_id)
+        except IppError as e:
+            raise job_error(printer, e, "canceled it", effect=True) from None
 
 
 if __name__ == "__main__":

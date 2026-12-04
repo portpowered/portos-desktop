@@ -1,9 +1,12 @@
-"""A minimal IPP/1.1 encoder and decoder (RFC 8010) and the one request the
-plugin sends: Get-Printer-Attributes (RFC 8011 section 4.2.5), over HTTP
-POST with ``Content-Type: application/ipp``. Standard library only.
+"""A minimal IPP/1.1 encoder and decoder (RFC 8010) and the requests the
+plugin sends over HTTP POST with ``Content-Type: application/ipp``.
+Standard library only.
 
-The plugin only reads. It never sends a job, a cancel or an
-administrative operation.
+- Get-Printer-Attributes (RFC 8011 section 4.2.5) to read the printer.
+- Validate-Job, Print-Job, Get-Job-Attributes and Cancel-Job (sections
+  4.2.3, 4.2.1, 4.3.4 and 4.3.3), only when the instance allows printing.
+  Cancel-Job and Get-Job-Attributes are sent only for jobs this plugin
+  submitted.
 
 Usage: ``python ipp.py ipp://host:631/ipp/print`` prints what the printer
 reports about itself and its supplies.
@@ -17,7 +20,18 @@ import time
 import urllib.parse
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+PRINT_JOB = 0x0002
+VALIDATE_JOB = 0x0004
+CANCEL_JOB = 0x0008
+GET_JOB_ATTRIBUTES = 0x0009
 GET_PRINTER_ATTRIBUTES = 0x000B
+OPERATION_NAMES = {
+    PRINT_JOB: "Print-Job",
+    VALIDATE_JOB: "Validate-Job",
+    CANCEL_JOB: "Cancel-Job",
+    GET_JOB_ATTRIBUTES: "Get-Job-Attributes",
+    GET_PRINTER_ATTRIBUTES: "Get-Printer-Attributes",
+}
 DEFAULT_PORT = 631
 MAX_RESPONSE_BYTES = 1024 * 1024
 
@@ -74,6 +88,21 @@ REQUESTED = [
     "marker-low-levels",
 ]
 
+# What the plugin needs to know before it prints.
+PRINT_CAPABILITIES = [
+    "document-format-supported",
+    "media-default",
+    "media-supported",
+    "sides-supported",
+    "print-color-mode-supported",
+    "copies-supported",
+    "pwg-raster-document-resolution-supported",
+    "pwg-raster-document-type-supported",
+]
+
+# The job attributes the plugin reads back.
+JOB_REQUESTED = ["job-id", "job-state", "job-state-reasons", "job-name", "job-impressions-completed"]
+
 # Status codes worth a name in a message (RFC 8011 section B).
 STATUS_NAMES = {
     0x0000: "successful-ok",
@@ -86,12 +115,16 @@ STATUS_NAMES = {
     0x0404: "client-error-not-possible",
     0x0405: "client-error-timeout",
     0x0406: "client-error-not-found",
+    0x0407: "client-error-gone",
+    0x0408: "client-error-request-entity-too-large",
+    0x040A: "client-error-document-format-not-supported",
     0x040B: "client-error-attributes-or-values-not-supported",
     0x0500: "server-error-internal-error",
     0x0501: "server-error-operation-not-supported",
     0x0502: "server-error-service-unavailable",
     0x0503: "server-error-version-not-supported",
     0x0505: "server-error-temporary-error",
+    0x0506: "server-error-not-accepting-jobs",
     0x0507: "server-error-busy",
 }
 
@@ -104,14 +137,29 @@ class IppError(Exception):
     ``status`` is the IPP status code when the printer answered with one
     other than successful-ok; ``http_status`` the HTTP status when it did
     not answer with 200; ``unreachable`` is true when it could not be
-    reached at all (no connection, a timeout, a dropped connection)."""
+    reached at all (no connection, a timeout, a dropped connection).
 
-    def __init__(self, message: str, status: Optional[int] = None, http_status: Optional[int] = None, unreachable: bool = False) -> None:
+    ``sent`` is true when the request may have reached the printer and it
+    gave no answer that says what it did: for Print-Job or Cancel-Job the
+    outcome is then unknown. ``unsupported`` names the attributes the
+    printer listed as unsupported, when it did."""
+
+    def __init__(
+        self,
+        message: str,
+        status: Optional[int] = None,
+        http_status: Optional[int] = None,
+        unreachable: bool = False,
+        sent: bool = False,
+        unsupported: Optional[List[str]] = None,
+    ) -> None:
         super().__init__(message)
         self.message = message
         self.status = status
         self.http_status = http_status
         self.unreachable = unreachable
+        self.sent = sent
+        self.unsupported = unsupported or []
 
 
 class Attribute:
@@ -192,6 +240,36 @@ def get_printer_attributes_request(printer_uri: str, request_id: int, requested:
         (KEYWORD, "requested-attributes", list(requested)),
     ]
     return encode(GET_PRINTER_ATTRIBUTES, request_id, [(OPERATION_ATTRIBUTES, operation)])
+
+
+JobAttributes = Sequence[Tuple[int, str, Sequence[Any]]]
+
+
+def _operation(printer_uri: str) -> List[Tuple[int, str, Sequence[Any]]]:
+    return [
+        (CHARSET, "attributes-charset", ["utf-8"]),
+        (NATURAL_LANGUAGE, "attributes-natural-language", ["en"]),
+        (URI, "printer-uri", [printer_uri]),
+        (NAME, "requesting-user-name", ["portos"]),
+    ]
+
+
+def job_request(code: int, printer_uri: str, request_id: int, document_format: str, title: str, job: JobAttributes) -> bytes:
+    """A Validate-Job or Print-Job request, without the document (for
+    Print-Job the document follows the request)."""
+    operation = _operation(printer_uri) + [(NAME, "job-name", [title]), (MIME_MEDIA_TYPE, "document-format", [document_format])]
+    groups: List[Tuple[int, Sequence[Tuple[int, str, Sequence[Any]]]]] = [(OPERATION_ATTRIBUTES, operation)]
+    if job:
+        groups.append((JOB_ATTRIBUTES, list(job)))
+    return encode(code, request_id, groups)
+
+
+def job_id_request(code: int, printer_uri: str, request_id: int, job_id: int) -> bytes:
+    """A Get-Job-Attributes or Cancel-Job request for one job."""
+    operation = _operation(printer_uri) + [(INTEGER, "job-id", [job_id])]
+    if code == GET_JOB_ATTRIBUTES:
+        operation.append((KEYWORD, "requested-attributes", JOB_REQUESTED))
+    return encode(code, request_id, [(OPERATION_ATTRIBUTES, operation)])
 
 
 # --- Decoding ---------------------------------------------------------------
@@ -316,46 +394,100 @@ def printer_uri(host: str, port: int, path: str) -> str:
     return f"ipp://{shown}:{port}/{path.lstrip('/')}"
 
 
-def get_printer_attributes(host: str, port: int, path: str, timeout: float) -> Dict[str, List[Any]]:
-    """Reads the printer's attributes. Returns {name: [values]} from the
-    printer group; raises IppError."""
-    request_id = next(_request_ids) & 0x7FFFFFFF or 1
-    body = get_printer_attributes_request(printer_uri(host, port, path), request_id)
+def exchange(host: str, port: int, path: str, code: int, body: bytes, timeout: float) -> Message:
+    """Sends one request (``body``, with its request ID) and returns the
+    printer's answer when it is successful-ok or one of its variants;
+    raises IppError otherwise. ``IppError.sent`` is true when the request
+    may have reached the printer but no answer says what it did."""
+    (request_id,) = struct.unpack("!I", body[4:8])
+    operation = OPERATION_NAMES.get(code, f"operation 0x{code:04X}")
     deadline = time.monotonic() + timeout
     conn = http.client.HTTPConnection(host, port, timeout=timeout)
     try:
         try:
+            conn.connect()
+        except OSError as e:
+            raise IppError(f"cannot reach the printer at {host}:{port}: {e or type(e).__name__}", unreachable=True) from None
+        try:
             conn.request("POST", "/" + path.lstrip("/"), body=body, headers={"Content-Type": "application/ipp", "Accept": "application/ipp"})
             response = conn.getresponse()
             if response.status != 200:
-                raise IppError(f"the printer answered HTTP {response.status} {response.reason}", http_status=response.status)
+                raise IppError(f"the printer answered {operation} with HTTP {response.status} {response.reason}", http_status=response.status)
             length = response.getheader("Content-Length")
             if length is not None and length.isdigit() and int(length) > MAX_RESPONSE_BYTES:
-                raise IppError(f"the printer's answer is larger than {MAX_RESPONSE_BYTES} bytes")
+                raise IppError(f"the printer's answer is larger than {MAX_RESPONSE_BYTES} bytes", sent=True)
             data = b""
             while True:
                 if time.monotonic() > deadline:
-                    raise IppError("the printer did not finish answering in time", unreachable=True)
+                    raise IppError("the printer did not finish answering in time", unreachable=True, sent=True)
                 chunk = response.read(65536)
                 if not chunk:
                     break
                 data += chunk
                 if len(data) > MAX_RESPONSE_BYTES:
-                    raise IppError(f"the printer's answer is larger than {MAX_RESPONSE_BYTES} bytes")
+                    raise IppError(f"the printer's answer is larger than {MAX_RESPONSE_BYTES} bytes", sent=True)
         except (OSError, http.client.HTTPException) as e:
-            raise IppError(f"cannot reach the printer at {host}:{port}: {e or type(e).__name__}", unreachable=True) from None
+            raise IppError(f"the connection to the printer at {host}:{port} failed: {e or type(e).__name__}", unreachable=True, sent=True) from None
     finally:
         conn.close()
     try:
         message = decode(data)
     except ValueError as e:
-        raise IppError(f"the printer's answer is not valid IPP: {e}") from None
+        raise IppError(f"the printer's answer is not valid IPP: {e}", sent=True) from None
     if message.request_id != request_id:
-        raise IppError("the printer answered another request")
+        raise IppError("the printer answered another request", sent=True)
     if message.code > 0x00FF:
         name = STATUS_NAMES.get(message.code, "an error")
-        raise IppError(f"the printer refused Get-Printer-Attributes: {name} (0x{message.code:04X})", status=message.code)
-    return message.values(PRINTER_ATTRIBUTES)
+        unsupported = sorted(message.group(UNSUPPORTED_ATTRIBUTES))
+        detail = f" (unsupported: {', '.join(unsupported)})" if unsupported else ""
+        raise IppError(f"the printer refused {operation}: {name} (0x{message.code:04X}){detail}", status=message.code, unsupported=unsupported)
+    return message
+
+
+def _next_request_id() -> int:
+    return next(_request_ids) & 0x7FFFFFFF or 1
+
+
+def get_printer_attributes(host: str, port: int, path: str, timeout: float, requested: Sequence[str] = REQUESTED) -> Dict[str, List[Any]]:
+    """Reads the printer's attributes. Returns {name: [values]} from the
+    printer group; raises IppError."""
+    body = get_printer_attributes_request(printer_uri(host, port, path), _next_request_id(), requested)
+    return exchange(host, port, path, GET_PRINTER_ATTRIBUTES, body, timeout).values(PRINTER_ATTRIBUTES)
+
+
+def validate_job(host: str, port: int, path: str, timeout: float, document_format: str, title: str, job: JobAttributes) -> None:
+    """Asks the printer whether it would take this job, printing nothing.
+    Raises IppError when it would not, or would ignore or substitute any
+    attribute (status successful-ok-ignored-or-substituted-attributes)."""
+    body = job_request(VALIDATE_JOB, printer_uri(host, port, path), _next_request_id(), document_format, title, job)
+    message = exchange(host, port, path, VALIDATE_JOB, body, timeout)
+    if message.code != 0x0000:
+        name = STATUS_NAMES.get(message.code, "a warning")
+        unsupported = sorted(message.group(UNSUPPORTED_ATTRIBUTES))
+        detail = f" (unsupported: {', '.join(unsupported)})" if unsupported else ""
+        raise IppError(f"the printer would not print the job as asked: {name} (0x{message.code:04X}){detail}", status=message.code, unsupported=unsupported)
+
+
+def print_job(host: str, port: int, path: str, timeout: float, document_format: str, title: str, job: JobAttributes, document: bytes) -> Dict[str, List[Any]]:
+    """Sends a job with its document. Returns the job attributes the
+    printer answered with (job-id, job-state, ...); raises IppError, with
+    ``sent`` true when the job may have been taken."""
+    body = job_request(PRINT_JOB, printer_uri(host, port, path), _next_request_id(), document_format, title, job) + document
+    values = exchange(host, port, path, PRINT_JOB, body, timeout).values(JOB_ATTRIBUTES)
+    job_id = (values.get("job-id") or [None])[0]
+    if isinstance(job_id, bool) or not isinstance(job_id, int):
+        raise IppError("the printer took the job but gave no job-id", sent=True)
+    return values
+
+
+def get_job_attributes(host: str, port: int, path: str, timeout: float, job_id: int) -> Dict[str, List[Any]]:
+    body = job_id_request(GET_JOB_ATTRIBUTES, printer_uri(host, port, path), _next_request_id(), job_id)
+    return exchange(host, port, path, GET_JOB_ATTRIBUTES, body, timeout).values(JOB_ATTRIBUTES)
+
+
+def cancel_job(host: str, port: int, path: str, timeout: float, job_id: int) -> None:
+    body = job_id_request(CANCEL_JOB, printer_uri(host, port, path), _next_request_id(), job_id)
+    exchange(host, port, path, CANCEL_JOB, body, timeout)
 
 
 if __name__ == "__main__":

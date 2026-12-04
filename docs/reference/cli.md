@@ -401,9 +401,10 @@ Arguments:
 Options:
       --body <BODY>              Message body as JSON
       --home <DIR>               Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --body-file <PATH>         Read the message body as JSON from this file, for bodies too large for a command line
       --no-ephemeral             Fail instead of starting a temporary runtime when no daemon is running
-      --timeout-ms <TIMEOUT_MS>  Dispatch timeout in milliseconds
       --json                     Print machine-readable JSON
+      --timeout-ms <TIMEOUT_MS>  Dispatch timeout in milliseconds
   -h, --help                     Print help
 ```
 
