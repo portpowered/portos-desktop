@@ -320,7 +320,7 @@ These come from the [IPP printer plugin](../guides/ipp-printer.md#troubleshootin
 
 #### `PRINTING_DISABLED`
 
-Type `DENIED`. A `printer` message was sent to an instance without `allow_print = true` in its `[config]`. Nothing was sent to the printer. See [Print](../guides/ipp-printer.md#4-print).
+Type `DENIED`. `print-document` was sent to an instance without `allow_print = true` in its `[config]`. Nothing was sent to the printer; Port OS Cloud refuses it before it reaches this computer. See [Print](../guides/ipp-printer.md#4-print).
 
 #### `UNSUPPORTED_DOCUMENT_FORMAT`
 

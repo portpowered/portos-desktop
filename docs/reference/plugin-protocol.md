@@ -109,7 +109,7 @@ Each route:
 |---|---|---|
 | `nativeId` | string | The plugin's own stable ID for the device. The host builds the local route ID from it. |
 | `displayName` | string | The name people use for it, such as `Kitchen`. |
-| `interfaces` | list | The capability interfaces it supports, each `{name, version}`, such as `{"name": "port1/systems/zero/capability-interfaces/power", "version": "1.0"}`. |
+| `interfaces` | list | The capability interfaces it supports, each `{name, version}`, such as `{"name": "port1/systems/zero/capability-interfaces/power", "version": "1.0"}`. Optional on each: `messages`, the interface's inbound messages the route implements when only some (all when absent), and `configuration`, an object with the interface's configuration for the route, such as what a printer takes. Both are sent to Port OS Cloud with a published route. |
 | `availability` | string, optional | `ready` (the default), `degraded` or `unavailable`. |
 | `attributes` | object, optional | Current values, such as `{"power": "on"}`. |
 | `ontologicalTypes` | list of strings, optional | What kind of device it is, from the Port OS catalog's types, most specific first, such as `["TELEVISION"]`. Port OS Cloud uses it when the route is shared. |

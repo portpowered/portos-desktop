@@ -26,7 +26,7 @@ import sys
 import threading
 import time
 import traceback
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, Union
 
 __all__ = [
     "CAPABILITY_PREFIX",
@@ -124,10 +124,21 @@ def message(ref: str) -> Callable[[Callable[..., Awaitable[Any]]], Callable[...,
     return mark
 
 
+def _interface(name: str, spec: Union[str, Dict[str, Any]]) -> Dict[str, Any]:
+    if isinstance(spec, str):
+        return {"name": _namespace(name), "version": spec}
+    result: Dict[str, Any] = {"name": _namespace(name), "version": spec["version"]}
+    if spec.get("messages") is not None:
+        result["messages"] = list(spec["messages"])
+    if spec.get("configuration") is not None:
+        result["configuration"] = dict(spec["configuration"])
+    return result
+
+
 def route(
     native_id: str,
     display_name: str,
-    interfaces: Dict[str, str],
+    interfaces: Dict[str, Union[str, Dict[str, Any]]],
     attributes: Optional[Dict[str, Any]] = None,
     availability: str = "ready",
     ontological_types: Optional[List[str]] = None,
@@ -138,7 +149,10 @@ def route(
     """Builds a route for :meth:`Instance.enumerate_routes`.
 
     ``interfaces`` maps a capability interface (``"power"`` or a full
-    namespace) to its version (``"1.0"``). ``ontological_types`` says what
+    namespace) to its version (``"1.0"``), or to ``{"version", "messages",
+    "configuration"}``: ``messages`` lists the interface's inbound messages
+    the route implements when only some, and ``configuration`` is the
+    interface's configuration for the route. ``ontological_types`` says what
     kind of device it is, from the Port OS catalog (``["TELEVISION"]``),
     most specific first. ``manufacturer`` and ``model`` are what the device
     reports about itself; blank ones are left out. ``mac_addresses`` are the
@@ -148,7 +162,7 @@ def route(
     result: Dict[str, Any] = {
         "nativeId": native_id,
         "displayName": display_name,
-        "interfaces": [{"name": _namespace(name), "version": version} for name, version in interfaces.items()],
+        "interfaces": [_interface(name, spec) for name, spec in interfaces.items()],
         "availability": availability,
     }
     if attributes:

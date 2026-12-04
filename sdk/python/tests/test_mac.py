@@ -60,6 +60,19 @@ class RouteMacAddresses(unittest.TestCase):
         r = route("x", "X", {"power": "1.0"}, mac_addresses=["00-0e-58-A0-B1-C2", None, "00:00:00:00:00:00", "000e58a0b1c2", "00:1a:11:00:00:75"])
         self.assertEqual(r["macAddresses"], ["00:0e:58:a0:b1:c2", "00:1a:11:00:00:75"])
 
+    def test_an_interface_can_name_some_messages_and_a_configuration(self):
+        r = route("x", "X", {"power": "1.0", "printer": {"version": "1.0", "messages": ("get-job",), "configuration": {"supportedSides": ["ONE_SIDED"]}}})
+        self.assertEqual(r["interfaces"][0], {"name": "port1/systems/zero/capability-interfaces/power", "version": "1.0"})
+        self.assertEqual(
+            r["interfaces"][1],
+            {
+                "name": "port1/systems/zero/capability-interfaces/printer",
+                "version": "1.0",
+                "messages": ["get-job"],
+                "configuration": {"supportedSides": ["ONE_SIDED"]},
+            },
+        )
+
     def test_no_field_without_a_hardware_address(self):
         self.assertNotIn("macAddresses", route("x", "X", {"power": "1.0"}, mac_addresses=["09:00:00:00:00:71"]))
         self.assertNotIn("macAddresses", route("x", "X", {"power": "1.0"}))

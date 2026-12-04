@@ -560,15 +560,16 @@ const PROFILES: [Profile; 3] = [
         types: &["SPEAKER", "TELEVISION", "STREAMING_DEVICE", "MUSIC_SYSTEM", "SCREEN"],
         interfaces: &["speaker", "media-player", "connectivity"],
     },
-    Profile { id: "printer", types: &["PRINTER"], interfaces: &["connectivity"] },
+    Profile { id: "printer", types: &["PRINTER"], interfaces: &["printer", "connectivity"] },
 ];
 
 /// A shared route as Port OS Cloud's route discovery takes it, or `None`
 /// when no profile fits it. The profile comes from the route's ontological
 /// types, or else from its interfaces; only the profile's interfaces are
-/// declared. They list no messages or attributes: Port OS Cloud then
-/// admits all the profile has for them, where a list would restrict the
-/// route to exactly that list.
+/// declared. They list no attributes, and messages only when the route
+/// implements some of an interface's: Port OS Cloud then admits all the
+/// profile has, where a list restricts the route to exactly that list. An
+/// interface's configuration, such as what a printer accepts, goes along.
 fn declaration(route: &Route) -> Option<Value> {
     let bare: Vec<&str> = route.interfaces.iter().filter_map(|i| i.name.strip_prefix(CAPABILITY_PREFIX)).collect();
     let profile = PROFILES
@@ -579,7 +580,16 @@ fn declaration(route: &Route) -> Option<Value> {
         .interfaces
         .iter()
         .filter(|i| i.name.strip_prefix(CAPABILITY_PREFIX).is_some_and(|n| profile.interfaces.contains(&n)))
-        .map(|i| json!({"name": i.name, "version": i.version}))
+        .map(|i| {
+            let mut declared = json!({"name": i.name, "version": i.version});
+            if let Some(messages) = &i.messages {
+                declared["messages"] = json!(messages);
+            }
+            if let Some(configuration) = &i.configuration {
+                declared["configuration"] = Value::Object(configuration.clone());
+            }
+            declared
+        })
         .collect();
     if interfaces.is_empty() {
         return None;
@@ -684,7 +694,11 @@ mod tests {
             display_name: "Living Room TV".into(),
             interfaces: interfaces
                 .iter()
-                .map(|i| portos_domain::InterfaceRef { name: format!("{CAPABILITY_PREFIX}{i}"), version: "1.0".into() })
+                .map(|i| portos_domain::InterfaceRef {
+                    name: format!("{CAPABILITY_PREFIX}{i}"),
+                    version: "1.0".into(),
+                    ..Default::default()
+                })
                 .collect(),
             availability: portos_domain::Availability::Ready,
             attributes: serde_json::from_value(attributes).unwrap(),
@@ -734,6 +748,23 @@ mod tests {
         let printer = declaration(&route(&["PRINTER"], &["connectivity"], json!({}))).unwrap();
         assert_eq!((printer["pluginProfileId"].as_str(), &printer["ontologicalTypes"]), (Some("printer"), &json!(["PRINTER"])));
         assert_eq!(printer["interfaces"], json!([{"name": format!("{CAPABILITY_PREFIX}connectivity"), "version": "1.0"}]));
+
+        // A printer that may not print: some of its messages, and what it accepts.
+        let mut printer = route(&["PRINTER"], &["printer", "connectivity"], json!({}));
+        printer.interfaces[0].messages = Some(vec!["get-job".into(), "cancel-job".into()]);
+        printer.interfaces[0].configuration = serde_json::from_value(json!({"supportedDocumentTypes": ["image/jpeg"]})).unwrap();
+        assert_eq!(
+            declaration(&printer).unwrap()["interfaces"],
+            json!([
+                {
+                    "name": format!("{CAPABILITY_PREFIX}printer"),
+                    "version": "1.0",
+                    "messages": ["get-job", "cancel-job"],
+                    "configuration": {"supportedDocumentTypes": ["image/jpeg"]},
+                },
+                {"name": format!("{CAPABILITY_PREFIX}connectivity"), "version": "1.0"},
+            ])
+        );
 
         // A light fits no profile yet.
         assert!(declaration(&route(&["LIGHT"], &["power", "brightness"], json!({}))).is_none());

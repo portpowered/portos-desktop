@@ -80,22 +80,24 @@ Without a daemon, each command starts the plugin, finds the printers, reads them
 | Interface | Messages | Attributes |
 |---|---|---|
 | `connectivity` | none | `reachability` (`OK` or `UNREACHABLE`) |
-
-The other attributes are the plugin's own:
+| `printer` | `get-job` and `cancel-job`; with `allow_print`, also `print-document` (see [Print](#4-print)) | `printer-state`, `supplies` |
 
 | Attribute | Meaning |
 |---|---|
-| `printer-state` | `idle`, `processing` (printing) or `stopped`. |
-| `state-reasons` | The printer's reasons for its state, as IPP keywords such as `toner-low-warning`, `media-empty-error` or `media-jam-error`. Empty when there is nothing to report. |
-| `state-message` | The printer's own description of its state, if it gives one, such as `Paper jam in tray 2`. |
-| `accepting-jobs` | Whether the printer accepts new jobs. |
-| `location` | Where the printer is, as set on the printer. |
-| `supplies` | One entry per toner or ink cartridge, drum or waste container: `name`, `color` (such as `#00FFFF`), `type` (such as `toner` or `ink-cartridge`), `levelPercent`, and `low`. |
+| `printer-state` | `value`: `IDLE`, `PROCESSING` (printing) or `STOPPED`. `acceptingJobs`: whether the printer takes new jobs. `reasons`: what needs attention, such as `MEDIA_EMPTY`, `MEDIA_JAM`, `MARKER_SUPPLY_LOW` (toner or ink is low) or `COVER_OPEN`, and `OTHER` for anything else; empty when nothing does. |
+| `supplies` | `items`, one per toner or ink cartridge, drum or waste container: `name`, `type` (`TONER`, `INK`, `DRUM`, `WASTE`, `RIBBON` or `OTHER`), `color` (such as `#00FFFF`) and `levelPercent`. A level the printer does not report is left out; many say only that some is left. |
 
-- `levelPercent` is `null` when the printer does not say how full a supply is. Many say only that some is left.
-- `low` is `true` when the level is at or below the printer's own low mark (`marker-low-levels`).
+The other attributes are the plugin's own, and stay on this computer:
+
+| Attribute | Meaning |
+|---|---|
+| `state-reasons` | The printer's own reasons for its state, as IPP keywords such as `toner-low-warning`, `media-empty-error` or `media-jam-error`. Empty when there is nothing to report. |
+| `state-message` | The printer's own description of its state, if it gives one, such as `Paper jam in tray 2`. |
+| `location` | Where the printer is, as set on the printer. |
+
 - Each printer says what it is: its make and model (`printer-make-and-model`) become the route's manufacturer and model, and its kind is `PRINTER`.
-- When the instance is published, a printer is declared to Port OS Cloud in the `printer` profile with only its `reachability`. Port OS Cloud has no interface for printer status yet, so the other attributes stay on this computer.
+- The `printer` interface also says what the printer takes, from its own answers: document types (`image/jpeg`, `image/png` and `application/pdf` where it can print them), sides, color modes (`COLOR`, `MONOCHROME`) and paper sizes.
+- When the instance is published, a printer is declared to Port OS Cloud in the `printer` profile with `connectivity` and `printer`, so Port OS Cloud sees its state and supplies, and can print with `allow_print`.
 
 A printer's ID comes from its UUID, for example `printers/2c1a4f9e-0b7d-4e33-9a51-6d2f0c8e7b10`. It stays the same when the printer gets a new IP address. A printer that reports no UUID is named by its address and port instead. A printer that stops answering is listed as `unavailable` with `reachability` `UNREACHABLE`; a printer that answered once stays listed until the daemon restarts, because mDNS answers are easily lost on Wi-Fi.
 
@@ -117,25 +119,25 @@ version = "0.1.0"
 allow_print = true
 ```
 
-Anyone who can send this computer's devices a command can then print: you, a daemon's local clients, and AI tools you gave `portos mcp`. Port OS Cloud cannot print yet, because it has no printer interface.
+Anyone who can send this computer's devices a command can then print: you, a daemon's local clients, AI tools you gave `portos mcp`, and, when the instance is published, Port OS Cloud.
 
-The printers then gain the `printer` interface:
+The printers' `printer` interface then has `print-document` too:
 
 | Message | Body | Reply |
 |---|---|---|
-| `print-document` | `document` (required): `{data, mimeType}`, the document in base64. Optional: `title`, `copies` (1 to 99), `sides` (`ONE_SIDED`, `TWO_SIDED_LONG_EDGE` or `TWO_SIDED_SHORT_EDGE`), `colorMode` (`AUTO`, `COLOR` or `MONOCHROME`) and `media`, a PWG media name such as `na_letter_8.5x11in` or `iso_a4_210x297mm`. | `print-job` |
-| `get-job` | `jobId` | `print-job` |
-| `cancel-job` | `jobId` | none |
+| `print-document` | `document` (required): `{data, mimeType}`, the document in base64. Optional: `title`, `copies` (1 to 99), `sides` (`ONE_SIDED`, `TWO_SIDED_LONG_EDGE` or `TWO_SIDED_SHORT_EDGE`), `colorMode` (`AUTO`, `COLOR` or `MONOCHROME`) and `media`, a PWG media name such as `na_letter_8.5x11in` or `iso_a4_210x297mm`. | `print-document-response` |
+| `get-job` | `jobId` | `get-job-response` |
+| `cancel-job` | `jobId` | `cancel-job-response` |
 
-A `print-job` reply has the `jobId`, its `state` (`PENDING`, `HELD`, `PROCESSING`, `STOPPED`, `CANCELED`, `ABORTED` or `COMPLETED`), the printer's `stateReasons`, the `title`, and `pagesCompleted` when the printer counts pages. A completed `print-document` means the printer accepted the job, not that the paper is out yet: follow it with `get-job`.
+Each reply has the `job`: its `jobId` (a string, such as `"101"`), its `state` (`PENDING`, `HELD`, `PROCESSING`, `STOPPED`, `CANCELED`, `ABORTED` or `COMPLETED`), and `pagesCompleted` when the printer counts pages. After `cancel-job` the state reads `CANCELED` once the printer has stopped the job. A completed `print-document` means the printer accepted the job, not that the paper is out yet: follow it with `get-job`.
 
 What it prints:
 
 - **The printer's own formats, as they are.** Most driverless printers take JPEG (`image/jpeg`); some also take PDF. The error for a format the printer lacks lists what it takes.
 - **PNG** (`image/png`), drawn by the plugin as a PWG raster page, which every IPP Everywhere printer takes. The image is scaled to fit the page inside a quarter-inch margin and centered, and transparent parts are left white. In `MONOCHROME` the page is drawn in gray. Each copy is drawn as a page of its own on its own sheet, because many printers ignore `copies` for raster, so `sides` has no effect on a PNG.
-- **At most 512 KiB** per document, because it travels inline in one message. Sending a URL instead is not supported yet.
+- **At most 512 KiB** per document, because it travels inline in one message, also when Port OS Cloud sends it. Sending a URL instead is not supported yet.
 
-Each job is first checked with IPP Validate-Job, which prints nothing. If the printer would refuse it or ignore part of it, such as two-sided printing on a printer without a duplexer, nothing is printed and the error says what it lacks. `get-job` and `cancel-job` work only on jobs this instance sent to that printer since the daemon started, so other people's jobs are left alone.
+Each job is first checked with IPP Validate-Job, which prints nothing. If the printer would refuse it or ignore part of it, such as two-sided printing on a printer without a duplexer, nothing is printed and the error says what it lacks. `get-job` and `cancel-job` work only on jobs this instance sent to that printer since the daemon started, so other people's jobs are left alone. Without `allow_print` there are none.
 
 For example, to print a photo from the command line, put the body in a file and pass it with `--body-file`, because an image is too large for a command line:
 
@@ -143,7 +145,7 @@ For example, to print a photo from the command line, put the body in a file and 
 $data = [Convert]::ToBase64String([IO.File]::ReadAllBytes("photo.jpg"))
 @{ document = @{ data = $data; mimeType = "image/jpeg" }; title = "Photo"; colorMode = "MONOCHROME" } | ConvertTo-Json | Set-Content print.json
 portos devices control "Office Printer" printer print-document --body-file print.json --json
-portos devices control "Office Printer" printer get-job --body '{"jobId": 101}'
+portos devices control "Office Printer" printer get-job --body '{"jobId": "101"}'
 ```
 
 On macOS or Linux:
@@ -173,6 +175,7 @@ The plugin's errors have type [`UNAVAILABLE`](../reference/errors.md#unavailable
 ## Limits
 
 - Read only unless `allow_print` is set. Even then, it cannot pause the printer, reset counters, or list or cancel jobs it did not send.
+- `printer-state` reasons are mapped from IPP; ones the interface has no name for, such as an overheated fuser, read `OTHER`. `state-reasons` keeps the printer's own keywords.
 - It prints only formats the printer takes itself, and PNG. A PDF prints only on a printer that takes PDF; Word and other documents do not print at all.
 - One document per job, at most 512 KiB, sent inline. A PNG is drawn as one page per copy of at most 6 million pixels, all copies together at most 64 MiB of raster, and an interlaced PNG is refused.
 - The jobs it sent are remembered only until the daemon restarts.

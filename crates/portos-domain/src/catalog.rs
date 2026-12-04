@@ -89,6 +89,8 @@ pub const ATTRIBUTES: &[(&str, &str)] = &[
     ("power", "power"),
     ("power-level", "power-level"),
     ("pressure-sensor", "measured-value"),
+    ("printer", "printer-state"),
+    ("printer", "supplies"),
     ("pump-configuration-and-control", "capacity"),
     ("pump-configuration-and-control", "pump-mode"),
     ("pump-configuration-and-control", "pump-status"),

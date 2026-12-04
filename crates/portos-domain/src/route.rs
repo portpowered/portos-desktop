@@ -2,10 +2,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 /// An interface a route implements, by canonical name and version.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InterfaceRef {
     pub name: String,
     pub version: String,
+    /// The interface's inbound messages the route implements, when only
+    /// some of them; `None` for all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub messages: Option<Vec<String>>,
+    /// The interface's configuration for this route, such as what a printer
+    /// accepts, as the interface defines it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub configuration: Option<Map<String, Value>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

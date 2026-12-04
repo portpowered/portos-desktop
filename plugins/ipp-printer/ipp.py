@@ -86,6 +86,11 @@ REQUESTED = [
     "marker-colors",
     "marker-types",
     "marker-low-levels",
+    # What it accepts, for the printer interface's configuration.
+    "document-format-supported",
+    "sides-supported",
+    "print-color-mode-supported",
+    "media-supported",
 ]
 
 # What the plugin needs to know before it prints.

@@ -448,8 +448,33 @@ class WorkerFunctionTests(unittest.TestCase):
                 "marker-types": ["toner", "toner", "toner", "toner", "waste-toner"],
             }
         )
-        self.assertEqual([(s["levelPercent"], s["low"]) for s in supplies], [(10, True), (None, False), (None, False), (None, False), (None, False)])
-        self.assertEqual(supplies[4], {"name": "Waste", "color": None, "type": "waste-toner", "levelPercent": None, "low": False})
+        self.assertEqual([s.get("levelPercent") for s in supplies], [10, None, None, None, None])
+        self.assertEqual(supplies[0], {"name": "K", "type": "TONER", "color": "#000000", "levelPercent": 10})
+        self.assertEqual(supplies[4], {"name": "Waste", "type": "WASTE"}, "no color, no level")
+        self.assertEqual(
+            [worker.supply_type(k) for k in ("ink-cartridge", "opc", "ink-ribbon", "fuser", None)], ["INK", "DRUM", "RIBBON", "OTHER", "OTHER"]
+        )
+        self.assertEqual(
+            worker.reasons(["toner-low-warning", "media-jam-error", "media-needed", "door-open-error", "fuser-over-temp-warning", "cover-open-report", "toner-low"]),
+            ["MARKER_SUPPLY_LOW", "MEDIA_JAM", "MEDIA_EMPTY", "COVER_OPEN", "OTHER"],
+        )
+        self.assertEqual(
+            worker.configuration(
+                {
+                    "document-format-supported": ["application/octet-stream", "image/jpeg", "image/pwg-raster", "application/pdf"],
+                    "sides-supported": ["one-sided"],
+                    "print-color-mode-supported": ["auto", "monochrome"],
+                    "media-supported": ["na_letter_8.5x11in", "custom_min_76.2x127mm", "iso_a4_210x297mm", "na_letter_8.5x11in", "roll_max_8x100in_x"],
+                }
+            ),
+            {
+                "supportedDocumentTypes": ["image/jpeg", "image/png", "application/pdf"],
+                "supportedSides": ["ONE_SIDED"],
+                "supportedColorModes": ["MONOCHROME"],
+                "supportedMedia": ["na_letter_8.5x11in", "iso_a4_210x297mm"],
+            },
+        )
+        self.assertEqual(worker.configuration({"document-format-supported": ["application/postscript"]}), {}, "nothing it can send")
 
     def test_print_bodies_are_checked_before_anything_is_sent(self):
         worker = load_worker()
@@ -504,11 +529,27 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(result.get("result"), {}, result)
         return w
 
-    def test_a_printer_becomes_a_read_only_connectivity_route(self):
+    def test_a_printer_becomes_a_read_only_route(self):
         printer = self.printer()
         w = self.started(printer)
         route = w.routes()[NATIVE]
-        self.assertEqual([i["name"] for i in route["interfaces"]], [PREFIX + "connectivity"])
+        self.assertEqual(
+            route["interfaces"],
+            [
+                {"name": PREFIX + "connectivity", "version": "1.0"},
+                {
+                    "name": PREFIX + "printer",
+                    "version": "1.0",
+                    "messages": ["get-job", "cancel-job"],
+                    "configuration": {
+                        "supportedDocumentTypes": ["image/jpeg", "image/png"],
+                        "supportedSides": ["ONE_SIDED", "TWO_SIDED_LONG_EDGE", "TWO_SIDED_SHORT_EDGE"],
+                        "supportedColorModes": ["COLOR", "MONOCHROME"],
+                        "supportedMedia": ["na_letter_8.5x11in", "iso_a4_210x297mm"],
+                    },
+                },
+            ],
+        )
         self.assertEqual(route["displayName"], "Office Printer")
         self.assertEqual((route["manufacturer"], route["model"]), ("Acme", "LaserWriter 9000 series"))
         self.assertEqual(route["ontologicalTypes"], ["PRINTER"])
@@ -517,15 +558,14 @@ class WorkerTests(unittest.TestCase):
             route["attributes"],
             {
                 "reachability": {"value": "OK"},
-                "printer-state": {"value": "idle"},
+                "printer-state": {"value": "IDLE", "acceptingJobs": True, "reasons": []},
                 "state-reasons": {"value": []},
                 "state-message": {"value": ""},
-                "accepting-jobs": {"value": True},
                 "location": {"value": "Second floor"},
                 "supplies": {
-                    "value": [
-                        {"name": "Black Toner", "color": "#000000", "type": "toner", "levelPercent": 80, "low": False},
-                        {"name": "Cyan Toner", "color": "#00FFFF", "type": "toner", "levelPercent": 5, "low": True},
+                    "items": [
+                        {"name": "Black Toner", "color": "#000000", "type": "TONER", "levelPercent": 80},
+                        {"name": "Cyan Toner", "color": "#00FFFF", "type": "TONER", "levelPercent": 5},
                     ]
                 },
             },
@@ -542,7 +582,7 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(error(reply)[0], "UNSUPPORTED")
         self.assertEqual(set(printer.operations()), {GET_PRINTER_ATTRIBUTES})
 
-    def test_unknown_levels_have_no_percentage_and_low_follows_the_printers_mark(self):
+    def test_unknown_levels_have_no_percentage(self):
         printer = self.printer(
             markers=[
                 ("Black", 10, 10, "#000000", "toner"),
@@ -558,12 +598,15 @@ class WorkerTests(unittest.TestCase):
         w = self.started(printer)
         attrs = w.query(NATIVE)["result"]["attributes"]
         self.assertEqual(
-            [(s["name"], s["levelPercent"], s["low"]) for s in attrs["supplies"]["value"]],
-            [("Black", 10, True), ("Cyan", None, False), ("Magenta", None, False), ("Yellow", None, False), ("Drum", 11, False)],
+            [(s["name"], s.get("levelPercent")) for s in attrs["supplies"]["items"]],
+            [("Black", 10), ("Cyan", None), ("Magenta", None), ("Yellow", None), ("Drum", 11)],
         )
-        self.assertIsNone(attrs["supplies"]["value"][4]["color"])
+        self.assertEqual(attrs["supplies"]["items"][4], {"name": "Drum", "type": "DRUM", "levelPercent": 11})
         self.assertEqual(attrs["state-reasons"], {"value": ["toner-low-warning"]})
-        self.assertEqual((attrs["printer-state"], attrs["state-message"]), ({"value": "processing"}, {"value": "Printing page 2"}))
+        self.assertEqual(
+            (attrs["printer-state"], attrs["state-message"]),
+            ({"value": "PROCESSING", "acceptingJobs": True, "reasons": ["MARKER_SUPPLY_LOW"]}, {"value": "Printing page 2"}),
+        )
 
     def test_query_reads_the_printer_again(self):
         printer = self.printer()
@@ -571,21 +614,23 @@ class WorkerTests(unittest.TestCase):
         reads = len(printer.requests)
         printer.state, printer.accepting = 5, False
         attrs = w.query(NATIVE)["result"]["attributes"]
-        self.assertEqual((attrs["printer-state"], attrs["accepting-jobs"]), ({"value": "stopped"}, {"value": False}))
+        stopped = {"value": "STOPPED", "acceptingJobs": False, "reasons": []}
+        self.assertEqual(attrs["printer-state"], stopped)
         self.assertEqual(len(printer.requests), reads + 1)
         published = w.notification("attributes/changed")["params"]
-        self.assertEqual((published["nativeId"], published["attributes"]["printer-state"]), (NATIVE, {"value": "stopped"}))
+        self.assertEqual((published["nativeId"], published["attributes"]["printer-state"]), (NATIVE, stopped))
 
     def test_changes_are_published_while_polling(self):
         printer = self.printer()
         w = self.started(printer, poll_interval_ms=100)
         printer.state, printer.reasons = 4, ["media-empty-warning"]
-        changed = w.notification("attributes/changed", lambda p: p["attributes"].get("printer-state") == {"value": "processing"})["params"]
+        changed = w.notification("attributes/changed", lambda p: p["attributes"].get("printer-state", {}).get("value") == "PROCESSING")["params"]
         self.assertEqual((changed["nativeId"], changed["attributes"]["state-reasons"]), (NATIVE, {"value": ["media-empty-warning"]}))
+        self.assertEqual(changed["attributes"]["printer-state"]["reasons"], ["MEDIA_EMPTY"])
         printer.markers = [("Black Toner", 3, 10, "#000000", "toner")]
-        changed = w.notification("attributes/changed", lambda p: len(p["attributes"]["supplies"]["value"]) == 1)["params"]
+        changed = w.notification("attributes/changed", lambda p: len(p["attributes"]["supplies"]["items"]) == 1)["params"]
         self.assertGreater(changed["revision"], 1)
-        self.assertEqual(changed["attributes"]["supplies"]["value"][0]["low"], True)
+        self.assertEqual(changed["attributes"]["supplies"]["items"][0]["levelPercent"], 3)
 
     def test_an_unreachable_printer_is_unavailable(self):
         printer = self.printer()
@@ -629,9 +674,10 @@ class WorkerTests(unittest.TestCase):
     def test_printing_is_off_unless_the_instance_allows_it(self):
         printer = self.printer()
         w = self.started(printer)
-        self.assertEqual([i["name"] for i in w.routes()[NATIVE]["interfaces"]], [PREFIX + "connectivity"])
-        for name, body in (("print-document", {"document": {"data": b64(JPEG), "mimeType": "image/jpeg"}}), ("cancel-job", {"jobId": 1}), ("get-job", {"jobId": 1})):
-            self.assertEqual(error(dispatch(w, name, body)), ("DENIED", "PRINTING_DISABLED"), name)
+        self.assertEqual(w.routes()[NATIVE]["interfaces"][1]["messages"], ["get-job", "cancel-job"], "no print-document")
+        self.assertEqual(error(dispatch(w, "print-document", {"document": {"data": b64(JPEG), "mimeType": "image/jpeg"}})), ("DENIED", "PRINTING_DISABLED"))
+        for name in ("cancel-job", "get-job"):
+            self.assertEqual(error(dispatch(w, name, {"jobId": "1"})), ("NOT_FOUND", "UNKNOWN_JOB"), "it sent no jobs")
         self.assertEqual(set(printer.operations()), {GET_PRINTER_ATTRIBUTES}, "nothing but reads reached the printer")
         for value in ("yes", 1):
             self.assertEqual(error(Worker(self).start({"hosts": [printer.uri], "allow_print": value}))[0], "INVALID_CONFIG")
@@ -639,13 +685,13 @@ class WorkerTests(unittest.TestCase):
     def test_a_jpeg_is_validated_then_printed_as_it_is_and_its_job_followed_and_canceled(self):
         printer = self.printer()
         w = self.started(printer, allow_print=True)
-        self.assertEqual([i["name"] for i in w.routes()[NATIVE]["interfaces"]], [PREFIX + "connectivity", PREFIX + "printer"])
+        self.assertNotIn("messages", w.routes()[NATIVE]["interfaces"][1], "all of the printer interface's messages")
         body = {"document": {"data": b64(JPEG), "mimeType": "image/jpeg"}, "title": "Boarding pass", "copies": 2, "sides": "TWO_SIDED_LONG_EDGE", "colorMode": "MONOCHROME"}
         reply = dispatch(w, "print-document", body)
         self.assertEqual(reply["result"]["outcome"], "completed", reply)
         response = reply["result"]["response"]
-        self.assertEqual(response["header"], {"namespace": PREFIX + "printer", "name": "print-job", "version": "1.0"})
-        self.assertEqual(response["body"], {"jobId": 101, "state": "PENDING", "stateReasons": [], "title": "Boarding pass"})
+        self.assertEqual(response["header"], {"namespace": PREFIX + "printer", "name": "print-document-response", "version": "1.0"})
+        self.assertEqual(response["body"], {"job": {"jobId": "101", "state": "PENDING"}})
         ops = printer.operations()
         self.assertEqual(ops[-3:], [GET_PRINTER_ATTRIBUTES, VALIDATE_JOB, PRINT_JOB], "read what it takes, check, then print once")
         [(fmt, attrs, document)] = printer.documents
@@ -654,12 +700,14 @@ class WorkerTests(unittest.TestCase):
         self.assertNotIn("media", attrs, "a JPEG goes on the printer's default media")
 
         printer.jobs[101].update(state=5, pages=1)
-        job = dispatch(w, "get-job", {"jobId": 101})["result"]["response"]["body"]
-        self.assertEqual(job, {"jobId": 101, "state": "PROCESSING", "stateReasons": ["job-printing"], "title": "Boarding pass", "pagesCompleted": 1})
-        self.assertEqual(dispatch(w, "cancel-job", {"jobId": "101"})["result"], {"outcome": "completed"})
+        response = dispatch(w, "get-job", {"jobId": "101"})["result"]["response"]
+        self.assertEqual(response["header"]["name"], "get-job-response")
+        self.assertEqual(response["body"], {"job": {"jobId": "101", "state": "PROCESSING", "pagesCompleted": 1}})
+        response = dispatch(w, "cancel-job", {"jobId": "101"})["result"]["response"]
+        self.assertEqual((response["header"]["name"], response["body"]), ("cancel-job-response", {"job": {"jobId": "101", "state": "CANCELED", "pagesCompleted": 1}}))
         self.assertEqual(printer.jobs[101]["state"], 7)
-        self.assertEqual(error(dispatch(w, "cancel-job", {"jobId": 101})), ("CONFLICT", "IPP_STATUS_0404"), "already canceled")
-        self.assertEqual(dispatch(w, "get-job", {"jobId": 101})["result"]["response"]["body"]["state"], "CANCELED")
+        self.assertEqual(error(dispatch(w, "cancel-job", {"jobId": "101"})), ("CONFLICT", "IPP_STATUS_0404"), "already canceled")
+        self.assertEqual(dispatch(w, "get-job", {"jobId": 101})["result"]["response"]["body"]["job"]["state"], "CANCELED", "a number works too")
 
         # Only its own jobs: another job on the printer is left alone.
         printer.jobs[7] = {"state": 3, "name": "someone else's", "pages": 0}
@@ -675,7 +723,7 @@ class WorkerTests(unittest.TestCase):
         w = self.started(printer, allow_print=True)
         image = png(4, 2, 2, 8, [b"\xff\x00\x00" * 4, b"\x00\x00\xff" * 4], (4,))
         reply = dispatch(w, "print-document", {"document": {"data": b64(image), "mimeType": "image/png"}})
-        self.assertEqual(reply["result"]["response"]["body"]["jobId"], 101, reply)
+        self.assertEqual(reply["result"]["response"]["body"]["job"]["jobId"], "101", reply)
         [(fmt, attrs, document)] = printer.documents
         self.assertEqual((fmt, attrs["media"]), ("image/pwg-raster", ["na_letter_8.5x11in"]))
         [page] = read_pwg_raster(document)

@@ -48,7 +48,34 @@ from portos_sdk import (
 
 VERSION = "0.1.0"
 # printer-state (RFC 8011 section 5.4.11).
-STATES = {3: "idle", 4: "processing", 5: "stopped"}
+STATES = {3: "IDLE", 4: "PROCESSING", 5: "STOPPED"}
+# printer-state-reasons keywords (without -report, -warning or -error) as
+# the printer interface's reasons; any other is OTHER.
+REASONS = {
+    "media-empty": "MEDIA_EMPTY",
+    "media-needed": "MEDIA_EMPTY",
+    "media-low": "MEDIA_LOW",
+    "media-jam": "MEDIA_JAM",
+    "marker-supply-empty": "MARKER_SUPPLY_EMPTY",
+    "toner-empty": "MARKER_SUPPLY_EMPTY",
+    "marker-supply-low": "MARKER_SUPPLY_LOW",
+    "toner-low": "MARKER_SUPPLY_LOW",
+    "marker-waste-full": "MARKER_WASTE_FULL",
+    "cover-open": "COVER_OPEN",
+    "door-open": "COVER_OPEN",
+    "interlock-open": "COVER_OPEN",
+    "output-area-full": "OUTPUT_AREA_FULL",
+    "offline": "OFFLINE",
+    "shutdown": "OFFLINE",
+    "paused": "PAUSED",
+    "moving-to-paused": "PAUSED",
+}
+# The printer interface's document types, sides and color modes, from IPP.
+DOCUMENT_TYPES = ("image/jpeg", "image/png", "application/pdf")
+SIDES_NAMES = {"one-sided": "ONE_SIDED", "two-sided-long-edge": "TWO_SIDED_LONG_EDGE", "two-sided-short-edge": "TWO_SIDED_SHORT_EDGE"}
+COLOR_NAMES = {"color": "COLOR", "monochrome": "MONOCHROME"}
+PWG_MEDIA = re.compile(r"^[a-z0-9]+_[a-z0-9.-]+_[0-9.]+x[0-9.]+(mm|in)$")
+MAX_MEDIA = 64
 # marker-levels below 0: -1 not available, -2 unknown, -3 some remaining.
 CONTROL = re.compile(r"[\x00-\x20\x7f/:]+")
 
@@ -162,30 +189,76 @@ def level(value: Any) -> Optional[int]:
     return min(value, 100)
 
 
+def supply_type(kind: Any) -> str:
+    """The printer interface's supply type for an IPP marker-types value."""
+    kind = kind.lower() if isinstance(kind, str) else ""
+    if "waste" in kind:
+        return "WASTE"
+    if "ribbon" in kind:
+        return "RIBBON"
+    if "toner" in kind:
+        return "TONER"
+    if "ink" in kind:
+        return "INK"
+    if kind in ("opc", "drum") or "drum" in kind:
+        return "DRUM"
+    return "OTHER"
+
+
 def supplies(attrs: Dict[str, List[Any]]) -> List[Dict[str, Any]]:
-    """One entry per marker: its name, color, type, level and whether it
-    is at or below the printer's own low mark."""
+    """The printer interface's supplies: one per marker, with its name,
+    type, color (one #RRGGBB, else none) and level when known."""
     names = attrs.get("marker-names") or []
-    levels, lows = attrs.get("marker-levels") or [], attrs.get("marker-low-levels") or []
+    levels = attrs.get("marker-levels") or []
     colors, types = attrs.get("marker-colors") or [], attrs.get("marker-types") or []
 
     def at(values: List[Any], i: int) -> Any:
         return values[i] if i < len(values) else None
 
     result = []
-    for i, name in enumerate(names):
-        percent, low_mark = level(at(levels, i)), level(at(lows, i))
-        color, kind = at(colors, i), at(types, i)
-        result.append(
-            {
-                "name": str(name),
-                "color": color if isinstance(color, str) and color and color != "none" else None,
-                "type": kind if isinstance(kind, str) and kind else None,
-                "levelPercent": percent,
-                "low": percent is not None and low_mark is not None and percent <= low_mark,
-            }
-        )
+    for i, name in enumerate(names[:32]):
+        name = str(name).strip()[:128] or f"Supply {i + 1}"
+        item: Dict[str, Any] = {"name": name, "type": supply_type(at(types, i))}
+        color = at(colors, i)
+        if isinstance(color, str) and re.fullmatch(r"#[0-9A-Fa-f]{6}", color):
+            item["color"] = color.upper()
+        percent = level(at(levels, i))
+        if percent is not None:
+            item["levelPercent"] = percent
+        result.append(item)
     return result
+
+
+def reasons(keywords: List[str]) -> List[str]:
+    """The printer interface's reasons for IPP printer-state-reasons.
+    Reports (-report) are only informational and left out."""
+    result: List[str] = []
+    for keyword in keywords:
+        if keyword.endswith("-report"):
+            continue
+        base = re.sub(r"-(warning|error)$", "", keyword)
+        reason = REASONS.get(base, "OTHER")
+        if reason not in result:
+            result.append(reason)
+    return result
+
+
+def configuration(attrs: Dict[str, List[Any]]) -> Dict[str, Any]:
+    """The printer interface's configuration: what the printer takes, from
+    its own answers. A list it gives nothing for is left out."""
+    config: Dict[str, Any] = {}
+    printable = printable_formats(attrs)
+    types = [t for t in DOCUMENT_TYPES if t in printable]
+    sides = [SIDES_NAMES[s] for s in SIDES_NAMES if s in (attrs.get("sides-supported") or [])]
+    colors = [COLOR_NAMES[c] for c in COLOR_NAMES if c in (attrs.get("print-color-mode-supported") or [])]
+    media: List[str] = []
+    for m in attrs.get("media-supported") or []:
+        if isinstance(m, str) and not m.startswith("custom_") and PWG_MEDIA.match(m) and len(m) <= 64 and m not in media:
+            media.append(m)
+    for key, values in (("supportedDocumentTypes", types), ("supportedSides", sides), ("supportedColorModes", colors), ("supportedMedia", media[:MAX_MEDIA])):
+        if values:
+            config[key] = values
+    return config
 
 
 def text(values: Optional[List[Any]]) -> str:
@@ -194,30 +267,38 @@ def text(values: Optional[List[Any]]) -> str:
 
 
 def attributes(printer: Printer) -> Dict[str, Any]:
-    """``connectivity``'s ``reachability``, and the plugin's own attributes
+    """``connectivity``'s ``reachability``, the printer interface's
+    ``printer-state`` and ``supplies``, and the plugin's own attributes
     (not in the Port OS catalog, so they stay on this computer)."""
     unreachable = printer.attrs is None and (printer.error is None or printer.error.unreachable)
     result: Dict[str, Any] = {"reachability": {"value": "UNREACHABLE" if unreachable else "OK"}}
     attrs = printer.attrs
     if attrs is None:
         return result
+    keywords = [str(r) for r in attrs.get("printer-state-reasons") or [] if isinstance(r, str) and r and r != "none"]
     state = STATES.get(printer.first("printer-state"))  # type: ignore[arg-type]
-    if state is not None:
-        result["printer-state"] = {"value": state}
-    reasons = [str(r) for r in attrs.get("printer-state-reasons") or [] if isinstance(r, str) and r and r != "none"]
-    result["state-reasons"] = {"value": reasons}
-    result["state-message"] = {"value": text(attrs.get("printer-state-message"))}
     accepting = printer.first("printer-is-accepting-jobs")
-    if isinstance(accepting, bool):
-        result["accepting-jobs"] = {"value": accepting}
+    if state is not None:
+        result["printer-state"] = {"value": state, "acceptingJobs": accepting is not False, "reasons": reasons(keywords)}
+    result["state-reasons"] = {"value": keywords}
+    result["state-message"] = {"value": text(attrs.get("printer-state-message"))}
     result["location"] = {"value": text(attrs.get("printer-location")) or printer.location}
-    result["supplies"] = {"value": supplies(attrs)}
+    result["supplies"] = {"items": supplies(attrs)}
     return result
 
 
 def printer_route(printer: Printer, allow_print: bool = False) -> Dict[str, Any]:
     manufacturer, model = split_make_and_model(make_and_model(printer))
-    interfaces = {"connectivity": "1.0", "printer": "1.0"} if allow_print else {"connectivity": "1.0"}
+    # The printer interface carries its state and supplies, so it is there
+    # even when the instance may not print; it then has no print-document.
+    config = configuration(printer.attrs) if printer.attrs is not None else {}
+    can_print = allow_print and "supportedDocumentTypes" in config
+    printer_interface: Dict[str, Any] = {"version": "1.0"}
+    if not can_print:
+        printer_interface["messages"] = ["get-job", "cancel-job"]
+    if config:
+        printer_interface["configuration"] = config
+    interfaces: Dict[str, Any] = {"connectivity": "1.0", "printer": printer_interface}
     return route(
         printer.native or native_id(printer),
         display_name(printer),
@@ -380,30 +461,20 @@ def job_attributes(request: PrintRequest, document_format: str, media: Optional[
     return job
 
 
-def job_body(job_id: int, values: Dict[str, List[Any]], title: Optional[str]) -> Dict[str, Any]:
-    """A print-job message body from the job attributes the printer gave."""
-
-    def first(key: str) -> Any:
-        found = values.get(key) or [None]
-        return found[0]
-
-    body: Dict[str, Any] = {"jobId": job_id}
-    state = first("job-state")
-    body["state"] = JOB_STATES.get(state) if isinstance(state, int) else None
-    body["stateReasons"] = [r for r in values.get("job-state-reasons") or [] if isinstance(r, str) and r and r != "none"]
-    name = first("job-name")
-    if isinstance(name, str) and name:
-        body["title"] = name
-    elif title:
-        body["title"] = title
-    pages = first("job-impressions-completed")
+def job_of(job_id: int, values: Dict[str, List[Any]], default_state: str = "PENDING") -> Dict[str, Any]:
+    """The printer interface's job from the job attributes the printer gave.
+    ``default_state`` stands in when the printer gave no state."""
+    state = (values.get("job-state") or [None])[0]
+    job: Dict[str, Any] = {"jobId": str(job_id), "state": JOB_STATES.get(state, default_state) if isinstance(state, int) else default_state}
+    pages = (values.get("job-impressions-completed") or [None])[0]
     if isinstance(pages, int) and not isinstance(pages, bool) and pages >= 0:
-        body["pagesCompleted"] = pages
-    return body
+        job["pagesCompleted"] = pages
+    return job
 
 
-def print_job_response(body: Dict[str, Any]) -> Dict[str, Any]:
-    return {"header": {"namespace": CAPABILITY_PREFIX + "printer", "name": "print-job", "version": "1.0"}, "body": body}
+def job_response(name: str, job: Dict[str, Any]) -> Dict[str, Any]:
+    """A ``<message>-response`` of the printer interface carrying ``job``."""
+    return {"header": {"namespace": CAPABILITY_PREFIX + "printer", "name": f"{name}-response", "version": "1.0"}, "body": {"job": job}}
 
 
 def job_error(printer: Printer, e: IppError, operation: str, effect: bool) -> RpcError:
@@ -645,28 +716,32 @@ class Printers(Instance):
             raise job_error(printer, e, "printed it", effect=True) from None
         job_id = values["job-id"][0]
         self.remember(native, job_id, request.title)
-        return print_job_response(job_body(job_id, values, request.title))
+        return job_response("print-document", job_of(job_id, values))
 
     @message("printer/get-job")
     async def get_job(self, native, msg):
-        self.check_print_allowed()
         job_id = self.own_job(native, body_of(msg))
         printer = await self.find(native)
         try:
             values = await self.call(ipp.get_job_attributes, printer.host, printer.port, printer.path, self.timeout, job_id)
         except IppError as e:
             raise job_error(printer, e, "", effect=False) from None
-        return print_job_response(job_body(job_id, values, self.jobs.get((native, job_id))))
+        return job_response("get-job", job_of(job_id, values))
 
     @message("printer/cancel-job")
     async def cancel_job(self, native, msg):
-        self.check_print_allowed()
         job_id = self.own_job(native, body_of(msg))
         printer = await self.find(native)
         try:
             await self.call(ipp.cancel_job, printer.host, printer.port, printer.path, self.timeout, job_id)
         except IppError as e:
             raise job_error(printer, e, "canceled it", effect=True) from None
+        # The cancel is done; the job's state says whether it has stopped yet.
+        try:
+            values = await self.call(ipp.get_job_attributes, printer.host, printer.port, printer.path, self.timeout, job_id)
+        except IppError:
+            values = {}
+        return job_response("cancel-job", job_of(job_id, values, default_state="CANCELED"))
 
 
 if __name__ == "__main__":

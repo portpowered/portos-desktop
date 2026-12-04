@@ -109,9 +109,13 @@ impl Plugin for MockLight {
                 .lights
                 .iter()
                 .map(|(id, name)| {
-                    let mut interfaces = vec![InterfaceRef { name: power_ns(), version: "1.0".into() }];
+                    let mut interfaces = vec![InterfaceRef { name: power_ns(), version: "1.0".into(), ..Default::default() }];
                     if s.speaker {
-                        interfaces.push(InterfaceRef { name: format!("{CAPABILITY_PREFIX}speaker"), version: "1.0".into() });
+                        interfaces.push(InterfaceRef {
+                            name: format!("{CAPABILITY_PREFIX}speaker"),
+                            version: "1.0".into(),
+                            ..Default::default()
+                        });
                     }
                     WorkerRoute {
                         native_id: id.clone(),

@@ -706,8 +706,8 @@ impl<B: ComputerBackend + Clone> Plugin for ComputerUsePlugin<B> {
                 native_id: ROUTE_ID.into(),
                 display_name: name,
                 interfaces: vec![
-                    InterfaceRef { name: ns("snapshot"), version: "1.0".into() },
-                    InterfaceRef { name: ns("computer-use"), version: "1.0".into() },
+                    InterfaceRef { name: ns("snapshot"), version: "1.0".into(), ..Default::default() },
+                    InterfaceRef { name: ns("computer-use"), version: "1.0".into(), ..Default::default() },
                 ],
                 availability: Availability::Ready,
                 attributes: engine.attributes(),
