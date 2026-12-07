@@ -264,8 +264,13 @@ mod tests {
         unsafe { wide_to_string(out.0.cast()) }
     }
 
+    /// A pipe name no other test uses. The counter keeps the tests that run
+    /// at once in this process apart (the clock alone can give them the same
+    /// time, and a first instance of a taken name is refused).
     fn unique_name() -> String {
-        format!(r"\\.\pipe\portos-ipc-security-test-{}-{}", std::process::id(), uuid_like())
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        format!(r"\\.\pipe\portos-ipc-security-test-{}-{}-{n}", std::process::id(), uuid_like())
     }
 
     fn uuid_like() -> u128 {
