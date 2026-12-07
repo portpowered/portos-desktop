@@ -66,7 +66,7 @@ Until the managed Python runtime arrives (M6), Python plugins run with the syste
 allow_system_python = true
 ```
 
-Each plugin's guide gives its instance settings: [Philips Hue](philips-hue.md), [Google Cast](google-cast.md), [Sonos](sonos.md), [Roku](roku.md), [AirPlay](airplay.md) and [IPP printers](ipp-printer.md).
+Each plugin's guide gives its instance settings: [Philips Hue](philips-hue.md), [Google Cast](google-cast.md), [Sonos](sonos.md), [Roku](roku.md), [AirPlay](airplay.md), [IPP printers](ipp-printer.md) and the [RTC receiver](rtc-receiver.md).
 
 ## 4. Create an instance
 

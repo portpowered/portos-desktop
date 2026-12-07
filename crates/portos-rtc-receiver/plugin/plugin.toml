@@ -1,0 +1,22 @@
+# Release layout: this directory plus bin/portos-rtc-receiver-worker[.exe].
+manifest_version = 1
+[plugin]
+id = "rtc-receiver"
+version = "0.1.0"
+name = "RTC receiver"
+[protocol]
+minimum = 1
+maximum = 1
+transport = "stdio-jsonrpc"
+[runtime]
+kind = "native"
+executable = "bin/portos-rtc-receiver-worker"
+[instance]
+config_schema = "config.schema.json"
+[execution]
+startup_timeout_ms = 10000
+shutdown_timeout_ms = 5000
+max_concurrent_requests = 4
+[permissions]
+local_network = true
+desktop = false

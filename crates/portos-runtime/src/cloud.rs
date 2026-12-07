@@ -554,7 +554,7 @@ struct Profile {
 }
 
 const PROFILES: [Profile; 3] = [
-    Profile { id: "computer", types: &["COMPUTER", "LAPTOP"], interfaces: &["snapshot", "connectivity"] },
+    Profile { id: "computer", types: &["COMPUTER", "LAPTOP"], interfaces: &["snapshot", "rtc-session", "connectivity"] },
     Profile {
         id: "media",
         types: &["SPEAKER", "TELEVISION", "STREAMING_DEVICE", "MUSIC_SYSTEM", "SCREEN"],
@@ -739,6 +739,16 @@ mod tests {
         let computer = declaration(&route(&["COMPUTER"], &["snapshot", "computer-use"], json!({}))).unwrap();
         assert_eq!(computer["pluginProfileId"], "computer");
         assert_eq!(computer["interfaces"], json!([{"name": format!("{CAPABILITY_PREFIX}snapshot"), "version": "1.0"}]));
+
+        // The RTC receiver: a computer that takes WebRTC sessions, with what it sends and receives.
+        let mut receiver = route(&["COMPUTER"], &["rtc-session"], json!({}));
+        receiver.interfaces[0].configuration = serde_json::from_value(json!({"iceMode": "FULL_OFFER"})).unwrap();
+        let receiver = declaration(&receiver).unwrap();
+        assert_eq!(receiver["pluginProfileId"], "computer");
+        assert_eq!(
+            receiver["interfaces"],
+            json!([{"name": format!("{CAPABILITY_PREFIX}rtc-session"), "version": "1.0", "configuration": {"iceMode": "FULL_OFFER"}}])
+        );
 
         // Without a fitting type, the interfaces pick the profile and its first type.
         let speaker = declaration(&route(&["LIGHT"], &["speaker"], json!({}))).unwrap();

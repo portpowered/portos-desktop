@@ -351,6 +351,16 @@ fn install_plugin(th: &TestHome, plugin: &str) -> Result<(), String> {
             let exe = format!("portos-computer-use-worker{}", std::env::consts::EXE_SUFFIX);
             std::fs::copy(workspace_bin("portos-computer-use-worker"), dir.join("bin").join(exe)).unwrap();
         }
+        "rtc-receiver" => {
+            let src = repo().join("crates/portos-rtc-receiver/plugin");
+            let dir = th.home.plugin_dir("rtc-receiver", "0.1.0");
+            std::fs::create_dir_all(dir.join("bin")).unwrap();
+            for f in ["plugin.toml", "config.schema.json"] {
+                std::fs::copy(src.join(f), dir.join(f)).unwrap();
+            }
+            let exe = format!("portos-rtc-receiver-worker{}", std::env::consts::EXE_SUFFIX);
+            std::fs::copy(workspace_bin("portos-rtc-receiver-worker"), dir.join("bin").join(exe)).unwrap();
+        }
         "philips-hue" => {
             th.install_philips_hue();
         }

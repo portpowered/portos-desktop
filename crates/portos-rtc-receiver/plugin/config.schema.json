@@ -1,0 +1,14 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "name": {"type": "string"},
+    "show_window": {"type": "boolean"},
+    "host_address": {"type": "string"},
+    "debug_dump_dir": {"type": "string"},
+    "play_audio": {"type": "boolean"},
+    "microphone": {"type": "boolean"},
+    "speaker_device": {"type": "string"},
+    "microphone_device": {"type": "string"}
+  }
+}

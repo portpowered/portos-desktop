@@ -1,0 +1,78 @@
+[package]
+name = "portos-rtc-receiver"
+description = "The bundled RTC receiver plugin: answers rtc-session offers and shows the received video on this computer."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "portos-rtc-receiver-worker"
+path = "src/bin/worker.rs"
+
+[dependencies]
+portos-domain.workspace = true
+portos-jsonrpc.workspace = true
+portos-plugin-sdk.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+# WebRTC (ICE, DTLS, SRTP, RTP depacketizing) as a sans-IO state machine, so
+# the worker owns its sockets and threads. Pure-Rust crypto: no OpenSSL and
+# no aws-lc C build.
+str0m = { version = "0.25", default-features = false, features = ["rust-crypto"] }
+# The video window: a plain pixel buffer on screen, no GPU stack.
+minifb = "0.28"
+# Sets the session socket's receive buffer, which std cannot. Already in
+# Cargo.lock through tokio; no download.
+socket2 = "0.6"
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+# Session audio: the speaker and the microphone (WASAPI, Core Audio). Not on
+# Linux yet: ALSA needs libasound headers to build and the library at run time.
+cpal = "0.18"
+# Opus, the WebRTC audio codec: decodes what the caller sends, encodes the
+# microphone. Built from the bundled libopus source with CMake.
+opus = "0.4"
+
+[target.'cfg(not(windows))'.dependencies]
+# H.264 decoding for the video window where Media Foundation is not
+# available. Built from the bundled OpenH264 source.
+openh264 = "0.9"
+
+[target.'cfg(windows)'.dependencies]
+# H.264 decoding with the Media Foundation decoder Windows ships (every
+# profile cameras send, GPU when it can). COM, so `windows`, not `windows-sys`. Also marks the
+# worker DPI-aware so Windows does not upscale (blur) the video window.
+windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_UI_HiDpi"] }
+
+# Not `workspace = true`: the workspace forbids `unsafe`, and `forbid` cannot
+# be relaxed for one module. Everything else mirrors the workspace's lints.
+# `unsafe` is denied here too, except in the `mf` (Media Foundation) and
+# `dpi` modules, which allow it explicitly; every `unsafe` block there must say why it is sound.
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+unused_async = "allow"
+unused_async_trait_impl = "allow"
+needless_pass_by_value = "allow"
+similar_names = "allow"
+many_single_char_names = "allow"
+match_same_arms = "allow"
+missing_panics_doc = "allow"
+missing_errors_doc = "allow"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
