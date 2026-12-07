@@ -262,7 +262,7 @@ impl Decoder {
         self.rgb.resize(width * height * 3, 0);
         yuv.write_rgb8(&mut self.rgb);
         self.pixels.clear();
-        self.pixels.extend(self.rgb.chunks_exact(3).map(|p| (u32::from(p[0]) << 16) | (u32::from(p[1]) << 8) | u32::from(p[2])));
+        self.pixels.extend(self.rgb.as_chunks::<3>().0.iter().map(|&[r, g, b]| (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b)));
         Ok(Some(Picture { width, height, pixels: &self.pixels }))
     }
 }

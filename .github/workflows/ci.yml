@@ -35,7 +35,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # Ubuntu 24.04: setup-python has no 3.9 for the newer images.
+        os: [ubuntu-24.04, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -50,6 +51,7 @@ jobs:
       - run: python -m unittest discover -s sdk/python/tests -v
       # Integration tests start the real worker binaries, so build them first.
       - run: cargo build --workspace --locked
-      - run: cargo test --workspace --locked
+      # Every test binary runs, so one failure does not hide the rest.
+      - run: cargo test --workspace --locked --no-fail-fast
       # After the build: test_package.py packages and installs the CLI archive.
       - run: python -m unittest discover -s tests/python -v
