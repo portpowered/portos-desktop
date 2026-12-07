@@ -38,9 +38,11 @@ cpal = "0.18"
 # microphone. Built from the bundled libopus source with CMake.
 opus = "0.4"
 
-[target.'cfg(not(windows))'.dependencies]
-# H.264 decoding for the video window where Media Foundation is not
-# available. Built from the bundled OpenH264 source.
+[target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
+# H.264 decoding for the video window where the system has no decoder to
+# use (Linux). Built from the bundled OpenH264 source, which Cisco's H.264
+# patent licence does not cover: release packages leave the plugin out there.
+# macOS decodes with VideoToolbox (src/vt.rs), declared by hand: no crate.
 openh264 = "0.9"
 
 [target.'cfg(windows)'.dependencies]
@@ -51,8 +53,8 @@ windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Media_Me
 
 # Not `workspace = true`: the workspace forbids `unsafe`, and `forbid` cannot
 # be relaxed for one module. Everything else mirrors the workspace's lints.
-# `unsafe` is denied here too, except in the `mf` (Media Foundation) and
-# `dpi` modules, which allow it explicitly; every `unsafe` block there must say why it is sound.
+# `unsafe` is denied here too, except in the `mf` (Media Foundation), `vt`
+# (VideoToolbox) and `dpi` modules, which allow it explicitly; every `unsafe` block there must say why it is sound.
 [lints.rust]
 unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "deny"

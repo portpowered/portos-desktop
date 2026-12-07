@@ -645,11 +645,17 @@ def _check_python_version() -> None:
         sys.exit(78)
 
 
+async def _serve(instance: Instance, version: str) -> None:
+    # Made inside the running loop: on Python 3.9 the worker's queue binds
+    # to the loop that is current when it is created.
+    await _Worker(instance, version).serve()
+
+
 def run(instance: Instance, version: str) -> None:
     """Serves ``instance`` on stdin/stdout until the host closes the stream
     or sends ``shutdown``."""
     _check_python_version()
     try:
-        asyncio.run(_Worker(instance, version).serve())
+        asyncio.run(_serve(instance, version))
     except KeyboardInterrupt:
         pass

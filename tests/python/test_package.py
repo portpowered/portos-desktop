@@ -81,10 +81,10 @@ class PackageTests(unittest.TestCase):
         exe = package.EXE
         expected = [f"portos{exe}", "README.md", "plugins/computer-use/config.schema.json", "plugins/computer-use/plugin.toml"]
         expected.append(f"plugins/computer-use/bin/portos-computer-use-worker{exe}")
-        if exe:
-            # The RTC receiver ships on Windows only.
+        if not package.host_platform().startswith("linux-"):
+            # The RTC receiver ships on Windows and macOS.
             expected += ["plugins/rtc-receiver/config.schema.json", "plugins/rtc-receiver/plugin.toml"]
-            expected.append("plugins/rtc-receiver/bin/portos-rtc-receiver-worker.exe")
+            expected.append(f"plugins/rtc-receiver/bin/portos-rtc-receiver-worker{exe}")
         expected += [p.name for p in REPO.glob("LICENSE*") if p.is_file()]
         if exe:
             expected.append("portosw.exe")

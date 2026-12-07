@@ -126,7 +126,7 @@ class SbomTests(unittest.TestCase):
         self.assertNotEqual(a["serialNumber"], b["serialNumber"])
         self.assertRegex(a["serialNumber"], r"^urn:uuid:[0-9a-f-]{36}$")
 
-    def test_windows_ships_the_rtc_receiver_too(self):
+    def test_windows_and_macos_ship_the_rtc_receiver_too(self):
         with self.assertRaisesRegex(ValueError, "portos-rtc-receiver"):
             sbom.sbom(metadata(), {}, "windows-x64", "1.2.0", 0)
         m = metadata()
@@ -136,6 +136,8 @@ class SbomTests(unittest.TestCase):
         m["resolve"]["nodes"].append({"id": rtc, "deps": [dep(m["packages"][3]["id"], None)]})
         by_name = {c["name"]: c for c in sbom.sbom(m, {}, "windows-x64", "1.2.0", 0)["components"]}
         self.assertEqual(by_name["portos-rtc-receiver"]["type"], "application")
+        macos = {c["name"] for c in sbom.sbom(m, {}, "macos-arm64", "1.2.0", 0)["components"]}
+        self.assertIn("portos-rtc-receiver", macos)
         linux = {c["name"] for c in sbom.sbom(m, {}, "linux-amd64", "1.2.0", 0)["components"]}
         self.assertNotIn("portos-rtc-receiver", linux)
 
@@ -162,7 +164,7 @@ class SbomTests(unittest.TestCase):
         bom = json.loads(text)
         names = {c["name"] for c in bom["components"]}
         self.assertIn("portos-computer-use", names)
-        self.assertEqual("portos-rtc-receiver" in names, host.startswith("windows-"), "the RTC receiver ships on Windows only")
+        self.assertEqual("portos-rtc-receiver" in names, not host.startswith("linux-"), "the RTC receiver ships on Windows and macOS")
         self.assertIn("serde", names)
         self.assertNotIn("portos-testkit", names, "test fixtures are not shipped")
         self.assertNotIn("file:", text)

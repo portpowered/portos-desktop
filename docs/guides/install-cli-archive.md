@@ -15,7 +15,7 @@ It holds one folder with the same name as the archive:
 | `portos` (`portos.exe` on Windows) | The daemon, the CLI, the embedded app-server and the local MCP server |
 | `portosw.exe` (Windows only) | Runs the daemon without a console window, for the logon task that `portos service install` creates |
 | `plugins/computer-use/` | The bundled computer-use plugin (`plugin.toml`, `config.schema.json` and `bin/portos-computer-use-worker`), ready for `portos plugin install --from` |
-| `plugins/rtc-receiver/` (Windows only) | The [RTC receiver](rtc-receiver.md) plugin, laid out the same way |
+| `plugins/rtc-receiver/` (Windows and macOS) | The [RTC receiver](rtc-receiver.md) plugin, laid out the same way |
 | `README.md` | The project README, and any `LICENSE` file the repository has |
 
 Keep these files together. `portos update` replaces the binary, `plugins/` and `portosw.exe` as one, and the Windows logon task looks for `portosw.exe` beside `portos.exe`.
@@ -134,7 +134,7 @@ Install the computer-use plugin from the archive:
 portos plugin install --from ~/.local/opt/portos/plugins/computer-use
 ```
 
-On Windows the folder is `$env:LOCALAPPDATA\Programs\portos\plugins\computer-use`. The Windows archive also has the RTC receiver, in `plugins\rtc-receiver` beside it; the [RTC receiver guide](rtc-receiver.md) sets it up.
+On Windows the folder is `$env:LOCALAPPDATA\Programs\portos\plugins\computer-use`. The Windows and macOS archives also have the RTC receiver, in `plugins/rtc-receiver` beside it; the [RTC receiver guide](rtc-receiver.md) sets it up.
 
 The plugin in the archive is unsigned, so the runtime loads it only if you allow unsigned plugins in `config/portos.toml`. This is meant for development:
 

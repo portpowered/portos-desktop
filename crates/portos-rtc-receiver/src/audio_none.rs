@@ -7,6 +7,9 @@ use std::sync::atomic::Ordering;
 
 use crate::{AudioSetup, Stats};
 
+/// Samples in one sent packet (20 ms); nothing is sent from this build.
+pub const FRAME: usize = 960;
+
 pub struct Audio {
     stats: Arc<Stats>,
 }

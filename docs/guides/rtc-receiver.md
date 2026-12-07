@@ -4,7 +4,7 @@ The `rtc-receiver` plugin gives this computer a Port OS device with the `rtc-ses
 
 Media goes straight between the caller and the plugin's worker over UDP. It never passes through the plugin's stdio, the daemon or Port OS Cloud.
 
-> **Status (development builds).** The Windows archive and MSI include the plugin. On macOS and Linux, build it from this repository (`crates/portos-rtc-receiver`): those packages leave it out for now, because there it decodes video with an OpenH264 built from source, which Cisco's H.264 patent licence does not cover. Audio works on Windows and macOS; on Linux the audio stream is negotiated but nothing is played or captured.
+> **Status (development builds).** The Windows and macOS archives and the Windows MSI include the plugin; both systems decode the video with the decoder they ship (Media Foundation, VideoToolbox). On Linux, build it from this repository (`crates/portos-rtc-receiver`): the Linux packages leave it out for now, because there it decodes video with an OpenH264 built from source, which Cisco's H.264 patent licence does not cover. Audio works on Windows and macOS; on Linux the audio stream is negotiated but nothing is played or captured.
 
 ## 1. Install the plugin
 
@@ -14,7 +14,13 @@ On Windows, install it from the folder the archive or the MSI put beside `portos
 portos plugin install --from "$env:LOCALAPPDATA\Programs\portos\plugins\rtc-receiver"
 ```
 
-Elsewhere, build the worker and put it in a release directory with the plugin's manifest:
+On macOS, install it from the archive's `plugins/rtc-receiver` (here the archive was unpacked to `~/.local/opt/portos`, as the [archive install guide](install-cli-archive.md) does):
+
+```sh
+portos plugin install --from ~/.local/opt/portos/plugins/rtc-receiver
+```
+
+On Linux, build the worker and put it in a release directory with the plugin's manifest:
 
 ```sh
 cargo build --release -p portos-rtc-receiver
@@ -99,7 +105,7 @@ The Port OS backend's `port msg bridge` command is a short-lived test relay that
 ## Limits
 
 - One caller per session (`SINGLE_PEER`). Several sessions may run at once, each in its own window.
-- Video is H.264 only. Windows decodes it with Media Foundation; other systems with OpenH264.
+- Video is H.264 only. Windows decodes it with Media Foundation, macOS with VideoToolbox, Linux with OpenH264.
 - Only a host candidate is offered: the caller must reach this computer's address directly, as on one network. There is no STUN or TURN.
 - No audio on Linux yet.
 

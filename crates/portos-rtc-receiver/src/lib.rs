@@ -32,6 +32,9 @@ mod mf;
 mod resample;
 mod session;
 mod video;
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod vt;
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 mod wav;
 
@@ -48,6 +51,8 @@ use portos_plugin_sdk::{Context, Plugin};
 use serde_json::{Map, Value, json};
 
 pub use session::{Offer, Options, SessionEnd, accept_offer};
+#[cfg(target_os = "macos")]
+pub use video::run_windows;
 pub use video::{Decoder, FrameSink, NullSink, Picture};
 
 /// The one route this plugin offers.

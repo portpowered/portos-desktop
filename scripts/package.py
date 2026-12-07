@@ -17,10 +17,10 @@ Layout (one top-level directory, named like the archive):
         plugin.toml                  `portos plugin install --from`
         config.schema.json
         bin/portos-computer-use-worker[.exe]
-    plugins/rtc-receiver/            Windows only: the RTC receiver plugin,
-        plugin.toml                  laid out the same way
+    plugins/rtc-receiver/            Windows and macOS: the RTC receiver
+        plugin.toml                  plugin, laid out the same way
         config.schema.json
-        bin/portos-rtc-receiver-worker.exe
+        bin/portos-rtc-receiver-worker[.exe]
     README.md, LICENSE*              from the repository root
 
     python scripts/package.py --verify dist
@@ -61,11 +61,12 @@ def host_platform() -> str:
 
 def bundled_plugins(platform_name: str):
     """(plugin ID, crate, worker) for each native plugin a release for
-    `platform_name` bundles. The RTC receiver ships on Windows only for
-    now: elsewhere it decodes with an OpenH264 built from source, which
-    Cisco's H.264 patent licence does not cover, and has no audio on Linux."""
+    `platform_name` bundles. The RTC receiver ships on Windows and macOS,
+    which decode H.264 with the system's own decoder. Linux leaves it out
+    for now: there it decodes with an OpenH264 built from source, which
+    Cisco's H.264 patent licence does not cover, and has no audio."""
     plugins = [("computer-use", "portos-computer-use", "portos-computer-use-worker")]
-    if platform_name.startswith("windows-"):
+    if platform_name.startswith(("windows-", "macos-")):
         plugins.append(("rtc-receiver", "portos-rtc-receiver", "portos-rtc-receiver-worker"))
     return plugins
 

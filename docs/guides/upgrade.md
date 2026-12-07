@@ -91,7 +91,7 @@ portos daemon
 
 ### Update the bundled plugin
 
-The update replaces the `plugins` folder beside the binary, not the plugins installed in the home. To use the new computer-use plugin, install it from the updated folder (on Windows, likewise `<folder>/plugins/rtc-receiver` for the RTC receiver):
+The update replaces the `plugins` folder beside the binary, not the plugins installed in the home. To use the new computer-use plugin, install it from the updated folder (on Windows and macOS, likewise `<folder>/plugins/rtc-receiver` for the RTC receiver):
 
 ```sh
 portos plugin install --from <folder>/plugins/computer-use
