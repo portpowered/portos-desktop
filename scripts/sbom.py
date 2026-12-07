@@ -5,8 +5,8 @@ test plan R01). Standard library only, Python 3.9+.
 
 Writes ``dist/portos-<version>-<platform>.cdx.json``, a CycloneDX 1.5 JSON
 SBOM, and adds its line to ``dist/SHA256SUMS``. It lists every crate the
-shipped binaries (`portos` and the computer-use plugin) depend on for
-that platform, as `cargo metadata --locked --filter-platform` resolves
+shipped binaries (`portos` and the bundled plugins: computer-use, and
+on Windows the RTC receiver) depend on for that platform, as `cargo metadata --locked --filter-platform` resolves
 them: normal dependencies only (not dev- or build-dependencies), each
 with its package URL, its declared license and the SHA-256 that
 Cargo.lock pins for registry crates. The Python SDK and the bundled
@@ -42,8 +42,12 @@ TRIPLES = {
     "linux-amd64": "x86_64-unknown-linux-gnu",
     "linux-arm64": "aarch64-unknown-linux-gnu",
 }
-# The packages whose binaries a release ships; the first is the product.
-ROOTS = ("portos", "portos-computer-use")
+
+
+def shipped(platform_name: str) -> tuple:
+    """The packages whose binaries a release for `platform_name` ships; the
+    first is the product."""
+    return ("portos",) + tuple(crate for _, crate, _ in package.bundled_plugins(platform_name))
 
 
 def lock_checksums(lock_text: str) -> dict:
@@ -79,9 +83,10 @@ def sbom(metadata: dict, checksums: dict, platform_name: str, version: str, mtim
     packages = {p["id"]: p for p in metadata["packages"]}
     nodes = {n["id"]: n for n in metadata["resolve"]["nodes"]}
     members = set(metadata["workspace_members"])
-    roots = [i for i in sorted(members) if packages[i]["name"] in ROOTS]
-    if [packages[i]["name"] for i in roots] != sorted(ROOTS):
-        raise ValueError(f"the workspace does not have exactly the packages {', '.join(ROOTS)}")
+    names = shipped(platform_name)
+    roots = [i for i in sorted(members) if packages[i]["name"] in names]
+    if sorted(packages[i]["name"] for i in roots) != sorted(names):
+        raise ValueError(f"the workspace does not have exactly the packages {', '.join(names)}")
 
     def normal_deps(node_id):
         # A dependency counts when any of its kinds is normal (kind null).
@@ -112,7 +117,7 @@ def sbom(metadata: dict, checksums: dict, platform_name: str, version: str, mtim
             c["hashes"] = [{"alg": "SHA-256", "content": digest}]
         return c
 
-    product = next(i for i in roots if packages[i]["name"] == ROOTS[0])
+    product = next(i for i in roots if packages[i]["name"] == names[0])
     components = sorted((component(i) for i in reachable if i != product), key=lambda c: (c["name"], c["version"], c["purl"]))
     dependencies = sorted(
         ({"ref": purl(packages[i]), "dependsOn": sorted(purl(packages[d]) for d in normal_deps(i))} for i in reachable),

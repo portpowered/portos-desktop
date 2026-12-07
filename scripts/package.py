@@ -17,6 +17,10 @@ Layout (one top-level directory, named like the archive):
         plugin.toml                  `portos plugin install --from`
         config.schema.json
         bin/portos-computer-use-worker[.exe]
+    plugins/rtc-receiver/            Windows only: the RTC receiver plugin,
+        plugin.toml                  laid out the same way
+        config.schema.json
+        bin/portos-rtc-receiver-worker.exe
     README.md, LICENSE*              from the repository root
 
     python scripts/package.py --verify dist
@@ -55,16 +59,30 @@ def host_platform() -> str:
     return f"{system}-{arch}"
 
 
+def bundled_plugins(platform_name: str):
+    """(plugin ID, crate, worker) for each native plugin a release for
+    `platform_name` bundles. The RTC receiver ships on Windows only for
+    now: elsewhere it decodes with an OpenH264 built from source, which
+    Cisco's H.264 patent licence does not cover, and has no audio on Linux."""
+    plugins = [("computer-use", "portos-computer-use", "portos-computer-use-worker")]
+    if platform_name.startswith("windows-"):
+        plugins.append(("rtc-receiver", "portos-rtc-receiver", "portos-rtc-receiver-worker"))
+    return plugins
+
+
 def contents(build: Path):
     """(archive path, source file, executable) for every file, sorted."""
-    plugin = REPO / "crates/portos-computer-use/plugin"
     files = [
         (f"portos{EXE}", build / f"portos{EXE}", True),
-        ("plugins/computer-use/plugin.toml", plugin / "plugin.toml", False),
-        ("plugins/computer-use/config.schema.json", plugin / "config.schema.json", False),
-        (f"plugins/computer-use/bin/portos-computer-use-worker{EXE}", build / f"portos-computer-use-worker{EXE}", True),
         ("README.md", REPO / "README.md", False),
     ]
+    for plugin_id, crate, worker in bundled_plugins(host_platform()):
+        plugin = REPO / "crates" / crate / "plugin"
+        files += [
+            (f"plugins/{plugin_id}/plugin.toml", plugin / "plugin.toml", False),
+            (f"plugins/{plugin_id}/config.schema.json", plugin / "config.schema.json", False),
+            (f"plugins/{plugin_id}/bin/{worker}{EXE}", build / f"{worker}{EXE}", True),
+        ]
     files += [(p.name, p, False) for p in sorted(REPO.glob("LICENSE*")) if p.is_file()]
     if EXE:
         # Runs the daemon from the Windows logon task without a console.

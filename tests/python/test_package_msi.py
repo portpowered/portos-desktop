@@ -97,7 +97,7 @@ class StagerTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.build = self.tmp / "target" / "release"
         self.build.mkdir(parents=True)
-        for name in ("portos.exe", "portosw.exe", "portos-computer-use-worker.exe"):
+        for name in ("portos.exe", "portosw.exe", "portos-computer-use-worker.exe", "portos-rtc-receiver-worker.exe"):
             (self.build / name).write_bytes(b"MZ " + name.encode())
 
     def test_msi_versions(self):

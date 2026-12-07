@@ -4,11 +4,17 @@ The `rtc-receiver` plugin gives this computer a Port OS device with the `rtc-ses
 
 Media goes straight between the caller and the plugin's worker over UDP. It never passes through the plugin's stdio, the daemon or Port OS Cloud.
 
-> **Status (development builds).** The plugin is in this repository (`crates/portos-rtc-receiver`) and is not in the release archives or installers yet. Install it from a build as shown below. Audio works on Windows and macOS; on Linux the audio stream is negotiated but nothing is played or captured.
+> **Status (development builds).** The Windows archive and MSI include the plugin. On macOS and Linux, build it from this repository (`crates/portos-rtc-receiver`): those packages leave it out for now, because there it decodes video with an OpenH264 built from source, which Cisco's H.264 patent licence does not cover. Audio works on Windows and macOS; on Linux the audio stream is negotiated but nothing is played or captured.
 
 ## 1. Install the plugin
 
-Build the worker and put it in a release directory with the plugin's manifest:
+On Windows, install it from the folder the archive or the MSI put beside `portos.exe` (the archive's `plugins\rtc-receiver`, or `C:\Program Files\PortOS\plugins\rtc-receiver`):
+
+```powershell
+portos plugin install --from "$env:LOCALAPPDATA\Programs\portos\plugins\rtc-receiver"
+```
+
+Elsewhere, build the worker and put it in a release directory with the plugin's manifest:
 
 ```sh
 cargo build --release -p portos-rtc-receiver

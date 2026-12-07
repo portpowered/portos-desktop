@@ -28,7 +28,8 @@ import package  # noqa: E402
 
 TARGET = Path(os.environ.get("CARGO_TARGET_DIR", REPO / "target"))
 PROFILE = "debug"
-BUILT = all((TARGET / PROFILE / f"{name}{package.EXE}").is_file() for name in ("portos", "portos-computer-use-worker"))
+WORKERS = [worker for _, _, worker in package.bundled_plugins(package.host_platform())]
+BUILT = all((TARGET / PROFILE / f"{name}{package.EXE}").is_file() for name in ["portos", *WORKERS])
 
 
 def run_package(*args):
@@ -80,6 +81,10 @@ class PackageTests(unittest.TestCase):
         exe = package.EXE
         expected = [f"portos{exe}", "README.md", "plugins/computer-use/config.schema.json", "plugins/computer-use/plugin.toml"]
         expected.append(f"plugins/computer-use/bin/portos-computer-use-worker{exe}")
+        if exe:
+            # The RTC receiver ships on Windows only.
+            expected += ["plugins/rtc-receiver/config.schema.json", "plugins/rtc-receiver/plugin.toml"]
+            expected.append("plugins/rtc-receiver/bin/portos-rtc-receiver-worker.exe")
         expected += [p.name for p in REPO.glob("LICENSE*") if p.is_file()]
         if exe:
             expected.append("portosw.exe")

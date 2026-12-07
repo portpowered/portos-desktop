@@ -47,16 +47,19 @@ def msi_version(version: str) -> str:
 
 def contents(build: Path):
     """(staged path, source file or bytes) for every file, sorted."""
-    plugin = REPO / "crates/portos-computer-use/plugin"
     files = [
         ("portos.exe", build / "portos.exe"),
         ("portosw.exe", build / "portosw.exe"),
         ("portos.managed", b"msi\n"),
         ("README.md", REPO / "README.md"),
-        ("plugins/computer-use/plugin.toml", plugin / "plugin.toml"),
-        ("plugins/computer-use/config.schema.json", plugin / "config.schema.json"),
-        ("plugins/computer-use/bin/portos-computer-use-worker.exe", build / "portos-computer-use-worker.exe"),
     ]
+    for plugin_id, crate, worker in package.bundled_plugins("windows-x64"):
+        plugin = REPO / "crates" / crate / "plugin"
+        files += [
+            (f"plugins/{plugin_id}/plugin.toml", plugin / "plugin.toml"),
+            (f"plugins/{plugin_id}/config.schema.json", plugin / "config.schema.json"),
+            (f"plugins/{plugin_id}/bin/{worker}.exe", build / f"{worker}.exe"),
+        ]
     return sorted(files, key=lambda f: f[0])
 
 
