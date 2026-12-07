@@ -177,7 +177,7 @@ def main(argv=None) -> int:
         return 1
     args.out.mkdir(parents=True, exist_ok=True)
     path = args.out / f"portos-{version}-{name}.cdx.json"
-    path.write_text(json.dumps(bom, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+    path.write_bytes((json.dumps(bom, indent=2, sort_keys=True) + "\n").encode("utf-8"))
     package.record_checksum(args.out / "SHA256SUMS", path)
     print(path)
     print(f"sbom: {len(bom['components'])} components", file=sys.stderr)

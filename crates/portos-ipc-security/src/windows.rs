@@ -229,6 +229,41 @@ mod tests {
         .unwrap_or_else(|e| format!("unreadable: {e}"))
     }
 
+    /// `sddl` as Windows writes it back, so it compares with [`sddl`]:
+    /// Windows writes some SIDs as aliases (the built-in Administrator,
+    /// RID 500, as `LA`, which is who runs CI on hosted Windows runners).
+    fn canonical(sddl: &str) -> String {
+        let wide: Vec<u16> = sddl.encode_utf16().chain([0]).collect();
+        let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
+        // SAFETY: `wide` is NUL-terminated and outlives the call;
+        // `descriptor` is a valid place; the size out-parameter is optional.
+        let ok = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(wide.as_ptr(), SDDL_REVISION_1, &raw mut descriptor, ptr::null_mut())
+        };
+        if ok == 0 {
+            return format!("unparsable: {}", last_error());
+        }
+        let descriptor = Local(descriptor);
+        let mut out: *mut u16 = ptr::null_mut();
+        // SAFETY: `descriptor` is alive until it drops below; `out` is a
+        // valid place; the length out-parameter is optional.
+        let ok = unsafe {
+            ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                descriptor.0,
+                SDDL_REVISION_1,
+                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                &raw mut out,
+                ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return format!("unwritable: {}", last_error());
+        }
+        let out = Local(out.cast());
+        // SAFETY: a NUL-terminated string, alive until `out` drops.
+        unsafe { wide_to_string(out.0.cast()) }
+    }
+
     fn unique_name() -> String {
         format!(r"\\.\pipe\portos-ipc-security-test-{}-{}", std::process::id(), uuid_like())
     }
@@ -253,7 +288,7 @@ mod tests {
         assert!(server.is_ok(), "{server:?}");
         let Ok(mut server) = server else { return };
         // Generic all is stored as file-all for a pipe; nothing else is granted.
-        assert_eq!(sddl(&server), format!("O:{sid}D:P(A;;FA;;;{sid})"));
+        assert_eq!(sddl(&server), canonical(&format!("O:{sid}D:P(A;;FA;;;{sid})")));
 
         let client = ClientOptions::new().open(&name);
         assert!(client.is_ok(), "{client:?}");
@@ -266,7 +301,7 @@ mod tests {
         let next = create_user_only(ServerOptions::new().reject_remote_clients(true), &name);
         assert!(next.is_ok(), "{next:?}");
         if let Ok(next) = &next {
-            assert_eq!(sddl(next), format!("O:{sid}D:P(A;;FA;;;{sid})"));
+            assert_eq!(sddl(next), canonical(&format!("O:{sid}D:P(A;;FA;;;{sid})")));
         }
         assert!(client.write_all(b"ping").await.is_ok());
         let mut buf = [0u8; 4];

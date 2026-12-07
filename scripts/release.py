@@ -204,7 +204,7 @@ def collect(out: Path, sources) -> list:
     if not lines:
         raise Failed("no archives to collect")
     sums = "".join(f"{lines[name]}  {name}\n" for name in sorted(lines))
-    (out / "SHA256SUMS").write_text(sums, encoding="utf-8", newline="\n")
+    (out / "SHA256SUMS").write_bytes(sums.encode("utf-8"))
     return sorted(lines)
 
 
@@ -242,7 +242,7 @@ def provenance(out: Path, commit: str, repository: str, ref: str, run: str = Non
             "runDetails": {"builder": {"id": builder}, "metadata": {"invocationId": run} if run else {}},
         },
     }
-    (out / PROVENANCE).write_text(json.dumps(statement, indent=2) + "\n", encoding="utf-8", newline="\n")
+    (out / PROVENANCE).write_bytes((json.dumps(statement, indent=2) + "\n").encode("utf-8"))
     return statement
 
 
@@ -323,7 +323,7 @@ def manifest(out: Path, gates_dir: Path, commit: str, version: str, config_file:
         "passed": not problems,
         "problems": problems,
     }
-    (out / "evidence.json").write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8", newline="\n")
+    (out / "evidence.json").write_bytes((json.dumps(evidence, indent=2) + "\n").encode("utf-8"))
     return evidence
 
 
@@ -350,7 +350,7 @@ def release_metadata(out: Path, version: str, expires_days: int, now: float = No
     now = time.time() if now is None else now
     metadata = {"product": "portos", "version": version, "expires": int(now) + expires_days * 86400, "archives": archives}
     # The signature covers these exact bytes; never rewrite the file after signing.
-    (out / "release.json").write_text(json.dumps(metadata, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+    (out / "release.json").write_bytes((json.dumps(metadata, indent=2, sort_keys=True) + "\n").encode("utf-8"))
     return metadata
 
 
@@ -391,7 +391,7 @@ def main(argv=None) -> int:
         elif args.command == "notes":
             notes = changelog_section(REPO / "CHANGELOG.md", args.version) + "\n"
             if args.out:
-                args.out.write_text(notes, encoding="utf-8", newline="\n")
+                args.out.write_bytes(notes.encode("utf-8"))
             else:
                 sys.stdout.write(notes)
         elif args.command == "collect":

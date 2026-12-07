@@ -311,7 +311,10 @@ fn init_and_plugin_install() {
 #[cfg(unix)]
 #[test]
 fn m09_the_default_home_is_per_user_and_works() {
-    let user = tempfile::tempdir().unwrap();
+    // In /tmp, not the temp directory: on macOS that is a long path under
+    // /var/folders, and with `Library/Application Support/PortOS/state/
+    // portos.sock` after it the socket path passes the 104-byte limit.
+    let user = tempfile::tempdir_in("/tmp").unwrap();
     let expected =
         if cfg!(target_os = "macos") { user.path().join("Library/Application Support") } else { user.path().join(".local/share") }
             .join(portos_config::DEFAULT_DIR_NAME);

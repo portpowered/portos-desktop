@@ -107,6 +107,13 @@ class FakeCast:
 
     def stop(self) -> None:
         self.stopped = True
+        # On Linux, closing a listening socket does not wake a thread
+        # blocked in accept(), which would answer one more connection;
+        # shutting it down first does. Elsewhere shutdown may refuse.
+        try:
+            self.server.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
         self.server.close()
         self.thread.join(5)
 

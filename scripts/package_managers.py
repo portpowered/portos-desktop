@@ -221,7 +221,7 @@ def main(argv=None) -> int:
         directory = (args.output or args.out) / args.command
         directory.mkdir(parents=True, exist_ok=True)
         for file, text in files.items():
-            (directory / file).write_text(text, encoding="utf-8", newline="\n")
+            (directory / file).write_bytes(text.encode("utf-8"))
             print(directory / file)
     except (Failed, release.Failed) as e:
         print(f"package_managers: {e}", file=sys.stderr)

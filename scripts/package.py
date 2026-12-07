@@ -122,7 +122,7 @@ def record_checksum(sums: Path, archive: Path) -> str:
     lines = sums.read_text(encoding="utf-8").splitlines() if sums.exists() else []
     lines = [line for line in lines if not line.endswith(f"  {archive.name}")]
     lines.append(f"{digest}  {archive.name}")
-    sums.write_text("\n".join(sorted(lines, key=lambda l: l.split("  ", 1)[-1])) + "\n", encoding="utf-8", newline="\n")
+    sums.write_bytes(("\n".join(sorted(lines, key=lambda l: l.split("  ", 1)[-1])) + "\n").encode("utf-8"))
     return digest
 
 
