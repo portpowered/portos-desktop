@@ -6,9 +6,13 @@ Each release also calls out every change to permissions, data retention, network
 
 ## [Unreleased]
 
-Development builds only. Nothing has been released yet.
+## [0.1.0] - 2026-12-07
+
+The first pre-release. Archives and packages are unsigned; see the [release plan](docs/release-plan.md).
 
 ### Added
+
+- **A quick start.** [Install, link with a device code and share a device](docs/guides/quick-start.md) in six steps. The README now describes what exists today.
 
 - **The `portos` binary.** One executable is the daemon (`portos daemon`), the administration CLI, an embedded app-server for host programs (`portos app-server --listen stdio://`) and a local MCP server for AI coding tools (`portos mcp`). Without a daemon, commands start a temporary runtime. See the [CLI guide](docs/guides/cli.md).
 - **Configuration.** `portos.toml` and one file per instance, with `config validate`, `config plan` and `config apply`. The daemon applies valid changes as files change and keeps running its last valid configuration otherwise.
@@ -29,7 +33,7 @@ Development builds only. Nothing has been released yet.
 - **Roku plugin.** Roku TVs, streaming sticks and boxes, and Roku soundbars on the local network become `application-launcher` and `media-player` devices, controlled locally over Roku's External Control Protocol: launching and leaving apps (with deep-link parameters), play, pause, rewind and fast-forward. Roku TVs and soundbars are also `speaker` devices (volume up and down by key presses), and Roku TVs also have `power`. It finds devices with SSDP (or uses configured `hosts`) and polls for changes made with the remote or a phone. A Roku whose "Control by mobile apps" setting is Limited answers `DENIED` (`ECP_LIMITED`). See the [Roku guide](docs/guides/roku.md).
 - **`portos secrets set`** stores a plugin secret read from stdin, without echoing it. **`portos doctor`** checks the configuration, the installation identity, missing secrets, plugin errors and whether a daemon is running, without network access and without printing secrets.
 - **Port OS Cloud link (M3, first part).** `portos cloud link` links this computer with a code you approve in the browser, `portos cloud status` shows the link without tokens, and `portos cloud unlink` revokes it at Port OS Cloud and removes it. `portos cloud publish` and `unpublish` choose which instances Port OS Cloud may reach. Apps link through the local API's `cloud/link`. The connection Port OS Cloud uses to reach this computer is not included yet. See [connecting to Port OS Cloud](docs/guides/connect-to-port-os.md).
-- **Port OS device gateway connection (M3).** The daemon, and programs embedding `app-server`, hold a WebSocket connection to the Port OS device gateway for a linked home with `[device_client] enabled = true`, run commands for shared devices through the same local rules, and send replies back. It reconnects on its own and follows configuration changes and unlinking; `portos cloud status` shows the `connection`. Port OS Cloud does not accept this app's links at the gateway yet, so against the real service it shows `refused`.
+- **Port OS device gateway connection (M3).** The daemon, and programs embedding `app-server`, hold a WebSocket connection to the Port OS device gateway for a linked home with `[device_client] enabled = true`, run commands for shared devices through the same local rules, and send replies back. It reconnects on its own and follows configuration changes and unlinking; `portos cloud status` shows the `connection`. Before its first connection it pairs the link with Port OS Cloud's Port OS Device plugin.
 - **`portos service install|uninstall`** runs the daemon as a per-user service: a systemd user unit on Linux, a LaunchAgent on macOS, and a Task Scheduler logon task on Windows that runs it through `portosw.exe` without a console window. See [running as a daemon or service](docs/guides/run-as-daemon.md).
 - **`portos doctor` checks the cloud link** offline: the `[device_client]` addresses, an unreadable stored link, and a link that can reach nothing.
 - **Typed errors.** Every failure has a documented `data.type`, and where useful a `data.reason`, and a stable exit code; see the [error reference](docs/reference/errors.md).

@@ -109,8 +109,12 @@ class ChangelogAndTag(unittest.TestCase):
             release.check_tag("v1.4.0", self.root)
 
     def test_the_repository_changelog_has_an_unreleased_section(self):
-        code, out, _ = run("notes", "Unreleased")
-        self.assertEqual(code, 0)
+        # Unreleased may be empty right after a release; the workspace
+        # version's own section must be complete.
+        self.assertRegex((REPO / "CHANGELOG.md").read_text(encoding="utf-8"), r"(?m)^## \[Unreleased\]\s*$")
+        version = release.workspace_version(REPO / "Cargo.toml")
+        code, out, err = run("notes", version)
+        self.assertEqual(code, 0, err)
         self.assertIn("### Security and privacy", out)
 
 

@@ -2,7 +2,7 @@
 
 This page explains what happens between this computer and Port OS Cloud: how the link is made and kept, how a command from Port OS Cloud reaches a device, and what goes back. To set it up, follow [Connect to Port OS Cloud](../guides/connect-to-port-os.md).
 
-> **Status (development builds).** The link, the gateway connection and remote commands are tested against a local stand-in for Port OS Cloud. Port OS Cloud does not accept this app's links at the device gateway yet, so against the real service the connection shows `refused` and no commands arrive. Other parts that are not there yet are marked below.
+> **Status (development builds).** The link, the gateway connection and remote commands are tested against a local stand-in for Port OS Cloud. The parts that are not there yet are listed at the end.
 
 ## The pieces
 
@@ -160,7 +160,6 @@ If the computer is removed from your account on the Port OS website instead, thi
 
 ## Not there yet
 
-- Port OS Cloud's side of the Port OS Device plugin and its pairing in production. Until it is deployed, pairing is refused and the connection is `refused`.
 - Renaming a paired computer. Pairing sends the name once.
 - Profiles for other kinds of devices, such as lights.
 - Messages from the device over the socket. Replies use `POST /messages` only.

@@ -119,7 +119,7 @@ Requests from Port OS Cloud go through the same engine and the same rules. The r
 - the computer-use instance published with `portos cloud publish`, and
 - `[desktop] remote_control = true`.
 
-Otherwise the request fails with `DENIED` before the plugin sees it. Remote computer use cannot work against the real service yet, because Port OS Cloud does not accept this app's links at the gateway; see [how the cloud connection works](cloud-connection.md).
+Otherwise the request fails with `DENIED` before the plugin sees it. See [how the cloud connection works](cloud-connection.md).
 
 ## Privacy: what is captured and what is kept
 

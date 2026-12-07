@@ -84,7 +84,7 @@ A daemon or an app-server holds the connection to the Port OS device gateway whi
 - Replies go to the Port OS API over HTTPS (`POST /messages`), not over the socket, and so does the state of published instances' devices: their last known values when the connection opens, then each change. The socket carries only commands and a keep-alive ping.
 - While the connection is down, the client backs off and retries, up to a minute apart. A refused or revoked link stops it until the link or the settings change.
 
-Port OS Cloud does not accept links from this app at the gateway yet, so against the real service the connection reports `refused`. [Connecting to Port OS Cloud](../guides/connect-to-port-os.md) explains linking, sharing and the `connection` states, and [the cloud connection](cloud-connection.md) explains how it works.
+[Connecting to Port OS Cloud](../guides/connect-to-port-os.md) explains linking, sharing and the `connection` states, and [the cloud connection](cloud-connection.md) explains how it works.
 
 ## Computer use and the helper broker
 

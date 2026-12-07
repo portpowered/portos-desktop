@@ -121,7 +121,7 @@ Run `portos cloud status` and `portos doctor`. Doctor warns when the computer is
 | The computer was removed from your account | [`GRANT_REVOKED`](../reference/errors.md#grant_revoked) |
 | A remote command arrived too late | [`COMMAND_EXPIRED`](../reference/errors.md#command_expired) |
 
-The `connection` field of `portos cloud status` and what each value means are in [connecting to Port OS Cloud](connect-to-port-os.md#when-something-goes-wrong). Against the real Port OS Cloud the connection currently shows `refused`; that is expected until Port OS Cloud supports this app's links. Local devices keep working whatever the state of the link.
+The `connection` field of `portos cloud status` and what each value means are in [connecting to Port OS Cloud](connect-to-port-os.md#when-something-goes-wrong). Local devices keep working whatever the state of the link.
 
 ### Computer use is refused
 

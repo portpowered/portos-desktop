@@ -2,7 +2,7 @@
 
 `portos` is one binary. It is the background daemon, the administration CLI, an embedded app-server for other programs, and a local MCP server for AI coding tools. This guide covers all four.
 
-> **Status (M1–M2 development builds).** Everything here works in development builds. Not available yet: Port OS Cloud accepting this app's links at the device gateway (the daemon connects, but reports `refused` until Port OS Cloud supports it; see [connecting to Port OS Cloud](connect-to-port-os.md)), the Windows system service (a per-user logon task works now; see [running as a daemon or service](run-as-daemon.md)), installers (M4), built-in Port OS release keys, the native computer-use backend on macOS and Linux (on Windows it controls real windows, without an accessibility tree yet), and the managed Python runtime (M6; Python plugins run with the system Python for development). Commands for those features return a clear error.
+> **Status (M1–M2 development builds).** Everything here works in development builds. Not available yet: the Windows system service (a per-user logon task works now; see [running as a daemon or service](run-as-daemon.md)), signed installers and archives, built-in Port OS release keys, the native computer-use backend on macOS and Linux (on Windows it controls real windows, without an accessibility tree yet), and the managed Python runtime (M6; Python plugins run with the system Python for development). Commands for those features return a clear error.
 
 ## Install
 
