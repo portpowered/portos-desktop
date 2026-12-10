@@ -9,10 +9,21 @@ is not mirrored in the other. Every name and ID here is made up.
 
 import plistlib
 import socket
+import socketserver
 import struct
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, List, Optional, Tuple
+
+
+class _Server(ThreadingHTTPServer):
+    def server_bind(self) -> None:
+        # HTTPServer.server_bind looks up the address's host name with
+        # socket.getfqdn, a reverse DNS lookup that can take half a minute
+        # per process where the resolver is slow (macOS CI runners). Nothing
+        # here uses the name.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 class FakeAirPlay:
@@ -49,7 +60,7 @@ class FakeAirPlay:
             def log_message(self, *args: Any) -> None:
                 pass
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = _Server(("127.0.0.1", 0), Handler)
         self.server.daemon_threads = True
         self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
         self.stopped = False
@@ -137,9 +148,16 @@ class FakeResponder:
     def stop(self) -> None:
         if self.stopped:
             return
+        # On Linux, closing the socket does not wake a thread blocked in
+        # recvfrom(), and stop() would wait out the whole join timeout. An
+        # empty datagram to itself wakes it on every system.
         self.stopped = True
-        self.sock.close()
+        try:
+            self.sock.sendto(b"", self.address)
+        except OSError:
+            pass
         self.thread.join(5)
+        self.sock.close()
 
     def _serve(self) -> None:
         while True:
@@ -148,6 +166,8 @@ class FakeResponder:
             except ConnectionResetError:
                 continue  # Windows: an earlier reply's client had gone.
             except OSError:
+                return
+            if self.stopped:
                 return
             self.queries += 1
             if self.queries <= self.ignore or len(packet) < 12:

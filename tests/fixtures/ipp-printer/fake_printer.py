@@ -14,6 +14,7 @@ The names, addresses and UUIDs here are made up.
 
 import http.server
 import socket
+import socketserver
 import struct
 import threading
 from typing import Any, Dict, List, Optional, Tuple
@@ -78,6 +79,14 @@ def integer(raw: bytes) -> int:
 
 class _Server(http.server.ThreadingHTTPServer):
     daemon_threads = False  # server_close waits for every request thread
+
+    def server_bind(self) -> None:
+        # HTTPServer.server_bind looks up the address's host name with
+        # socket.getfqdn, a reverse DNS lookup that can take half a minute
+        # per process where the resolver is slow (macOS CI runners). Nothing
+        # here uses the name.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 class FakePrinter:
@@ -399,6 +408,7 @@ class FakeResponder:
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.bind(("127.0.0.1", 0))
         self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.stopped = False
 
     @property
     def address(self) -> Tuple[str, int]:
@@ -409,8 +419,16 @@ class FakeResponder:
         return self
 
     def stop(self) -> None:
-        self.sock.close()
+        # On Linux, closing the socket does not wake a thread blocked in
+        # recvfrom(), and stop() would wait out the whole join timeout. An
+        # empty datagram to itself wakes it on every system.
+        self.stopped = True
+        try:
+            self.sock.sendto(b"", self.address)
+        except OSError:
+            pass
         self.thread.join(5)
+        self.sock.close()
 
     def _serve(self) -> None:
         while True:
@@ -419,6 +437,8 @@ class FakeResponder:
             except ConnectionResetError:
                 continue  # Windows: an earlier reply's port was closed.
             except OSError:
+                return
+            if self.stopped:
                 return
             self.queries += 1
             if self.queries <= self.ignore:
