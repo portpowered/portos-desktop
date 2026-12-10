@@ -28,7 +28,7 @@ Policy lives in the engine. A backend only lists applications and windows, captu
 There is no consent prompt yet. Consent is what you configure:
 
 - `[desktop] enabled` (default `true`) is the master switch. When it is `false`, every request to a desktop plugin is refused, local ones included.
-- The instance's `allowed_apps` lists the applications sessions may observe and control. With an empty list, every session is refused with [`CONSENT_REQUIRED`](../reference/errors.md#consent_required).
+- The instance's `allowed_apps` lists the applications sessions may observe and control. With an empty list, every session is refused with [`CONSENT_REQUIRED`](../reference/errors.md#consent_required). `["*"]` allows every application.
 - `allow_display_capture` (default off) allows whole-display snapshots.
 - `[mcp] allow_computer_use` (default off) offers computer use to local MCP clients.
 - Port OS Cloud needs three more settings; see [remote use](#remote-use).

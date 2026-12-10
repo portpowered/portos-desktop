@@ -69,7 +69,7 @@ allowed_apps = ["fixture-app"]
 |---|---|---|---|
 | `backend` | `"native"` or `"fake"` | `"native"` | `native` controls this computer's real windows. It is built for Windows only so far; on macOS and Linux an instance with it does not start ([`BACKEND_UNAVAILABLE`](errors.md#backend_unavailable)). `fake` is a deterministic fixture app for tests and trying the plugin. |
 | `name` | string | `"This computer"` | Display name of the route. |
-| `allowed_apps` | array of app IDs | `[]` | Applications sessions may observe and control. Empty refuses every session (`CONSENT_REQUIRED`). With the Windows `native` backend an app ID is the program's file name in lower case, such as `"notepad.exe"`. |
+| `allowed_apps` | array of app IDs | `[]` | Applications sessions may observe and control. Empty refuses every session (`CONSENT_REQUIRED`). `["*"]` allows every application (safeguard off; also with other names in the list). With the Windows `native` backend an app ID is the program's file name in lower case, such as `"notepad.exe"`. |
 | `allow_display_capture` | bool | `false` | Allow whole-display `snapshot/get-snapshot`. |
 | `session_ttl_seconds` | integer | `300` | Session lifetime. |
 | `observation_ttl_seconds` | integer | `60` | How long an observation can be used to target input. |

@@ -18,6 +18,8 @@ pub const OUTCOME_UNKNOWN: u8 = 6;
 pub const TARGET: u8 = 7;
 /// Policy refused the command.
 pub const DENIED: u8 = 8;
+/// A required program is missing (`portos agent`: Codex); `EX_UNAVAILABLE`.
+pub const UNAVAILABLE: u8 = 69;
 
 #[derive(Debug)]
 pub struct Failure {

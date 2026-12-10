@@ -1,0 +1,680 @@
+//! The plugin: one `assistant` route over the droid.
+//!
+//! [`Droid`] is an actor. One task owns the [`Machine`] and feeds it from the
+//! wake loop, the avatar page, Codex and the route; it runs the machine's
+//! effects and publishes every change to the avatar page (an SSE frame) and
+//! to Port OS (the route's attributes).
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use portos_domain::protocol::RoutesEnumerateResult;
+use portos_domain::protocol::{
+    AttributesQueryParams, DispatchParams, DispatchResult, HealthResult, HealthStatus, InstanceStartParams, Outcome,
+};
+use portos_domain::{Availability, CAPABILITY_PREFIX, InterfaceRef, Message, MessageHeader, WorkerRoute};
+use portos_jsonrpc::{RpcError, error_codes};
+use portos_plugin_sdk::{Context, Plugin};
+use serde_json::{Map, Value, json};
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
+
+use crate::avatar::{AvatarRequest, AvatarServer, Frame};
+use crate::codex::{BrainEvent, CodexBrain, Login, home};
+use crate::machine::{Effect, Event, Machine, MachineError, Origin, State};
+use crate::settings::{AvatarMode, Settings, Voice, typed};
+use crate::wake;
+
+/// The one route this plugin offers.
+pub const ROUTE_ID: &str = "assistant";
+const INTERFACE: &str = "assistant-session";
+const TICK: Duration = Duration::from_millis(250);
+
+fn ns() -> String {
+    format!("{CAPABILITY_PREFIX}{INTERFACE}")
+}
+
+/// What the droid shows to Port OS and to `doctor`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Status {
+    pub state: String,
+    pub session: Option<String>,
+    pub origin: Option<String>,
+    pub caption: Option<String>,
+    pub login: Option<Login>,
+    /// Why the droid is degraded (no Codex, no microphone, ...), if it is.
+    pub problem: Option<String>,
+}
+
+impl Status {
+    /// The route's attributes (`assistant-session`).
+    #[must_use]
+    pub fn attributes(&self) -> Map<String, Value> {
+        let mut m = Map::new();
+        m.insert("state".into(), json!(self.state));
+        m.insert("session-id".into(), self.session.as_ref().map_or(Value::Null, |s| json!(s)));
+        m.insert("origin".into(), self.origin.as_ref().map_or(Value::Null, |s| json!(s)));
+        m
+    }
+}
+
+/// Where the droid keeps and finds things.
+#[derive(Debug, Clone)]
+pub struct Paths {
+    /// The droid's own `CODEX_HOME`.
+    pub codex_home: PathBuf,
+    /// The Codex executable.
+    pub codex: PathBuf,
+    /// The `portos` executable and home its Codex uses as MCP server.
+    pub portos: PathBuf,
+    pub portos_home: PathBuf,
+    /// The `portos-avatar` window executable.
+    pub avatar_window: PathBuf,
+}
+
+enum Cmd {
+    Start { text: Option<String>, origin: Origin, reply: oneshot::Sender<Result<(String, String), MachineError>> },
+    End { id: String, reply: oneshot::Sender<Result<(), MachineError>> },
+}
+
+/// A running droid. Dropping it stops everything it started.
+pub struct Droid {
+    cmds: mpsc::Sender<Cmd>,
+    status: watch::Receiver<Status>,
+    url: Option<String>,
+    task: JoinHandle<()>,
+    window: Option<std::process::Child>,
+}
+
+impl Droid {
+    /// Starts the avatar server, the window (when asked for), Codex and the
+    /// wake loop. Only the avatar server must start: anything else that
+    /// fails leaves the droid degraded, with the reason in its status.
+    pub async fn start(settings: Settings, paths: Paths, detector: Option<Box<dyn wake::Detector>>) -> Result<Droid, RpcError> {
+        let (requests_tx, requests) = mpsc::channel(32);
+        let emotes = settings.vrm.as_ref().and_then(|v| v.parent()).map(|d| d.join("emotes"));
+        let avatar = AvatarServer::start(settings.avatar_port, settings.vrm.clone(), emotes, requests_tx)
+            .await
+            .map_err(|e| typed(error_codes::UNAVAILABLE, "AVATAR_SERVER_FAILED", format!("cannot start the avatar server: {e}")))?;
+        let url = avatar.url();
+        let window = (settings.avatar == AvatarMode::Window).then(|| open_window(&paths.avatar_window, &url)).flatten();
+
+        let (paused_tx, paused) = watch::channel(false);
+        let (wake_tx, wakes) = mpsc::channel(4);
+        let mut problems = Vec::new();
+        let wake_loop = match detector {
+            Some(detector) => match wake::spawn_wake_loop(wake::source(&settings), detector, paused, wake_tx) {
+                Ok(l) => Some(l),
+                Err(e) => {
+                    problems.push(format!("no wake word: {}", e.message));
+                    None
+                }
+            },
+            None => None,
+        };
+
+        let (status_tx, status) = watch::channel(Status::default());
+        let (cmds_tx, cmds) = mpsc::channel(16);
+        let mut actor = Actor {
+            machine: Machine::new(settings.session_idle),
+            frame: Frame::default(),
+            settings,
+            avatar,
+            brain: None,
+            login: None,
+            call_up: false,
+            problems,
+            status: status_tx,
+            paused: paused_tx,
+            _wake_loop: wake_loop,
+        };
+        actor.handle(Event::SetupNeeded("Starting Codex".into()));
+        let task = tokio::spawn(actor.run(paths, cmds, requests, wakes));
+        Ok(Droid { cmds: cmds_tx, status, url: Some(url), task, window })
+    }
+
+    /// The avatar page's URL, with its token.
+    #[must_use]
+    pub fn url(&self) -> Option<&str> {
+        self.url.as_deref()
+    }
+
+    #[must_use]
+    pub fn status(&self) -> Status {
+        self.status.borrow().clone()
+    }
+
+    /// Changes of status, for publishing.
+    #[must_use]
+    pub fn watch(&self) -> watch::Receiver<Status> {
+        self.status.clone()
+    }
+
+    /// A cheap handle for commands, usable without holding the plugin's lock.
+    #[must_use]
+    pub fn handle(&self) -> DroidHandle {
+        DroidHandle { cmds: self.cmds.clone() }
+    }
+}
+
+impl Drop for Droid {
+    fn drop(&mut self) {
+        self.task.abort();
+        if let Some(mut w) = self.window.take() {
+            let _ = w.kill();
+            let _ = w.wait();
+        }
+    }
+}
+
+fn stopped() -> RpcError {
+    typed(error_codes::UNAVAILABLE, "AGENT_STOPPED", "the droid has stopped")
+}
+
+fn machine_error(e: MachineError) -> RpcError {
+    match e {
+        MachineError::Busy => typed(error_codes::CONFLICT, "AGENT_BUSY", "the droid is still working on the last request"),
+        MachineError::NotFound => typed(error_codes::NOT_FOUND, "SESSION_NOT_FOUND", "no such session"),
+        MachineError::NotReady => typed(error_codes::UNAVAILABLE, "AGENT_NOT_READY", "the droid is not set up yet"),
+    }
+}
+
+fn open_window(program: &Path, url: &str) -> Option<std::process::Child> {
+    match std::process::Command::new(program).arg(url).stdin(std::process::Stdio::null()).spawn() {
+        Ok(child) => Some(child),
+        Err(e) => {
+            eprintln!("agent: cannot open the avatar window ({}): {e}", program.display());
+            None
+        }
+    }
+}
+
+enum Done {
+    Brain(Result<Box<CodexBrain>, RpcError>),
+    Signed(Result<Option<Login>, RpcError>),
+    Turn { session: String, result: Result<String, RpcError> },
+}
+
+struct Actor {
+    machine: Machine,
+    settings: Settings,
+    avatar: AvatarServer,
+    brain: Option<Arc<CodexBrain>>,
+    frame: Frame,
+    login: Option<Login>,
+    call_up: bool,
+    problems: Vec<String>,
+    status: watch::Sender<Status>,
+    paused: watch::Sender<bool>,
+    _wake_loop: Option<wake::WakeLoop>,
+}
+
+impl Actor {
+    async fn run(
+        mut self,
+        paths: Paths,
+        mut cmds: mpsc::Receiver<Cmd>,
+        mut requests: mpsc::Receiver<AvatarRequest>,
+        mut wakes: mpsc::Receiver<()>,
+    ) {
+        let (done_tx, mut done) = mpsc::channel::<Done>(16);
+        let (events_tx, mut events) = mpsc::channel::<BrainEvent>(64);
+        let start = done_tx.clone();
+        tokio::spawn(async move {
+            let brain = CodexBrain::start(&paths.codex, &paths.codex_home, events_tx).await;
+            let _ = start.send(Done::Brain(brain.map(Box::new))).await;
+        });
+        let mut tick = tokio::time::interval(TICK);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                Some(cmd) = cmds.recv() => self.command(cmd, &done_tx),
+                Some(req) = requests.recv() => self.request(req),
+                Some(()) = wakes.recv() => {
+                    if self.brain.is_some() {
+                        let _ = self.try_handle(Event::Wake(Origin::Wake), &done_tx);
+                    }
+                }
+                Some(event) = events.recv() => self.brain_event(event, &done_tx),
+                Some(d) = done.recv() => self.done(d, &done_tx),
+                _ = tick.tick() => {
+                    let _ = self.try_handle(Event::Tick, &done_tx);
+                }
+            }
+        }
+    }
+
+    fn command(&mut self, cmd: Cmd, done: &mpsc::Sender<Done>) {
+        match cmd {
+            Cmd::Start { text, origin, reply } => {
+                if self.brain.is_none() {
+                    let _ = reply.send(Err(MachineError::NotReady));
+                    return;
+                }
+                let r = self
+                    .try_handle(Event::StartSession { text, origin }, done)
+                    .map(|()| (self.machine.session().unwrap_or_default().to_owned(), self.machine.state().as_str().to_owned()));
+                let _ = reply.send(r);
+            }
+            Cmd::End { id, reply } => {
+                let _ = reply.send(self.try_handle(Event::EndSession(id), done));
+            }
+        }
+    }
+
+    fn request(&mut self, req: AvatarRequest) {
+        match req {
+            AvatarRequest::Wake => {
+                if self.brain.is_some() {
+                    self.handle(Event::Wake(Origin::User));
+                }
+            }
+            AvatarRequest::Speaking(on) => self.handle(Event::Speaking(on)),
+            AvatarRequest::Ended => {
+                // The peer going away does not end Codex's side of the call.
+                self.end_call();
+                self.handle(Event::CallEnded);
+            }
+            AvatarRequest::Call { sdp, reply } => {
+                let Some(brain) = self.brain.clone().filter(|_| self.settings.voice != Voice::Off && self.machine.session().is_some())
+                else {
+                    let _ = reply.send(Err("no voice call now".into()));
+                    return;
+                };
+                self.call_up = true;
+                let voice = self.settings.voice;
+                tokio::spawn(async move {
+                    let _ = reply.send(brain.call(&sdp, voice).await.map_err(|e| e.message));
+                });
+            }
+        }
+    }
+
+    fn brain_event(&mut self, event: BrainEvent, done: &mpsc::Sender<Done>) {
+        match event {
+            BrainEvent::Transcript { role, text } => {
+                if role == "assistant" && !text.trim().is_empty() {
+                    self.frame.caption = Some(text);
+                }
+                self.handle(Event::Activity);
+            }
+            BrainEvent::CallClosed => {
+                self.call_up = false;
+                self.handle(Event::CallEnded);
+            }
+            BrainEvent::LoginCompleted { success } => {
+                self.login = None;
+                if success {
+                    self.handle(Event::SetupDone);
+                } else {
+                    self.ask_login(done);
+                }
+            }
+            BrainEvent::Exited(why) => {
+                self.brain = None;
+                self.call_up = false;
+                self.problems.push(format!("Codex stopped: {why}"));
+                self.handle(Event::Failed("Codex stopped".into()));
+            }
+        }
+    }
+
+    fn done(&mut self, d: Done, done: &mpsc::Sender<Done>) {
+        match d {
+            Done::Brain(Ok(brain)) => {
+                self.brain = Some(Arc::from(brain));
+                self.ask_login(done);
+            }
+            Done::Brain(Err(e)) => {
+                self.problems.push(e.message.clone());
+                self.handle(Event::Failed(format!("Codex is not available: {}", e.message)));
+            }
+            Done::Signed(Ok(None)) => {
+                self.login = None;
+                self.handle(Event::SetupDone);
+            }
+            Done::Signed(Ok(Some(login))) => {
+                self.login = Some(login);
+                self.handle(Event::SetupNeeded("Sign in to ChatGPT".into()));
+            }
+            Done::Signed(Err(e)) => {
+                self.problems.push(e.message.clone());
+                self.handle(Event::Failed(format!("Codex sign-in failed: {}", e.message)));
+            }
+            Done::Turn { session, result } => {
+                if self.machine.session() != Some(session.as_str()) {
+                    return;
+                }
+                match result {
+                    Ok(reply) => self.handle(Event::TurnFinished(reply)),
+                    Err(e) => self.handle(Event::Failed(e.message)),
+                }
+            }
+        }
+    }
+
+    /// Checks the account; signs in with a device code when signed out.
+    fn ask_login(&self, done: &mpsc::Sender<Done>) {
+        let Some(brain) = self.brain.clone() else { return };
+        let done = done.clone();
+        tokio::spawn(async move {
+            let r = match brain.signed_in().await {
+                Ok(true) => Ok(None),
+                Ok(false) => brain.login().await.map(Some),
+                Err(e) => Err(e),
+            };
+            let _ = done.send(Done::Signed(r)).await;
+        });
+    }
+
+    fn end_call(&mut self) {
+        if std::mem::take(&mut self.call_up)
+            && let Some(brain) = self.brain.clone()
+        {
+            tokio::spawn(async move { brain.end_call().await });
+        }
+    }
+
+    /// Handles an event nobody waits on: a refusal is not an error here.
+    fn handle(&mut self, event: Event) {
+        if let Ok(effects) = self.machine.handle(event, Instant::now()) {
+            self.apply(effects, None);
+        }
+    }
+
+    fn try_handle(&mut self, event: Event, done: &mpsc::Sender<Done>) -> Result<(), MachineError> {
+        let effects = self.machine.handle(event, Instant::now())?;
+        self.apply(effects, Some(done));
+        Ok(())
+    }
+
+    fn apply(&mut self, effects: Vec<Effect>, done: Option<&mpsc::Sender<Done>>) {
+        for effect in effects {
+            match effect {
+                Effect::Show(state) => {
+                    if matches!(state, State::Idle | State::Thinking) {
+                        self.frame.caption = None;
+                    }
+                    state.as_str().clone_into(&mut self.frame.state);
+                }
+                Effect::Caption(text) => self.frame.caption = Some(text),
+                Effect::RunTurn { session, text } => match (self.brain.clone(), done) {
+                    (Some(brain), Some(done)) => {
+                        let done = done.clone();
+                        tokio::spawn(async move {
+                            let result = brain.turn(&text).await;
+                            let _ = done.send(Done::Turn { session, result }).await;
+                        });
+                    }
+                    _ => {
+                        // Not reachable: a turn needs a ready machine, and
+                        // the machine is ready only with a brain.
+                        self.frame.caption = Some("Codex is not available".into());
+                    }
+                },
+                Effect::EndCall => {
+                    self.end_call();
+                    if let Some(brain) = self.brain.clone() {
+                        tokio::spawn(async move { brain.new_thread().await });
+                    }
+                }
+            }
+        }
+        self.publish();
+    }
+
+    fn publish(&mut self) {
+        let state = self.machine.state();
+        self.frame.state = state.as_str().to_owned();
+        self.frame.session = self.machine.session().map(str::to_owned);
+        self.frame.login = self.login.clone();
+        self.frame.voice = self.settings.voice != Voice::Off && self.brain.is_some();
+        self.avatar.publish(self.frame.clone());
+        let _ = self.paused.send(self.machine.session().is_some() || !matches!(state, State::Idle | State::Error(_)));
+        let status = Status {
+            state: self.frame.state.clone(),
+            session: self.frame.session.clone(),
+            origin: self.machine.origin().map(|o| o.as_str().to_owned()),
+            caption: self.frame.caption.clone(),
+            login: self.login.clone(),
+            problem: (!self.problems.is_empty()).then(|| self.problems.join("; ")),
+        };
+        self.status.send_if_modified(|s| {
+            let changed = *s != status;
+            *s = status;
+            changed
+        });
+    }
+}
+
+/// Finds the Codex executable: the configured path, then one beside the
+/// worker, then `PATH`.
+#[must_use]
+pub fn find_codex(configured: Option<&Path>, beside: Option<&Path>) -> Option<PathBuf> {
+    if let Some(p) = configured {
+        return Some(p.to_owned());
+    }
+    let names: &[&str] = if cfg!(windows) { &["codex.exe", "codex.cmd"] } else { &["codex"] };
+    let dirs = beside
+        .map(Path::to_owned)
+        .into_iter()
+        .chain(std::env::var_os("PATH").map_or_else(Vec::new, |p| std::env::split_paths(&p).collect::<Vec<_>>()));
+    for dir in dirs {
+        for name in names {
+            let p = dir.join(name);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+fn exe(name: &str) -> String {
+    format!("{name}{}", std::env::consts::EXE_SUFFIX)
+}
+
+/// The Port OS home of an instance, from its data directory
+/// (`<home>/instances/<id>/data`).
+#[must_use]
+pub fn portos_home(data_directory: &Path) -> Option<PathBuf> {
+    data_directory.parent()?.parent()?.parent().map(Path::to_owned)
+}
+
+#[derive(Default)]
+struct Inner {
+    settings: Option<Settings>,
+    droid: Option<Droid>,
+    publisher: Option<JoinHandle<()>>,
+}
+
+/// The agent plugin.
+#[derive(Default)]
+pub struct AgentPlugin {
+    inner: Mutex<Inner>,
+}
+
+impl AgentPlugin {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn status(&self) -> Status {
+        self.lock().droid.as_ref().map_or_else(Status::default, Droid::status)
+    }
+
+    async fn start_droid(&self, params: &InstanceStartParams) -> Result<(Settings, Droid), RpcError> {
+        let settings = Settings::from_config(&params.config)?;
+        let detector = wake::detector(&settings)?;
+        let data = PathBuf::from(&params.data_directory);
+        let worker_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_owned));
+        let portos = settings
+            .portos_path
+            .clone()
+            .or_else(|| worker_dir.as_ref().map(|d| d.join(exe("portos"))))
+            .unwrap_or_else(|| PathBuf::from(exe("portos")));
+        let portos_home = portos_home(&data)
+            .ok_or_else(|| typed(error_codes::INTERNAL_ERROR, "DATA_DIRECTORY_UNEXPECTED", "unexpected data directory"))?;
+        let codex_home = data.join("codex");
+        let spec = home::HomeSpec {
+            portos: portos.clone(),
+            portos_home: portos_home.clone(),
+            model: settings.model.clone(),
+            unattended: settings.unattended,
+            name: settings.name.clone(),
+        };
+        home::write(&codex_home, &spec)
+            .map_err(|e| typed(error_codes::INTERNAL_ERROR, "CODEX_HOME_FAILED", format!("cannot write {}: {e}", codex_home.display())))?;
+        let codex = find_codex(settings.codex_path.as_deref(), worker_dir.as_deref()).unwrap_or_else(|| PathBuf::from(exe("codex")));
+        let avatar_window = worker_dir.map_or_else(|| PathBuf::from(exe("portos-avatar")), |d| d.join(exe("portos-avatar")));
+        let paths = Paths { codex_home, codex, portos, portos_home, avatar_window };
+        let droid = Droid::start(settings.clone(), paths, detector).await?;
+        Ok((settings, droid))
+    }
+}
+
+impl Plugin for AgentPlugin {
+    async fn validate_config(&self, config: &Value) -> Result<(), RpcError> {
+        let settings = Settings::from_config(config)?;
+        wake::detector(&settings).map(|_| ())
+    }
+
+    async fn start(&self, ctx: Context, params: InstanceStartParams) -> Result<(), RpcError> {
+        let (settings, droid) = self.start_droid(&params).await?;
+        let mut changes = droid.watch();
+        let publisher = tokio::spawn(async move {
+            let mut revision = 1;
+            let mut last = Map::new();
+            while changes.changed().await.is_ok() {
+                let attrs = changes.borrow_and_update().attributes();
+                if attrs != last {
+                    revision += 1;
+                    ctx.publish_attributes(ROUTE_ID, revision, attrs.clone()).await;
+                    last = attrs;
+                }
+            }
+        });
+        let mut g = self.lock();
+        if let Some(p) = g.publisher.replace(publisher) {
+            p.abort();
+        }
+        g.settings = Some(settings);
+        g.droid = Some(droid);
+        Ok(())
+    }
+
+    async fn routes(&self) -> Result<RoutesEnumerateResult, RpcError> {
+        let name = self
+            .lock()
+            .settings
+            .as_ref()
+            .map(|s| s.name.clone())
+            .ok_or_else(|| typed(error_codes::UNAVAILABLE, "NOT_STARTED", "not started"))?;
+        Ok(RoutesEnumerateResult {
+            revision: 1,
+            routes: vec![WorkerRoute {
+                native_id: ROUTE_ID.into(),
+                display_name: name,
+                interfaces: vec![InterfaceRef { name: ns(), version: "1.0".into(), messages: None, configuration: None }],
+                availability: Availability::Ready,
+                attributes: self.status().attributes(),
+                ontological_types: vec!["VOICE_ASSISTANT".into()],
+                manufacturer: None,
+                model: None,
+                mac_addresses: Vec::new(),
+            }],
+        })
+    }
+
+    async fn dispatch(&self, params: DispatchParams) -> Result<DispatchResult, RpcError> {
+        if params.local_route_id != ROUTE_ID {
+            return Err(RpcError::new(error_codes::NOT_FOUND, format!("no route {:?}", params.local_route_id)));
+        }
+        let h = &params.message.header;
+        let body = &params.message.body;
+        if h.namespace != ns() {
+            return Err(RpcError::new(error_codes::UNSUPPORTED, format!("unsupported message {}/{}", h.namespace, h.name)));
+        }
+        let droid =
+            self.lock().droid.as_ref().map(Droid::handle).ok_or_else(|| typed(error_codes::UNAVAILABLE, "NOT_STARTED", "not started"))?;
+        let response = match h.name.as_str() {
+            "start-session" => {
+                let text = body.get("initialText").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned);
+                let (session, state) = droid.start_session(text, Origin::PortOs).await?;
+                Some(Message {
+                    header: MessageHeader {
+                        namespace: h.namespace.clone(),
+                        name: "start-session-response".into(),
+                        version: h.version.clone(),
+                    },
+                    body: json!({"sessionId": session, "state": state}),
+                })
+            }
+            "end-session" => {
+                let id = body
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| typed(error_codes::INVALID_PARAMS, "SESSION_ID_REQUIRED", "end-session needs sessionId"))?;
+                droid.end_session(id).await?;
+                None
+            }
+            other => return Err(RpcError::new(error_codes::UNSUPPORTED, format!("unsupported message {INTERFACE}/{other}"))),
+        };
+        Ok(DispatchResult { outcome: Outcome::Completed, response })
+    }
+
+    async fn query_attributes(&self, _params: AttributesQueryParams) -> Result<Map<String, Value>, RpcError> {
+        Ok(self.status().attributes())
+    }
+
+    async fn health(&self) -> HealthResult {
+        let status = self.status();
+        match status.problem {
+            Some(detail) => HealthResult { status: HealthStatus::Degraded, detail: Some(detail) },
+            None if status.state == "error" => HealthResult { status: HealthStatus::Degraded, detail: status.caption },
+            None => HealthResult { status: HealthStatus::Ok, detail: None },
+        }
+    }
+
+    async fn stop(&self) {
+        let (droid, publisher) = {
+            let mut g = self.lock();
+            (g.droid.take(), g.publisher.take())
+        };
+        if let Some(p) = publisher {
+            p.abort();
+        }
+        drop(droid);
+    }
+}
+
+/// Sends commands to a [`Droid`].
+#[derive(Clone)]
+pub struct DroidHandle {
+    cmds: mpsc::Sender<Cmd>,
+}
+
+impl DroidHandle {
+    /// Starts (or continues) a session; with `text`, runs it as a turn.
+    /// Returns the session id and the state.
+    pub async fn start_session(&self, text: Option<String>, origin: Origin) -> Result<(String, String), RpcError> {
+        let (reply, rx) = oneshot::channel();
+        self.cmds.send(Cmd::Start { text, origin, reply }).await.map_err(|_| stopped())?;
+        rx.await.map_err(|_| stopped())?.map_err(machine_error)
+    }
+
+    pub async fn end_session(&self, id: &str) -> Result<(), RpcError> {
+        let (reply, rx) = oneshot::channel();
+        self.cmds.send(Cmd::End { id: id.to_owned(), reply }).await.map_err(|_| stopped())?;
+        rx.await.map_err(|_| stopped())?.map_err(machine_error)
+    }
+}
+
+#[cfg(test)]
+mod tests;

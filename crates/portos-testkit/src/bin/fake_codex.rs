@@ -13,7 +13,8 @@
 //!   `CODEX_HOME/turns.log`.
 //! - A realtime start is answered with the SDP `v=0 fake-answer`.
 //!
-//! Run as `portos-fake-codex app-server`.
+//! Run as `portos-fake-codex app-server`; `--version` prints a patched
+//! (`-portos`) version.
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -39,8 +40,7 @@ fn portos_server(home: &Path) -> Result<(String, Vec<String>), String> {
     let args = server
         .get("args")
         .and_then(toml::Value::as_array)
-        .map(|a| a.iter().filter_map(toml::Value::as_str).map(str::to_owned).collect())
-        .unwrap_or_default();
+        .map_or_else(Vec::new, |a| a.iter().filter_map(toml::Value::as_str).map(str::to_owned).collect());
     Ok((command, args))
 }
 
@@ -97,6 +97,10 @@ fn reply_to(home: &Path, text: &str) -> String {
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--version") {
+        println!("codex-cli 0.0.0-portos");
+        return;
+    }
     if std::env::args().nth(1).as_deref() != Some("app-server") {
         eprintln!("usage: portos-fake-codex app-server");
         std::process::exit(2);

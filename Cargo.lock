@@ -2997,6 +2997,7 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "ed25519-dalek",
+ "portos-agent",
  "portos-cloud",
  "portos-config",
  "portos-domain",
@@ -3228,6 +3229,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-tungstenite",
+ "toml 0.8.23",
 ]
 
 [[package]]

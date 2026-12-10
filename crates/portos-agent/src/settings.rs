@@ -18,7 +18,7 @@ pub(crate) fn invalid_config(reason: &str, message: impl Into<String>) -> RpcErr
 /// How the droid talks back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Voice {
-    /// GPT-Live (realtime v3) in the ChatGPT account's voice.
+    /// `GPT-Live` (realtime v3) in the `ChatGPT` account's voice.
     Live,
     /// The Realtime API (v2); needs the patched Codex.
     Realtime,

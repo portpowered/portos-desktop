@@ -23,7 +23,7 @@ use rpc::Rpc;
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// Agent turns can run tools for a long time (a build, a hand-off).
-const TURN_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+const TURN_TIMEOUT: Duration = Duration::from_mins(15);
 
 /// What Codex tells the droid between calls.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,7 +41,7 @@ pub enum BrainEvent {
     Exited(String),
 }
 
-/// A ChatGPT device-code sign-in in progress.
+/// A `ChatGPT` device-code sign-in in progress.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Login {
     pub url: String,
@@ -132,7 +132,7 @@ impl CodexBrain {
         Ok(r.get("account").is_some_and(|a| !a.is_null()))
     }
 
-    /// Starts a ChatGPT device-code sign-in; `LoginCompleted` follows.
+    /// Starts a `ChatGPT` device-code sign-in; `LoginCompleted` follows.
     pub async fn login(&self) -> Result<Login, RpcError> {
         let r = self.rpc.request("account/login/start", json!({"type": "chatgptDeviceCode"}), START_TIMEOUT).await?;
         match (r.get("verificationUrl").and_then(Value::as_str), r.get("userCode").and_then(Value::as_str)) {

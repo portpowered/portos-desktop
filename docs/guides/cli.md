@@ -195,7 +195,7 @@ remote_control = false        # allow Port OS Cloud to control this computer (M3
 allow_computer_use = false    # offer computer use to local MCP clients
 ```
 
-MCP clients are refused computer use (exit code 8, or an MCP tool error) until `allow_computer_use = true`. The computer-use plugin also has its own allowlist. With an empty `allowed_apps`, every session is refused with `CONSENT_REQUIRED`. See [the computer-use contract](../computer-use-contract.md) for the full rules.
+MCP clients are refused computer use (exit code 8, or an MCP tool error) until `allow_computer_use = true`. The computer-use plugin also has its own allowlist. With an empty `allowed_apps`, every session is refused with `CONSENT_REQUIRED`; `allowed_apps = ["*"]` allows every application. See [the computer-use contract](../computer-use-contract.md) for the full rules.
 
 The plugin's `computer-use` messages are:
 - **Sessions:** `start-session` and `end-session`.

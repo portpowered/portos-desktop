@@ -1,0 +1,380 @@
+//! The avatar page server over raw TCP, as the webview would talk to it.
+
+use std::time::Duration;
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio::sync::mpsc;
+use tokio::time::timeout;
+
+use super::*;
+
+const WAIT: Duration = Duration::from_secs(10);
+
+struct Reply {
+    status: u16,
+    head: String,
+    body: Vec<u8>,
+}
+
+impl Reply {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.head.split("\r\n").skip(1).find_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            key.eq_ignore_ascii_case(name).then(|| value.trim())
+        })
+    }
+}
+
+async fn plain_server() -> (AvatarServer, mpsc::Receiver<AvatarRequest>) {
+    with_files(None, None).await
+}
+
+async fn with_files(model: Option<PathBuf>, emotes: Option<PathBuf>) -> (AvatarServer, mpsc::Receiver<AvatarRequest>) {
+    let (tx, rx) = mpsc::channel(8);
+    let server = AvatarServer::start(0, model, emotes, tx).await.unwrap();
+    (server, rx)
+}
+
+fn host(server: &AvatarServer) -> String {
+    format!("127.0.0.1:{}", server.port())
+}
+
+/// Sends `raw` and reads the whole response (the server closes after it).
+async fn exchange(server: &AvatarServer, raw: &[u8]) -> Reply {
+    let mut stream = TcpStream::connect(("127.0.0.1", server.port())).await.unwrap();
+    stream.write_all(raw).await.unwrap();
+    let mut out = Vec::new();
+    timeout(WAIT, stream.read_to_end(&mut out)).await.unwrap().unwrap();
+    let end = out.windows(4).position(|w| w == b"\r\n\r\n").expect("a response head");
+    let head = String::from_utf8(out[..end].to_vec()).unwrap();
+    let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+    Reply { status, head, body: out[end + 4..].to_vec() }
+}
+
+async fn get(server: &AvatarServer, target: &str) -> Reply {
+    request(server, "GET", target, b"").await
+}
+
+/// A request to `path` with the server's token and Host.
+async fn request(server: &AvatarServer, method: &str, path: &str, body: &[u8]) -> Reply {
+    let sep = if path.contains('?') { '&' } else { '?' };
+    let mut raw =
+        format!("{method} {path}{sep}t={} HTTP/1.1\r\nHost: {}\r\nContent-Length: {}\r\n\r\n", server.token(), host(server), body.len())
+            .into_bytes();
+    raw.extend_from_slice(body);
+    exchange(server, &raw).await
+}
+
+async fn next_request(rx: &mut mpsc::Receiver<AvatarRequest>) -> AvatarRequest {
+    timeout(WAIT, rx.recv()).await.unwrap().unwrap()
+}
+
+#[tokio::test]
+async fn serves_page_with_token() {
+    let (server, _rx) = plain_server().await;
+    assert_eq!(server.token().len(), 32);
+    assert!(server.token().chars().all(|c| c.is_ascii_hexdigit()));
+    assert_eq!(server.url(), format!("http://127.0.0.1:{}/?t={}", server.port(), server.token()));
+
+    for (path, kind, body) in [
+        ("/", "text/html; charset=utf-8", PAGE),
+        ("/avatar.js", "text/javascript; charset=utf-8", SCRIPT),
+        ("/avatar.css", "text/css; charset=utf-8", STYLE),
+        ("/vrm.js", "text/javascript; charset=utf-8", VRM_RUNTIME),
+    ] {
+        let reply = get(&server, path).await;
+        assert_eq!(reply.status, 200, "{path}");
+        assert_eq!(reply.header("content-type"), Some(kind), "{path}");
+        assert_eq!(reply.header("cache-control"), Some("no-store"), "{path}");
+        assert_eq!(reply.header("content-security-policy"), None, "{path}");
+        assert_eq!(reply.body, body, "{path}");
+    }
+    // localhost is a valid Host too.
+    let raw = format!("GET /?t={} HTTP/1.1\r\nHost: localhost:{}\r\n\r\n", server.token(), server.port());
+    assert_eq!(exchange(&server, raw.as_bytes()).await.status, 200);
+    assert_eq!(get(&server, "/nope").await.status, 404);
+}
+
+#[tokio::test]
+async fn requests_without_token_are_forbidden() {
+    let (server, _rx) = plain_server().await;
+    let port = server.port();
+    let token = server.token().to_owned();
+    let wrong = "0".repeat(32);
+    for raw in [
+        format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"),
+        format!("GET /?t= HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"),
+        format!("GET /?t={wrong} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"),
+        format!("GET /?t={token}0 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"),
+        format!("GET /?t={token} HTTP/1.1\r\nHost: evil.example:{port}\r\n\r\n"),
+        format!("GET /?t={token} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"),
+        format!("GET /?t={token} HTTP/1.1\r\nHost: 127.0.0.1:1{port}\r\n\r\n"),
+        format!("GET /?t={token} HTTP/1.1\r\n\r\n"),
+        format!("GET /nope HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"),
+        format!("POST /v1/wake HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 0\r\n\r\n"),
+    ] {
+        let reply = exchange(&server, raw.as_bytes()).await;
+        assert_eq!(reply.status, 403, "{raw}");
+        assert_eq!(reply.body, b"", "{raw}");
+        assert_eq!(reply.header("content-type"), None, "{raw}");
+    }
+}
+
+#[tokio::test]
+async fn favicon_is_404() {
+    let (server, _rx) = plain_server().await;
+    let raw = format!("GET /favicon.ico HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", server.port());
+    assert_eq!(exchange(&server, raw.as_bytes()).await.status, 404);
+    assert_eq!(get(&server, "/favicon.ico").await.status, 404);
+}
+
+#[tokio::test]
+async fn missing_model_is_404() {
+    let (server, _rx) = plain_server().await;
+    assert_eq!(get(&server, "/v1/model.vrm").await.status, 404);
+    assert_eq!(request(&server, "HEAD", "/v1/model.vrm", b"").await.status, 404);
+
+    let dir = tempfile::tempdir().unwrap();
+    let (server, _rx) = with_files(Some(dir.path().join("missing.vrm")), None).await;
+    assert_eq!(get(&server, "/v1/model.vrm").await.status, 404);
+    // A directory is not a model either.
+    let (server, _rx) = with_files(Some(dir.path().to_owned()), None).await;
+    assert_eq!(get(&server, "/v1/model.vrm").await.status, 404);
+}
+
+#[tokio::test]
+async fn model_is_served() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = dir.path().join("droid.vrm");
+    let bytes: Vec<u8> = b"glTF".iter().copied().chain((0..100_000u32).map(|i| (i % 251) as u8)).collect();
+    std::fs::write(&model, &bytes).unwrap();
+    let (server, _rx) = with_files(Some(model), None).await;
+
+    let reply = get(&server, "/v1/model.vrm").await;
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.header("content-type"), Some("model/gltf-binary"));
+    assert_eq!(reply.header("content-length"), Some(bytes.len().to_string().as_str()));
+    assert_eq!(reply.body, bytes);
+}
+
+#[tokio::test]
+async fn head_has_no_body() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = dir.path().join("droid.vrm");
+    std::fs::write(&model, b"glTF model").unwrap();
+    let (server, _rx) = with_files(Some(model), None).await;
+
+    for (path, len) in [("/", PAGE.len()), ("/vrm.js", VRM_RUNTIME.len()), ("/v1/model.vrm", 10)] {
+        let reply = request(&server, "HEAD", path, b"").await;
+        assert_eq!(reply.status, 200, "{path}");
+        assert_eq!(reply.header("content-length"), Some(len.to_string().as_str()), "{path}");
+        assert_eq!(reply.body, b"", "{path}");
+    }
+    let reply = request(&server, "HEAD", "/v1/events", b"").await;
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.header("content-type"), Some("text/event-stream"));
+    assert_eq!(reply.body, b"");
+}
+
+/// An open `/v1/events` stream.
+struct Events {
+    stream: TcpStream,
+    buf: Vec<u8>,
+}
+
+impl Events {
+    async fn open(server: &AvatarServer) -> Events {
+        let mut stream = TcpStream::connect(("127.0.0.1", server.port())).await.unwrap();
+        let raw = format!("GET /v1/events?t={} HTTP/1.1\r\nHost: {}\r\n\r\n", server.token(), host(server));
+        stream.write_all(raw.as_bytes()).await.unwrap();
+        let mut events = Events { stream, buf: Vec::new() };
+        let head = events.until(b"\r\n\r\n").await;
+        let head = String::from_utf8(head).unwrap();
+        assert!(head.starts_with("HTTP/1.1 200 "), "{head}");
+        assert!(head.to_ascii_lowercase().contains("content-type: text/event-stream"), "{head}");
+        events
+    }
+
+    /// The bytes up to and including `end`.
+    async fn until(&mut self, end: &[u8]) -> Vec<u8> {
+        let read = async {
+            loop {
+                if let Some(at) = self.buf.windows(end.len()).position(|w| w == end) {
+                    return self.buf.drain(..at + end.len()).collect::<Vec<u8>>();
+                }
+                let mut chunk = [0u8; 4096];
+                let n = self.stream.read(&mut chunk).await.unwrap();
+                assert!(n > 0, "the stream ended");
+                self.buf.extend_from_slice(&chunk[..n]);
+            }
+        };
+        timeout(WAIT, read).await.unwrap()
+    }
+
+    /// The next `data:` event, parsed.
+    async fn frame(&mut self) -> serde_json::Value {
+        loop {
+            let event = String::from_utf8(self.until(b"\n\n").await).unwrap();
+            if let Some(json) = event.strip_prefix("data: ") {
+                return serde_json::from_str(json.trim_end()).unwrap();
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn events_stream_latest_frame() {
+    let (server, _rx) = plain_server().await;
+    server.publish(Frame { state: "thinking".into(), ..Frame::default() });
+    server.publish(Frame {
+        state: "setup".into(),
+        caption: Some("Sign in\nplease".into()),
+        login: Some(crate::codex::Login { url: "https://example.test/device".into(), code: "AB-12".into() }),
+        voice: false,
+        session: None,
+    });
+    let mut events = Events::open(&server).await;
+    let first = events.frame().await;
+    assert_eq!(first["state"], "setup");
+    assert_eq!(first["caption"], "Sign in\nplease");
+    assert_eq!(first["login"]["code"], "AB-12");
+
+    server.publish(Frame { state: "listening".into(), voice: true, session: Some("s1".into()), ..Frame::default() });
+    let next = events.frame().await;
+    assert_eq!(next["state"], "listening");
+    assert_eq!(next["voice"], true);
+    assert_eq!(next["session"], "s1");
+
+    // A second stream starts with the latest.
+    let mut other = Events::open(&server).await;
+    assert_eq!(other.frame().await["state"], "listening");
+
+    // Stopping ends the streams.
+    server.stop();
+    let mut rest = Vec::new();
+    timeout(WAIT, events.stream.read_to_end(&mut rest)).await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn wake_speaking_ended_are_forwarded() {
+    let (server, mut rx) = plain_server().await;
+
+    assert_eq!(request(&server, "POST", "/v1/wake", b"").await.status, 204);
+    assert!(matches!(next_request(&mut rx).await, AvatarRequest::Wake));
+
+    assert_eq!(request(&server, "POST", "/v1/speaking", b"1").await.status, 204);
+    assert!(matches!(next_request(&mut rx).await, AvatarRequest::Speaking(true)));
+    assert_eq!(request(&server, "POST", "/v1/speaking", b"0").await.status, 204);
+    assert!(matches!(next_request(&mut rx).await, AvatarRequest::Speaking(false)));
+    assert_eq!(request(&server, "POST", "/v1/speaking", b"maybe").await.status, 400);
+
+    assert_eq!(request(&server, "POST", "/v1/ended", b"").await.status, 204);
+    assert!(matches!(next_request(&mut rx).await, AvatarRequest::Ended));
+
+    assert_eq!(get(&server, "/v1/wake").await.status, 405);
+    assert!(rx.try_recv().is_err());
+
+    // The worker gone: the page learns it.
+    drop(rx);
+    assert_eq!(request(&server, "POST", "/v1/wake", b"").await.status, 503);
+}
+
+#[tokio::test]
+async fn call_relays_offer_and_answer() {
+    let (server, mut rx) = plain_server().await;
+    let worker = tokio::spawn(async move {
+        for answer in [Ok("v=0 answer".to_owned()), Err("realtime refused".to_owned())] {
+            let AvatarRequest::Call { sdp, reply } = next_request(&mut rx).await else { panic!("not a call") };
+            assert_eq!(sdp, "v=0 offer");
+            reply.send(answer).unwrap();
+        }
+        // A dropped reply is an error too.
+        let AvatarRequest::Call { reply, .. } = next_request(&mut rx).await else { panic!("not a call") };
+        drop(reply);
+    });
+
+    let reply = request(&server, "POST", "/v1/call", b"v=0 offer").await;
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.header("content-type"), Some("application/sdp"));
+    assert_eq!(reply.body, b"v=0 answer");
+
+    let reply = request(&server, "POST", "/v1/call", b"v=0 offer").await;
+    assert_eq!(reply.status, 502);
+    assert_eq!(reply.body, b"realtime refused");
+
+    let reply = request(&server, "POST", "/v1/call", b"v=0 offer").await;
+    assert_eq!(reply.status, 502);
+    timeout(WAIT, worker).await.unwrap().unwrap();
+
+    assert_eq!(request(&server, "POST", "/v1/call", b"").await.status, 400);
+}
+
+#[tokio::test]
+async fn oversized_body_is_413() {
+    let (server, mut rx) = plain_server().await;
+    // Only the head: the server answers from Content-Length alone.
+    let raw =
+        format!("POST /v1/call?t={} HTTP/1.1\r\nHost: {}\r\nContent-Length: {}\r\n\r\n", server.token(), host(&server), 2 * http::MAX_BODY);
+    assert_eq!(exchange(&server, raw.as_bytes()).await.status, 413);
+
+    // Headers over the limit.
+    let raw = format!("GET /?t={} HTTP/1.1\r\nHost: {}\r\nX-Pad: {}\r\n\r\n", server.token(), host(&server), "a".repeat(20_000));
+    assert_eq!(exchange(&server, raw.as_bytes()).await.status, 413);
+
+    assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn emotes_are_served_without_traversal() {
+    let root = tempfile::tempdir().unwrap();
+    let emotes = root.path().join("emotes");
+    std::fs::create_dir(&emotes).unwrap();
+    std::fs::write(emotes.join("wave.vrma"), b"glTF wave").unwrap();
+    std::fs::write(emotes.join("pack.json"), b"{}").unwrap();
+    std::fs::write(root.path().join("x"), b"secret").unwrap();
+    let (server, _rx) = with_files(None, Some(emotes)).await;
+
+    let reply = get(&server, "/v1/emotes/wave.vrma").await;
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.header("content-type"), Some("model/gltf-binary"));
+    assert_eq!(reply.body, b"glTF wave");
+    assert_eq!(get(&server, "/v1/emotes/pack.json").await.header("content-type"), Some("application/json"));
+
+    for path in [
+        "/v1/emotes/..%2Fx",
+        "/v1/emotes/../x",
+        "/v1/emotes/%2E%2E%2Fx",
+        "/v1/emotes/..%5Cx",
+        "/v1/emotes/..",
+        "/v1/emotes/",
+        "/v1/emotes/missing.vrma",
+        "/v1/emotes/C:%2Fx",
+    ] {
+        let reply = get(&server, path).await;
+        assert_eq!(reply.status, 404, "{path}");
+        assert_eq!(reply.body, b"", "{path}");
+    }
+
+    // No emotes directory: every emote is missing.
+    let (bare, _rx) = plain_server().await;
+    assert_eq!(get(&bare, "/v1/emotes/wave.vrma").await.status, 404);
+}
+
+#[tokio::test]
+async fn stop_closes_the_port() {
+    let (server, _rx) = plain_server().await;
+    let port = server.port();
+    drop(server);
+    // The listener closes once the accept task sees the stop.
+    let closed = async {
+        loop {
+            match TcpStream::connect(("127.0.0.1", port)).await {
+                Err(_) => return,
+                Ok(stream) => drop(stream),
+            }
+            tokio::task::yield_now().await;
+        }
+    };
+    timeout(WAIT, closed).await.unwrap();
+}

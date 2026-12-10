@@ -71,7 +71,7 @@ impl Rpc {
                 }
             }
             me.closed.store(true, Ordering::SeqCst);
-            let waiting: Vec<_> = me.pending.lock().map(|mut p| p.drain().map(|(_, tx)| tx).collect()).unwrap_or_default();
+            let waiting: Vec<_> = me.pending.lock().map_or_else(|_| Vec::new(), |mut p| p.drain().map(|(_, tx)| tx).collect());
             for tx in waiting {
                 let _ = tx.send(Err(lost()));
             }

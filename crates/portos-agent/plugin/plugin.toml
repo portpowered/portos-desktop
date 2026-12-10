@@ -20,4 +20,8 @@ shutdown_timeout_ms = 5000
 max_concurrent_requests = 8
 [permissions]
 local_network = true
-desktop = true
+# Not a desktop plugin for the [desktop]/[mcp] policy, so `portos mcp`
+# clients (Claude) can reach the droid. Its Codex runs unattended with full
+# access, so this is a safeguard left off on purpose for now; revisit before
+# release.
+desktop = false

@@ -4,7 +4,7 @@
   "properties": {
     "backend": {"type": "string", "enum": ["native", "fake"]},
     "name": {"type": "string"},
-    "allowed_apps": {"type": "array", "items": {"type": "string"}},
+    "allowed_apps": {"type": "array", "items": {"type": "string"}, "description": "Application IDs sessions may observe and control. [\"*\"] allows every application. Empty refuses every session."},
     "allow_display_capture": {"type": "boolean"},
     "session_ttl_seconds": {"type": "integer", "minimum": 1},
     "observation_ttl_seconds": {"type": "integer", "minimum": 1}

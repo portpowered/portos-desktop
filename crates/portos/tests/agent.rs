@@ -1,0 +1,269 @@
+//! The droid end to end, with fakes: a daemon runs the mock light and the
+//! agent plugin, whose brain is `portos-fake-codex` and whose microphone is
+//! a WAV file. No window opens (`avatar = "none"`) and no network is used.
+//!
+//! - Wake: a 1 kHz tone in the WAV starts a session (`wake_engine = "tone"`).
+//! - Told to do things: `start-session` with "turn off the kitchen" runs a
+//!   Codex turn, the fake Codex calls `portos mcp` `control`, and the light
+//!   goes off. Once through the local API, once as Claude would, through
+//!   `portos mcp`.
+//! - Sessions end, and unknown ones are `NOT_FOUND`.
+//! - `portos agent setup` and `doctor`.
+//!
+//! Needs `cargo build --workspace` first.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+use portos_agent::wake::wav;
+use portos_testkit::{TestHome, workspace_bin};
+use serde_json::{Value, json};
+
+const PORTOS: &str = env!("CARGO_BIN_EXE_portos");
+const TARGET: &str = "agent/assistant";
+
+fn portos(home: &Path) -> Command {
+    let mut c = Command::new(PORTOS);
+    c.arg("--home").arg(home).env("PORTOS_LOG", "warn");
+    c
+}
+
+fn run(home: &Path, args: &[&str]) -> Output {
+    portos(home).args(args).stdin(Stdio::null()).output().unwrap()
+}
+
+fn text(o: &Output) -> String {
+    format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+}
+
+fn plugin_src() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../portos-agent/plugin")
+}
+
+/// A release directory for the agent plugin, as the packages lay it out.
+fn agent_release(dir: &Path) -> PathBuf {
+    let rel = dir.join("agent-release");
+    std::fs::create_dir_all(rel.join("bin")).unwrap();
+    for f in ["plugin.toml", "config.schema.json"] {
+        std::fs::copy(plugin_src().join(f), rel.join(f)).unwrap();
+    }
+    let exe = format!("portos-agent-worker{}", std::env::consts::EXE_SUFFIX);
+    std::fs::copy(workspace_bin("portos-agent-worker"), rel.join("bin").join(exe)).unwrap();
+    rel
+}
+
+/// 16 kHz mono: `silence` seconds, then `tone` seconds of 1 kHz.
+fn tone_wav(path: &Path, silence: f32, tone: f32) {
+    let rate = 16_000u32;
+    let mut samples = vec![0i16; (silence * 16_000.0) as usize];
+    let n = (tone * 16_000.0) as usize;
+    samples.extend((0..n).map(|i| ((i as f32 * 2.0 * std::f32::consts::PI * 1000.0 / 16_000.0).sin() * 12_000.0) as i16));
+    wav::write(path, rate, &samples).unwrap();
+}
+
+/// A home with the mock light (`kitchen`, on) and the droid.
+fn home_with_droid(extra_config: &str) -> TestHome {
+    let th = TestHome::new();
+    th.install_mock_light(&workspace_bin("portos-mock-light-worker"));
+    th.add_mock_instance("lights", "");
+    let rel = agent_release(th.path());
+    let o = run(th.path(), &["plugin", "install", "--from", rel.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", text(&o));
+    let toml_path = |p: &Path| toml::Value::String(p.display().to_string()).to_string();
+    let body = format!(
+        "schema_version = 1\n[instance]\nid = \"agent\"\nplugin = \"agent\"\nversion = \"0.1.0\"\n[config]\navatar = \"none\"\n\
+         voice = \"off\"\ncodex_path = {}\nportos_path = {}\n{extra_config}",
+        toml_path(&workspace_bin("portos-fake-codex")),
+        toml_path(Path::new(PORTOS)),
+    );
+    std::fs::write(th.home.instances_dir().join("agent.toml"), body).unwrap();
+    th
+}
+
+struct Daemon(Child);
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn wait_for<T>(within: Duration, what: &str, mut check: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + within;
+    loop {
+        if let Some(v) = check() {
+            return v;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn start_daemon(home: &Path) -> Daemon {
+    let child = portos(home).arg("daemon").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let d = Daemon(child);
+    wait_for(Duration::from_secs(30), "the daemon", || {
+        let o = run(home, &["--no-ephemeral", "--json", "status"]);
+        let v: Value = serde_json::from_slice(&o.stdout).ok()?;
+        (v["starting"] == false && v["instances"]["ready"] == v["instances"]["configured"]).then_some(())
+    });
+    d
+}
+
+/// The droid's attributes, from the daemon.
+fn droid(home: &Path) -> Value {
+    let o = run(home, &["--no-ephemeral", "--json", "devices", "show", TARGET]);
+    assert!(o.status.success(), "{}", text(&o));
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    v["attributes"].clone()
+}
+
+fn wait_state(home: &Path, state: &str) -> Value {
+    wait_for(Duration::from_secs(20), &format!("state {state}"), || {
+        let a = droid(home);
+        (a["state"] == state).then_some(a)
+    })
+}
+
+fn light(home: &Path) -> String {
+    let o = run(home, &["--no-ephemeral", "devices", "show", "lights/kitchen"]);
+    String::from_utf8_lossy(&o.stdout).trim().to_owned()
+}
+
+fn control(home: &Path, message: &str, body: &Value) -> Output {
+    run(home, &["--no-ephemeral", "--json", "devices", "control", TARGET, "assistant-session", message, "--body", &body.to_string()])
+}
+
+#[test]
+fn wake_tone_starts_listening() {
+    let th = home_with_droid("wake_engine = \"tone\"\nwake_wav = \"wake.wav\"\n");
+    // The WAV path is relative to nothing the worker knows: make it absolute.
+    let wav_path = th.path().join("wake.wav");
+    tone_wav(&wav_path, 1.0, 1.0);
+    let f = th.home.instances_dir().join("agent.toml");
+    let body =
+        std::fs::read_to_string(&f).unwrap().replace("\"wake.wav\"", &toml::Value::String(wav_path.display().to_string()).to_string());
+    std::fs::write(&f, body).unwrap();
+    let _d = start_daemon(th.path());
+    let a = wait_state(th.path(), "listening");
+    assert_eq!(a["origin"], "wake");
+    assert!(a["session-id"].as_str().is_some_and(|s| s.starts_with("s-")));
+}
+
+#[test]
+fn told_to_do_things_through_the_local_api_and_mcp() {
+    let th = home_with_droid("wake_engine = \"off\"\n");
+    let h = th.path();
+    let _d = start_daemon(h);
+    wait_state(h, "idle");
+    assert_eq!(light(h), "power = on");
+
+    // The local API (what `portos devices control` uses).
+    let o = control(h, "start-session", &json!({"initialText": "Turn off the kitchen"}));
+    assert!(o.status.success(), "{}", text(&o));
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    let session = v["response"]["body"]["sessionId"].as_str().unwrap().to_owned();
+    assert_eq!(v["response"]["body"]["state"], "thinking");
+    wait_for(Duration::from_secs(20), "the light to go off", || (light(h) == "power = off").then_some(()));
+    let a = wait_state(h, "speaking");
+    assert_eq!(a["session-id"], session.as_str());
+    assert_eq!(a["origin"], "port-os");
+
+    // Ending: an unknown session is NOT_FOUND (exit 7); the real one idles.
+    let o = control(h, "end-session", &json!({"sessionId": "s-999"}));
+    assert_eq!(o.status.code(), Some(7), "{}", text(&o));
+    let o = control(h, "end-session", &json!({"sessionId": session}));
+    assert!(o.status.success(), "{}", text(&o));
+    wait_state(h, "idle");
+
+    // As Claude would: `portos mcp`, `control` on the droid's display name.
+    let o = run(h, &["--no-ephemeral", "devices", "control", "lights/kitchen", "power", "turn-on"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let r = mcp_control(h, "Droid", "assistant-session/start-session", &json!({"initialText": "turn off the kitchen"}));
+    assert_eq!(r["isError"], false, "{r}");
+    wait_for(Duration::from_secs(20), "the light to go off again", || (light(h) == "power = off").then_some(()));
+    let turns = std::fs::read_to_string(th.home.instance_data_dir("agent").join("codex/turns.log")).unwrap();
+    assert_eq!(turns.lines().collect::<Vec<_>>(), ["Turn off the kitchen", "turn off the kitchen"]);
+}
+
+/// One MCP `tools/call control` through `portos mcp`.
+fn mcp_control(home: &Path, target: &str, message: &str, body: &Value) -> Value {
+    let mut child = portos(home).arg("mcp").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let out = BufReader::new(child.stdout.take().unwrap());
+    for m in [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "control", "arguments": {"target": target, "message": message, "body": body}}}),
+    ] {
+        writeln!(stdin, "{m}").unwrap();
+    }
+    stdin.flush().unwrap();
+    let mut result = Value::Null;
+    for line in out.lines().map_while(Result::ok) {
+        let v: Value = serde_json::from_str(&line).unwrap();
+        if v["id"] == 2 {
+            result = v["result"].clone();
+            break;
+        }
+    }
+    drop(stdin);
+    let _ = child.kill();
+    let _ = child.wait();
+    result
+}
+
+#[test]
+fn agent_setup_and_doctor() {
+    let th = TestHome::new();
+    let h = th.path();
+    // No Codex anywhere: the doctor says how to install it, and exits 69.
+    let o = portos(h).args(["--json", "agent", "doctor"]).env("PATH", "").output().unwrap();
+    assert_eq!(o.status.code(), Some(69), "{}", text(&o));
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["ready"], false);
+    assert!(v["advice"][0].as_str().unwrap().contains("Install Codex"));
+
+    // Setup installs the plugin, adds the instance, and the doctor passes.
+    let rel = agent_release(h);
+    let fake = workspace_bin("portos-fake-codex");
+    let o = portos(h)
+        .args(["--json", "agent", "setup", "--from", rel.to_str().unwrap(), "--codex", fake.to_str().unwrap()])
+        .env("PATH", "")
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", text(&o));
+    let file = std::fs::read_to_string(th.home.instances_dir().join("agent.toml")).unwrap();
+    assert!(file.contains("portos_path"), "{file}");
+    let o = portos(h).args(["--json", "agent", "doctor"]).env("PATH", "").output().unwrap();
+    assert!(o.status.success(), "{}", text(&o));
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["ready"], true);
+    assert_eq!(v["codex"]["patched"], true);
+    assert_eq!(v["instance"], true);
+
+    // A custom character: a bad file is refused, a VRM is copied and set.
+    let bad = h.join("bad.vrm");
+    std::fs::write(&bad, b"not a model").unwrap();
+    let o = run(h, &["agent", "avatar", bad.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(3), "{}", text(&o));
+    let good = h.join("droid.vrm");
+    std::fs::write(&good, portos_agent::vrm::sample("VRMC_vrm")).unwrap();
+    let o = run(h, &["agent", "avatar", good.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(th.home.instance_data_dir("agent").join("avatar.vrm").is_file());
+    let file = std::fs::read_to_string(th.home.instances_dir().join("agent.toml")).unwrap();
+    assert!(file.contains("avatar.vrm"), "{file}");
+}

@@ -26,15 +26,27 @@ fn quoted(s: &str) -> String {
 #[must_use]
 pub fn config_toml(spec: &HomeSpec) -> String {
     let (approval, sandbox) = if spec.unattended { ("never", "danger-full-access") } else { ("on-request", "workspace-write") };
-    let mut out = String::from("# Written by the Port OS agent plugin at every start; edit the instance config instead.\n");
-    out.push_str(&format!("approval_policy = {}\nsandbox_mode = {}\n", quoted(approval), quoted(sandbox)));
-    if let Some(model) = &spec.model {
-        out.push_str(&format!("model = {}\n", quoted(model)));
-    }
-    out.push_str("\n[mcp_servers.portos]\n");
-    out.push_str(&format!("command = {}\n", quoted(&spec.portos.display().to_string())));
-    out.push_str(&format!("args = [\"--home\", {}, \"mcp\"]\n", quoted(&spec.portos_home.display().to_string())));
-    out
+    let model = spec.model.as_ref().map_or_else(String::new, |m| {
+        format!(
+            "model = {}
+",
+            quoted(m)
+        )
+    });
+    format!(
+        "# Written by the Port OS agent plugin at every start; edit the instance config instead.
+         approval_policy = {}
+sandbox_mode = {}
+{model}
+[mcp_servers.portos]
+command = {}
+args = [\"--home\", {}, \"mcp\"]
+",
+        quoted(approval),
+        quoted(sandbox),
+        quoted(&spec.portos.display().to_string()),
+        quoted(&spec.portos_home.display().to_string()),
+    )
 }
 
 /// The droid's standing instructions.

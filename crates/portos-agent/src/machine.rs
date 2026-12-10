@@ -286,7 +286,7 @@ mod tests {
         assert_eq!(fx, [Effect::Caption("Done.".into()), Effect::Show(State::Speaking)]);
         let t2 = t + caption_hold("Done.");
         assert_eq!(m.handle(Event::Tick, t2).unwrap(), [Effect::Show(State::Listening)]);
-        assert!(m.handle(Event::Tick, t2 + IDLE - Duration::from_millis(1)).unwrap().is_empty());
+        assert_eq!(m.handle(Event::Tick, t2 + IDLE.checked_sub(Duration::from_millis(1)).unwrap()).unwrap(), []);
         assert_eq!(m.handle(Event::Tick, t2 + IDLE).unwrap(), [Effect::EndCall, Effect::Show(State::Idle)]);
         assert_eq!(m.session(), None);
     }
@@ -310,9 +310,9 @@ mod tests {
     fn wake_during_session_is_ignored() {
         let (mut m, t) = m();
         m.handle(Event::Wake(Origin::Wake), t).unwrap();
-        assert!(m.handle(Event::Wake(Origin::Wake), t).unwrap().is_empty());
+        assert_eq!(m.handle(Event::Wake(Origin::Wake), t).unwrap(), []);
         m.handle(Event::StartSession { text: Some("x".into()), origin: Origin::User }, t).unwrap();
-        assert!(m.handle(Event::Wake(Origin::Wake), t).unwrap().is_empty());
+        assert_eq!(m.handle(Event::Wake(Origin::Wake), t).unwrap(), []);
         assert_eq!(m.session(), Some("s-1"));
     }
 
@@ -350,7 +350,7 @@ mod tests {
         m.handle(Event::Wake(Origin::Wake), t).unwrap();
         assert_eq!(m.handle(Event::Speaking(true), t).unwrap(), [Effect::Show(State::Speaking)]);
         // A voice reply is not timed out by the caption hold.
-        assert!(m.handle(Event::Tick, t + Duration::from_secs(20)).unwrap().is_empty());
+        assert_eq!(m.handle(Event::Tick, t + Duration::from_secs(20)).unwrap(), []);
         assert_eq!(m.handle(Event::Speaking(false), t).unwrap(), [Effect::Show(State::Listening)]);
         assert_eq!(m.handle(Event::CallEnded, t).unwrap(), [Effect::Show(State::Idle)]);
     }

@@ -5,6 +5,7 @@
 //! commands use a running daemon over IPC and otherwise start a temporary
 //! in-process runtime.
 
+mod agent;
 mod browser;
 mod client;
 mod commands;
@@ -43,6 +44,9 @@ pub struct Cli {
 pub enum Command {
     /// Create the home directory layout and a default portos.toml.
     Init,
+    /// Set up and check the droid: the voice agent with an avatar (bundled `agent` plugin).
+    #[command(subcommand)]
+    Agent(AgentCmd),
     /// Show runtime, instance and cloud status.
     Status,
     /// Validate, preview or apply configuration.
@@ -226,6 +230,38 @@ pub enum DevicesCmd {
     Commands {
         /// A command's dispatch ID, as `devices control --json` prints it.
         dispatch_id: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum AgentCmd {
+    /// Check that Codex (and optionally Claude Code) are installed; exit 69 when Codex is missing.
+    Doctor,
+    /// Install the bundled agent plugin and add the droid instance (`agent`), then run the doctor.
+    Setup {
+        /// The agent plugin release directory (default: the one bundled with this portos).
+        #[arg(long, value_name = "DIR")]
+        from: Option<PathBuf>,
+        /// The Codex executable (default: beside the plugin, then `PATH`).
+        #[arg(long, value_name = "FILE")]
+        codex: Option<PathBuf>,
+        /// Copy your Codex sign-in (~/.codex/auth.json) to the droid instead of signing it in with a code.
+        #[arg(long)]
+        copy_codex_auth: bool,
+        /// Reinstall the plugin release even when that version is installed.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Use a VRM model (.vrm, at most 48 MiB) as the droid's character.
+    Avatar {
+        /// The VRM file; it is copied into the droid's data directory.
+        file: PathBuf,
+    },
+    /// Teach the droid a wake word from recordings of it (16-bit WAV files, three or more work best).
+    #[command(name = "wake-enroll")]
+    WakeEnroll {
+        #[arg(required = true, value_name = "WAV")]
+        wavs: Vec<PathBuf>,
     },
 }
 

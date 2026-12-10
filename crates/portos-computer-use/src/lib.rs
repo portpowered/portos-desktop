@@ -141,11 +141,20 @@ struct Binding {
     taken: Instant,
 }
 
+/// An `allowed_apps` entry that allows every application.
+const ANY_APP: &str = "*";
+
 struct Session {
     allowed: BTreeSet<String>,
     expires: Instant,
     observations: HashMap<String, Binding>,
     order: VecDeque<String>,
+}
+
+impl Session {
+    fn permits(&self, app: &str) -> bool {
+        self.allowed.contains(ANY_APP) || self.allowed.contains(app)
+    }
 }
 
 /// Policy and state, independent of the plugin transport.
@@ -215,7 +224,7 @@ impl<B: ComputerBackend> Engine<B> {
         let t = body.get("target").ok_or_else(|| RpcError::invalid_params("target is required"))?;
         let app = str_field(t, "appId")?.to_owned();
         let window = str_field(t, "windowId")?.to_owned();
-        if !session.allowed.contains(&app) {
+        if !session.permits(&app) {
             return Err(fail(error_codes::DENIED, "TARGET_NOT_ALLOWED", format!("{app} is not allowed in this session")));
         }
         Ok((app, window))
@@ -316,17 +325,14 @@ impl<B: ComputerBackend> Engine<B> {
             "list-applications" => {
                 let (_, s) = self.session(body).await?;
                 let apps = self.backend.applications().await.map_err(backend_error)?;
-                let list: Vec<Value> = apps
-                    .into_iter()
-                    .filter(|a| s.allowed.contains(&a.app_id))
-                    .map(|a| json!({"appId": a.app_id, "name": a.name}))
-                    .collect();
+                let list: Vec<Value> =
+                    apps.into_iter().filter(|a| s.permits(&a.app_id)).map(|a| json!({"appId": a.app_id, "name": a.name})).collect();
                 Ok(json!({"applications": list}))
             }
             "list-windows" => {
                 let (_, s) = self.session(body).await?;
                 let app = str_field(body, "appId")?;
-                if !s.allowed.contains(app) {
+                if !s.permits(app) {
                     return Err(fail(error_codes::DENIED, "TARGET_NOT_ALLOWED", format!("{app} is not allowed in this session")));
                 }
                 let windows = self.backend.windows(app).await.map_err(backend_error)?;
@@ -337,7 +343,7 @@ impl<B: ComputerBackend> Engine<B> {
             "launch-application" => {
                 let (sid, s) = self.session(body).await?;
                 let app = str_field(body, "appId")?;
-                if !s.allowed.contains(app) {
+                if !s.permits(app) {
                     return Err(fail(error_codes::DENIED, "TARGET_NOT_ALLOWED", format!("{app} is not allowed in this session")));
                 }
                 let _writer = self.input.lock().await;
@@ -363,10 +369,11 @@ impl<B: ComputerBackend> Engine<B> {
 
     fn start_session(&self, body: &Value) -> Result<Value, RpcError> {
         let configured = &self.settings.allowed_apps;
+        let any_app = configured.contains(ANY_APP);
         let allowed: BTreeSet<String> = match body.get("allowedApps").and_then(Value::as_array) {
             Some(req) => {
                 let req: BTreeSet<String> = req.iter().filter_map(Value::as_str).map(str::to_owned).collect();
-                if let Some(bad) = req.iter().find(|a| !configured.contains(*a)) {
+                if let Some(bad) = req.iter().find(|a| !(any_app || configured.contains(*a))) {
                     return Err(fail(error_codes::DENIED, "TARGET_NOT_ALLOWED", format!("{bad} is not in this computer's allowed_apps")));
                 }
                 req

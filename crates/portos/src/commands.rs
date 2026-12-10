@@ -95,6 +95,7 @@ pub async fn run(cli: Cli) -> Result<(), Failure> {
         Command::Plugin(PluginCmd::Keygen { out: file }) => keygen(&file, out),
         Command::Plugin(PluginCmd::Sign { key, dir }) => sign_plugin(&key, &dir, out),
         Command::Doctor => doctor(&home, out).await,
+        Command::Agent(cmd) => crate::agent::run(&home, ne, cmd, out).await,
         Command::Events { types, count } => crate::events::run(&home, types, count, out).await,
         Command::Logs { count } => crate::events::logs(&home, count, out).await,
         Command::Secrets(SecretsCmd::Set { instance, name }) => set_secret(&home, &instance, &name, out),
@@ -624,7 +625,7 @@ fn keygen(file: &Path, out: Out) -> Result<(), Failure> {
 }
 
 /// Creates `file` (never overwriting), readable only by the owner on Unix.
-fn write_private(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_private(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
