@@ -4,7 +4,8 @@
 //!
 //! - `initialize`, `account/read`, `account/login/start` (device code;
 //!   signed out while `CODEX_HOME/fake-signed-out` exists, which the sign-in
-//!   removes), `thread/start`, `turn/start`, `thread/realtime/start` and
+//!   removes; with `CODEX_HOME/fake-login-early` the sign-in's completion is
+//!   sent before its reply), `thread/start`, `turn/start`, `thread/realtime/start` and
 //!   `thread/realtime/stop`.
 //! - A turn whose text is "turn off [the] <name>" starts the
 //!   `[mcp_servers.portos]` server from `CODEX_HOME/config.toml` and calls
@@ -123,13 +124,18 @@ fn main() {
                 send(&mut out, &json!({"id": id, "result": {"account": account, "requiresOpenaiAuth": true}}));
             }
             "account/login/start" => {
-                send(
-                    &mut out,
-                    &json!({"id": id, "result": {"type": "chatgptDeviceCode", "loginId": "login-1",
-                    "verificationUrl": "https://auth.example.test/device", "userCode": "FAKE-CODE"}}),
-                );
+                let reply = json!({"id": id, "result": {"type": "chatgptDeviceCode", "loginId": "login-1",
+                    "verificationUrl": "https://auth.example.test/device", "userCode": "FAKE-CODE"}});
+                let completed = json!({"method": "account/login/completed", "params": {"loginId": "login-1", "success": true}});
                 let _ = std::fs::remove_file(home.join("fake-signed-out"));
-                send(&mut out, &json!({"method": "account/login/completed", "params": {"loginId": "login-1", "success": true}}));
+                // `fake-login-early`: the completion comes before the reply.
+                if home.join("fake-login-early").exists() {
+                    send(&mut out, &completed);
+                    send(&mut out, &reply);
+                } else {
+                    send(&mut out, &reply);
+                    send(&mut out, &completed);
+                }
             }
             "thread/start" => {
                 threads += 1;

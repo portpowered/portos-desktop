@@ -21,6 +21,12 @@ Each release also calls out every change to permissions, data retention, network
 
 - **Discovery no longer stalls on a slow resolver.** The AirPlay, Google Cast, IPP printer, Philips Hue, Roku and Sonos plugins look up this computer's addresses to send discovery out of every interface. Resolving its own host name could hang for minutes (seen on macOS). The lookup now runs on its own thread and discovery waits at most half a second for it, then sends by the default interface (or the addresses last found) and uses the answer when it comes.
 
+### Upgrade notes
+
+- **From 0.1.0:** `portos update` adds the droid's files under `plugins/agent/` on Windows and macOS, but adds no instance and starts nothing. To use it, install Codex, then run `portos agent setup` (check with `portos agent doctor`).
+- **Computer use:** `allowed_apps` now accepts `"*"` for any application. Existing lists keep working unchanged.
+- Nothing else in configuration, data or the local API changes; downgrading to 0.1.0 leaves an installed `agent` plugin unused.
+
 ### Security and privacy
 
 - **The droid runs Codex with safeguards off by default.** With `unattended = true` its Codex has full access and never asks for approval, and its plugin is not a desktop plugin, so local MCP clients can send it work without `[mcp] allow_computer_use`. Its Codex home (including a ChatGPT sign-in, or a copy of yours with `--copy-codex-auth`) is stored in `<home>/instances/agent/data/codex`. Wake word audio stays on this computer; a session's voice call goes to OpenAI through Codex.
