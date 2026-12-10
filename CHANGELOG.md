@@ -6,6 +6,10 @@ Each release also calls out every change to permissions, data retention, network
 
 ## [Unreleased]
 
+### Fixed
+
+- **Discovery no longer stalls on a slow resolver.** The AirPlay, Google Cast, IPP printer, Philips Hue, Roku and Sonos plugins look up this computer's addresses to send discovery out of every interface. Resolving its own host name could hang for minutes (seen on macOS). The lookup now runs on its own thread and discovery waits at most half a second for it, then sends by the default interface (or the addresses last found) and uses the answer when it comes.
+
 ## [0.1.0] - 2026-12-07
 
 The first pre-release. Archives and packages are unsigned; see the [release plan](docs/release-plan.md).
