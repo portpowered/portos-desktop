@@ -6,6 +6,8 @@ Each release also calls out every change to permissions, data retention, network
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-10
+
 ### Added
 
 - **The droid (`agent` plugin), on Windows and macOS.** A small animated character on the desktop that you wake with your own wake word or a click and talk to. Its brain is a `codex app-server` child process with its own Codex home, which controls devices through `portos mcp` and can hand coding work to `codex exec` and `claude -p`. Voice is GPT-Live (`voice = "live"`, stock Codex), the Realtime API (`realtime`, patched Codex) or captions only (`off`). `portos agent setup`, `doctor` (exit code 69 when Codex is missing), `avatar` (a custom VRM model) and `wake-enroll` (a wake word learned on this computer from a few recordings). Other agents reach it with `assistant-session/start-session`, for example Claude Code through `portos mcp`. See [the droid](docs/guides/agent-avatar.md).

@@ -2992,7 +2992,7 @@ dependencies = [
 
 [[package]]
 name = "portos"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "clap",
@@ -3018,7 +3018,7 @@ dependencies = [
 
 [[package]]
 name = "portos-agent"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cpal",
  "getrandom 0.4.3",
@@ -3038,7 +3038,7 @@ dependencies = [
 
 [[package]]
 name = "portos-cloud"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -3061,7 +3061,7 @@ dependencies = [
 
 [[package]]
 name = "portos-computer-use"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "portos-domain",
@@ -3076,7 +3076,7 @@ dependencies = [
 
 [[package]]
 name = "portos-config"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "dirs 6.0.0",
@@ -3094,7 +3094,7 @@ dependencies = [
 
 [[package]]
 name = "portos-domain"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3103,7 +3103,7 @@ dependencies = [
 
 [[package]]
 name = "portos-ipc-security"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "tokio",
  "windows-sys 0.61.2",
@@ -3111,7 +3111,7 @@ dependencies = [
 
 [[package]]
 name = "portos-jsonrpc"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3123,7 +3123,7 @@ dependencies = [
 
 [[package]]
 name = "portos-local-mcp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "portos-jsonrpc",
  "serde",
@@ -3133,7 +3133,7 @@ dependencies = [
 
 [[package]]
 name = "portos-media"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "portos-domain",
  "portos-jsonrpc",
@@ -3145,7 +3145,7 @@ dependencies = [
 
 [[package]]
 name = "portos-plugin-host"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "portos-domain",
  "portos-jsonrpc",
@@ -3158,7 +3158,7 @@ dependencies = [
 
 [[package]]
 name = "portos-plugin-sdk"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "portos-domain",
  "portos-jsonrpc",
@@ -3171,7 +3171,7 @@ dependencies = [
 
 [[package]]
 name = "portos-rtc-receiver"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cpal",
  "minifb",
@@ -3190,7 +3190,7 @@ dependencies = [
 
 [[package]]
 name = "portos-runtime"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "portos-cloud",
@@ -3216,7 +3216,7 @@ dependencies = [
 
 [[package]]
 name = "portos-testkit"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -3234,7 +3234,7 @@ dependencies = [
 
 [[package]]
 name = "portos-windows-desktop"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "windows-sys 0.61.2",
 ]
