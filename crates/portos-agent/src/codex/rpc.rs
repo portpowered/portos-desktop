@@ -4,7 +4,7 @@
 //! client-side tools and, unattended, gets no approval requests.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -26,6 +26,8 @@ pub struct Rpc {
     out: mpsc::Sender<String>,
     pending: Pending,
     next: Arc<AtomicI64>,
+    /// Set when Codex closes its output, before the pending requests fail.
+    closed: Arc<AtomicBool>,
     notes: broadcast::Sender<Note>,
 }
 
@@ -44,7 +46,7 @@ impl Rpc {
         let (out, mut out_rx) = mpsc::channel::<String>(256);
         let (notes, _) = broadcast::channel(1024);
         let pending: Pending = Arc::default();
-        let rpc = Rpc { out, pending: Arc::clone(&pending), next: Arc::new(AtomicI64::new(1)), notes };
+        let rpc = Rpc { out, pending: Arc::clone(&pending), next: Arc::new(AtomicI64::new(1)), closed: Arc::default(), notes };
         tokio::spawn(async move {
             while let Some(line) = out_rx.recv().await {
                 if writer.write_all(line.as_bytes()).await.is_err() || writer.write_all(b"\n").await.is_err() {
@@ -68,6 +70,7 @@ impl Rpc {
                     Ok(_) => me.incoming(line.trim()).await,
                 }
             }
+            me.closed.store(true, Ordering::SeqCst);
             let waiting: Vec<_> = me.pending.lock().map(|mut p| p.drain().map(|(_, tx)| tx).collect()).unwrap_or_default();
             for tx in waiting {
                 let _ = tx.send(Err(lost()));
@@ -85,7 +88,8 @@ impl Rpc {
         match (msg.get("method").and_then(Value::as_str), id) {
             // A request from Codex: refused.
             (Some(method), Some(id)) => {
-                let reply = json!({"id": id, "error": {"code": error_codes::METHOD_NOT_FOUND, "message": format!("not handled: {method}")}});
+                let reply =
+                    json!({"id": id, "error": {"code": error_codes::METHOD_NOT_FOUND, "message": format!("not handled: {method}")}});
                 let _ = self.out.send(reply.to_string()).await;
             }
             (Some(method), None) => {
@@ -119,6 +123,14 @@ impl Rpc {
         if let Ok(mut p) = self.pending.lock() {
             p.insert(id, tx);
         }
+        // Checked after the insert: the reader sets `closed` before it fails
+        // what is pending, so a request is either failed there or here.
+        if self.closed.load(Ordering::SeqCst) {
+            if let Ok(mut p) = self.pending.lock() {
+                p.remove(&id);
+            }
+            return Err(lost());
+        }
         let line = json!({"id": id, "method": method, "params": params}).to_string();
         if self.out.send(line).await.is_err() {
             return Err(lost());
@@ -130,7 +142,8 @@ impl Rpc {
                 if let Ok(mut p) = self.pending.lock() {
                     p.remove(&id);
                 }
-                Err(RpcError::new(error_codes::TIMEOUT, format!("codex did not answer {method} in time")).with_data("reason", json!("CODEX_TIMEOUT")))
+                Err(RpcError::new(error_codes::TIMEOUT, format!("codex did not answer {method} in time"))
+                    .with_data("reason", json!("CODEX_TIMEOUT")))
             }
         }
     }

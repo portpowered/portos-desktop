@@ -29,9 +29,14 @@ const TURN_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BrainEvent {
     /// A line of the voice call's transcript, by `role` (`user`, `assistant`).
-    Transcript { role: String, text: String },
+    Transcript {
+        role: String,
+        text: String,
+    },
     CallClosed,
-    LoginCompleted { success: bool },
+    LoginCompleted {
+        success: bool,
+    },
     /// Codex exited; the reason.
     Exited(String),
 }
@@ -171,7 +176,9 @@ impl CodexBrain {
                 let (method, params) = match notes.recv().await {
                     Ok(note) => note,
                     Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(broadcast::error::RecvError::Closed) => return Err(outcome_unknown(RpcError::new(error_codes::UNAVAILABLE, "codex closed"))),
+                    Err(broadcast::error::RecvError::Closed) => {
+                        return Err(outcome_unknown(RpcError::new(error_codes::UNAVAILABLE, "codex closed")));
+                    }
                 };
                 if params.get("threadId").and_then(Value::as_str) != Some(thread.as_str()) {
                     continue;
@@ -279,7 +286,9 @@ fn brain_event(method: &str, params: &Value) -> Option<BrainEvent> {
             text: params.get("text").and_then(Value::as_str).unwrap_or_default().to_owned(),
         }),
         "thread/realtime/closed" => Some(BrainEvent::CallClosed),
-        "account/login/completed" => Some(BrainEvent::LoginCompleted { success: params.get("success").and_then(Value::as_bool) == Some(true) }),
+        "account/login/completed" => {
+            Some(BrainEvent::LoginCompleted { success: params.get("success").and_then(Value::as_bool) == Some(true) })
+        }
         _ => None,
     }
 }

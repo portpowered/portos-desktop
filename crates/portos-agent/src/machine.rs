@@ -60,7 +60,10 @@ pub enum Event {
     SetupNeeded(String),
     SetupDone,
     Wake(Origin),
-    StartSession { text: Option<String>, origin: Origin },
+    StartSession {
+        text: Option<String>,
+        origin: Origin,
+    },
     EndSession(String),
     TurnFinished(String),
     /// The voice started or stopped speaking.
