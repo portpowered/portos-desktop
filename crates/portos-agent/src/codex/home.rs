@@ -1,0 +1,122 @@
+//! The droid's own `CODEX_HOME`: its `config.toml` and `AGENTS.md`,
+//! rewritten at every start so the instance config stays the one source.
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+/// What goes into the droid's Codex home.
+#[derive(Debug, Clone)]
+pub struct HomeSpec {
+    /// The `portos` executable Codex starts as its `portos` MCP server.
+    pub portos: PathBuf,
+    /// The Port OS home that server uses.
+    pub portos_home: PathBuf,
+    pub model: Option<String>,
+    /// Safeguards off: full access, no approvals.
+    pub unattended: bool,
+    /// The droid's name, for its instructions.
+    pub name: String,
+}
+
+fn quoted(s: &str) -> String {
+    toml::Value::String(s.to_owned()).to_string()
+}
+
+/// `config.toml` for the droid's Codex.
+#[must_use]
+pub fn config_toml(spec: &HomeSpec) -> String {
+    let (approval, sandbox) = if spec.unattended { ("never", "danger-full-access") } else { ("on-request", "workspace-write") };
+    let mut out = String::from("# Written by the Port OS agent plugin at every start; edit the instance config instead.\n");
+    out.push_str(&format!("approval_policy = {}\nsandbox_mode = {}\n", quoted(approval), quoted(sandbox)));
+    if let Some(model) = &spec.model {
+        out.push_str(&format!("model = {}\n", quoted(model)));
+    }
+    out.push_str("\n[mcp_servers.portos]\n");
+    out.push_str(&format!("command = {}\n", quoted(&spec.portos.display().to_string())));
+    out.push_str(&format!("args = [\"--home\", {}, \"mcp\"]\n", quoted(&spec.portos_home.display().to_string())));
+    out
+}
+
+/// The droid's standing instructions.
+#[must_use]
+pub fn agents_md(spec: &HomeSpec) -> String {
+    let open = if cfg!(windows) {
+        "`start \"\" chrome` (or `start \"\" <url>`) in a shell"
+    } else if cfg!(target_os = "macos") {
+        "`open -a \"Google Chrome\"` (or `open <url>`) in a shell"
+    } else {
+        "`xdg-open <url>` in a shell"
+    };
+    format!(
+        "# You are {name}\n\n\
+You are {name}, a voice assistant that lives on this computer as an animated character. \
+People talk to you out loud, so answer in one or two short spoken sentences: no lists, no markdown, no code blocks. \
+Say what you did, not how.\n\n\
+## What you can do\n\n\
+- **This computer and the devices on its network:** the `portos` MCP server. Find targets with `endpoint_query`, read them with \
+`endpoint_show`, act with `control` (for example `power/turn-off`). The computer itself is a device: its computer-use routes \
+observe the screen and click and type in applications.\n\
+- **Open applications and web pages:** {open}.\n\
+- **Hand coding work to an agent:** run `codex exec --cd <repo> \"<task>\"` or `claude -p \"<task>\"` in the repository, in the \
+background when it will take a while, and tell the person you started it. Check on it later by reading its output.\n\
+- **Ask Claude what it has done:** run `claude -p --continue \"<question>\"` in the repository (the most recent Claude Code \
+session there), or `claude -p --resume <session-id> \"<question>\"`, and repeat the gist of its answer.\n\n\
+## Messages from other agents\n\n\
+Other agents can reach you through Port OS (`assistant-session/start-session`). Their text arrives as the user's turn: \
+do what it asks, and say the result out loud.\n",
+        name = spec.name,
+    )
+}
+
+/// Writes `config.toml` and `AGENTS.md` into `dir`, creating it.
+pub fn write(dir: &Path, spec: &HomeSpec) -> io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    std::fs::write(dir.join("config.toml"), config_toml(spec))?;
+    std::fs::write(dir.join("AGENTS.md"), agents_md(spec))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    fn spec(unattended: bool) -> HomeSpec {
+        HomeSpec {
+            portos: PathBuf::from(r"C:\Program Files\Port OS\portos.exe"),
+            portos_home: PathBuf::from("/home/me/.portos"),
+            model: Some("gpt-test".into()),
+            unattended,
+            name: "Droid".into(),
+        }
+    }
+
+    #[test]
+    fn home_writes_full_access_and_portos_mcp() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), &spec(true)).unwrap();
+        let v: toml::Value = toml::from_str(&std::fs::read_to_string(dir.path().join("config.toml")).unwrap()).unwrap();
+        assert_eq!(v["approval_policy"].as_str(), Some("never"));
+        assert_eq!(v["sandbox_mode"].as_str(), Some("danger-full-access"));
+        assert_eq!(v["model"].as_str(), Some("gpt-test"));
+        let portos = &v["mcp_servers"]["portos"];
+        assert_eq!(portos["command"].as_str(), Some(r"C:\Program Files\Port OS\portos.exe"));
+        let args: Vec<&str> = portos["args"].as_array().unwrap().iter().filter_map(toml::Value::as_str).collect();
+        assert_eq!(args, ["--home", "/home/me/.portos", "mcp"]);
+    }
+
+    #[test]
+    fn attended_keeps_sandbox_and_approvals() {
+        let v: toml::Value = toml::from_str(&config_toml(&spec(false))).unwrap();
+        assert_eq!(v["approval_policy"].as_str(), Some("on-request"));
+        assert_eq!(v["sandbox_mode"].as_str(), Some("workspace-write"));
+    }
+
+    #[test]
+    fn agents_md_mentions_codex_exec_and_claude() {
+        let md = agents_md(&spec(true));
+        assert!(md.contains("codex exec"));
+        assert!(md.contains("claude -p --continue"));
+        assert!(md.contains("assistant-session/start-session"));
+        assert!(md.starts_with("# You are Droid"));
+    }
+}
