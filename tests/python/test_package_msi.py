@@ -97,7 +97,8 @@ class StagerTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.build = self.tmp / "target" / "release"
         self.build.mkdir(parents=True)
-        for name in ("portos.exe", "portosw.exe", "portos-computer-use-worker.exe", "portos-rtc-receiver-worker.exe"):
+        workers = ("portos-computer-use-worker.exe", "portos-rtc-receiver-worker.exe", "portos-agent-worker.exe", "portos-avatar.exe")
+        for name in ("portos.exe", "portosw.exe", *workers):
             (self.build / name).write_bytes(b"MZ " + name.encode())
 
     def test_msi_versions(self):
@@ -115,6 +116,10 @@ class StagerTests(unittest.TestCase):
         )
         self.assertEqual((staged / "portos.managed").read_bytes(), b"msi\n")
         self.assertEqual((staged / "portosw.exe").read_bytes(), b"MZ portosw.exe")
+        # The agent's avatar window is installed beside its worker.
+        agent = sorted(p.relative_to(staged).as_posix() for p in (staged / "plugins" / "agent").rglob("*") if p.is_file())
+        expected = ["bin/portos-agent-worker.exe", "bin/portos-avatar.exe", "config.schema.json", "plugin.toml"]
+        self.assertEqual(agent, ["plugins/agent/" + p for p in expected])
         cmd = package_msi.wix_command(staged, "1.2.3-rc.1", "Example Inc.", Path("o.msi"))
         self.assertEqual(cmd[:4], ["wix", "build", "-arch", "x64"])
         defines = [cmd[i + 1] for i, a in enumerate(cmd) if a == "-d"]

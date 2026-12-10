@@ -9,10 +9,16 @@ Each release also calls out every change to permissions, data retention, network
 ### Added
 
 - **The droid (`agent` plugin), on Windows and macOS.** A small animated character on the desktop that you wake with your own wake word or a click and talk to. Its brain is a `codex app-server` child process with its own Codex home, which controls devices through `portos mcp` and can hand coding work to `codex exec` and `claude -p`. Voice is GPT-Live (`voice = "live"`, stock Codex), the Realtime API (`realtime`, patched Codex) or captions only (`off`). `portos agent setup`, `doctor` (exit code 69 when Codex is missing), `avatar` (a custom VRM model) and `wake-enroll` (a wake word learned on this computer from a few recordings). Other agents reach it with `assistant-session/start-session`, for example Claude Code through `portos mcp`. See [the droid](docs/guides/agent-avatar.md).
+- **The agent plugin ships in the Windows and macOS packages.** The archives, the MSI and the macOS package carry `plugins/agent/` (its manifest, schema, `bin/portos-agent-worker` and the avatar window `bin/portos-avatar` beside it), for `portos agent setup` to install. Linux packages leave it out: the avatar window and the wake word's microphone exist only on Windows and macOS. The SBOM of those targets lists `portos-agent`.
+
+### Changed
+
+- **The macOS package installs the RTC receiver too.** It now takes its plugins from the same list as the archive, so `/usr/local/lib/portos/plugins/` has computer-use, rtc-receiver and agent.
 
 ### Security and privacy
 
 - **The droid runs Codex with safeguards off by default.** With `unattended = true` its Codex has full access and never asks for approval, and its plugin is not a desktop plugin, so local MCP clients can send it work without `[mcp] allow_computer_use`. Its Codex home (including a ChatGPT sign-in, or a copy of yours with `--copy-codex-auth`) is stored in `<home>/instances/agent/data/codex`. Wake word audio stays on this computer; a session's voice call goes to OpenAI through Codex.
+- Bundling the agent plugin installs files only. Nothing runs, and nothing gets the plugin's `local_network` permission, until you install it into a home and add an instance.
 
 ## [0.1.0] - 2026-12-07
 

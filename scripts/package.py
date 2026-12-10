@@ -21,6 +21,11 @@ Layout (one top-level directory, named like the archive):
         plugin.toml                  plugin, laid out the same way
         config.schema.json
         bin/portos-rtc-receiver-worker[.exe]
+    plugins/agent/                   Windows and macOS: the agent plugin, with
+        plugin.toml                  the avatar window beside its worker, where
+        config.schema.json           the worker looks for it
+        bin/portos-agent-worker[.exe]
+        bin/portos-avatar[.exe]
     README.md, LICENSE*              from the repository root
 
     python scripts/package.py --verify dist
@@ -60,15 +65,39 @@ def host_platform() -> str:
 
 
 def bundled_plugins(platform_name: str):
-    """(plugin ID, crate, worker) for each native plugin a release for
-    `platform_name` bundles. The RTC receiver ships on Windows and macOS,
-    which decode H.264 with the system's own decoder. Linux leaves it out
-    for now: there it decodes with an OpenH264 built from source, which
-    Cisco's H.264 patent licence does not cover, and has no audio."""
-    plugins = [("computer-use", "portos-computer-use", "portos-computer-use-worker")]
+    """(plugin ID, crate, binaries) for each native plugin a release for
+    `platform_name` bundles. The binaries go in the plugin's `bin/`; the
+    first is the worker its manifest runs.
+
+    The RTC receiver ships on Windows and macOS, which decode H.264 with
+    the system's own decoder. Linux leaves it out for now: there it
+    decodes with an OpenH264 built from source, which Cisco's H.264 patent
+    licence does not cover, and has no audio.
+
+    The agent plugin ships on Windows and macOS too, with its avatar
+    window (`portos-avatar`, a native webview) beside the worker. On Linux
+    the avatar is a stub and the wake word has no microphone backend, so
+    the plugin could not do anything there yet."""
+    plugins = [("computer-use", "portos-computer-use", ("portos-computer-use-worker",))]
     if platform_name.startswith(("windows-", "macos-")):
-        plugins.append(("rtc-receiver", "portos-rtc-receiver", "portos-rtc-receiver-worker"))
+        plugins.append(("rtc-receiver", "portos-rtc-receiver", ("portos-rtc-receiver-worker",)))
+        plugins.append(("agent", "portos-agent", ("portos-agent-worker", "portos-avatar")))
     return plugins
+
+
+def plugin_files(platform_name: str, build: Path, exe: str):
+    """(path, source file, executable) for every file of the plugins a
+    release for `platform_name` bundles, each under `plugins/<ID>/`. The
+    archive and the installers all lay the plugins out this way."""
+    files = []
+    for plugin_id, crate, binaries in bundled_plugins(platform_name):
+        plugin = REPO / "crates" / crate / "plugin"
+        files += [
+            (f"plugins/{plugin_id}/plugin.toml", plugin / "plugin.toml", False),
+            (f"plugins/{plugin_id}/config.schema.json", plugin / "config.schema.json", False),
+        ]
+        files += [(f"plugins/{plugin_id}/bin/{name}{exe}", build / f"{name}{exe}", True) for name in binaries]
+    return files
 
 
 def contents(build: Path):
@@ -77,13 +106,7 @@ def contents(build: Path):
         (f"portos{EXE}", build / f"portos{EXE}", True),
         ("README.md", REPO / "README.md", False),
     ]
-    for plugin_id, crate, worker in bundled_plugins(host_platform()):
-        plugin = REPO / "crates" / crate / "plugin"
-        files += [
-            (f"plugins/{plugin_id}/plugin.toml", plugin / "plugin.toml", False),
-            (f"plugins/{plugin_id}/config.schema.json", plugin / "config.schema.json", False),
-            (f"plugins/{plugin_id}/bin/{worker}{EXE}", build / f"{worker}{EXE}", True),
-        ]
+    files += plugin_files(host_platform(), build, EXE)
     files += [(p.name, p, False) for p in sorted(REPO.glob("LICENSE*")) if p.is_file()]
     if EXE:
         # Runs the daemon from the Windows logon task without a console.

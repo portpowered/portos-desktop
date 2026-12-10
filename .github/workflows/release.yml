@@ -68,6 +68,10 @@ jobs:
           # The .deb is stable-channel only (release plan §6) and needs a
           # real maintainer; set this repository variable to build it.
           PORTOS_DEB_MAINTAINER: ${{ vars.PORTOS_DEB_MAINTAINER }}
+        # The workspace build makes every bundled plugin's binaries;
+        # `bundled_plugins` in scripts/package.py picks this target's (on
+        # Windows and macOS that includes the agent's portos-avatar), and
+        # packaging fails if one is missing.
         run: |
           cargo build --workspace --release --locked
           python scripts/package.py --profile release --out dist
