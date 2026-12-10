@@ -15,6 +15,14 @@ cargo fmt --all --check
 
 CI ([`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)) runs these steps on Linux, Windows and macOS. A change is not done until all of them pass locally.
 
+CI runs the same tests faster, and the commands work locally too:
+
+- `cargo build --workspace --all-targets` builds the tests along with the binaries, so dev-only dependency features apply once and nothing is built twice.
+- `cargo nextest run --workspace --no-fail-fast --profile ci` ([cargo-nextest](https://nexte.st/)) runs each test in its own process, several at once. The `ci` profile in [`.config/nextest.toml`](../../.config/nextest.toml) kills a test still running after 2 minutes. nextest skips doctests, so CI also runs `cargo test --workspace --doc`.
+- `python tests/python/parallel.py` runs each `tests/python` module in its own process, several at once, and fails if one fails or runs past `--timeout`.
+
+Each job has a timeout, and so do its long steps, so a hang fails the job in minutes. The whole run should stay under 10 minutes. Two traps made it much slower before, so fake devices in `tests/fixtures` avoid them: `http.server.HTTPServer` looks up its address's host name, which takes about 35 seconds per process on the macOS runners (the fixtures override `server_bind`); and on Linux, closing a UDP socket does not wake a thread blocked in `recvfrom()`, so a responder's `stop()` sends itself an empty datagram instead of waiting out its join timeout.
+
 Why build first: tests that spawn processes find binaries next to the test executable with `portos_testkit::workspace_bin`. They panic with a "run `cargo build --workspace` first" message if a binary is missing.
 
 ## What exists, by level
