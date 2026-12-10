@@ -167,7 +167,10 @@ class SbomTests(unittest.TestCase):
         names = {c["name"] for c in bom["components"]}
         self.assertIn("portos-computer-use", names)
         self.assertEqual("portos-rtc-receiver" in names, not host.startswith("linux-"), "the RTC receiver ships on Windows and macOS")
-        self.assertEqual("portos-agent" in names, not host.startswith("linux-"), "the agent ships on Windows and macOS")
+        if not host.startswith("linux-"):
+            # On Linux the CLI still links portos-agent as a library (agent
+            # doctor and setup), so only its absence there is not asserted.
+            self.assertIn("portos-agent", names, "the agent ships on Windows and macOS")
         self.assertIn("serde", names)
         self.assertNotIn("portos-testkit", names, "test fixtures are not shipped")
         self.assertNotIn("file:", text)
