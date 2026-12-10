@@ -284,8 +284,13 @@ impl Actor {
                 };
                 self.call_up = true;
                 let voice = self.settings.voice;
+                eprintln!("agent: voice call requested");
                 tokio::spawn(async move {
-                    let _ = reply.send(brain.call(&sdp, voice).await.map_err(|e| e.message));
+                    let answer = brain.call(&sdp, voice).await.map_err(|e| e.message);
+                    if let Err(why) = &answer {
+                        eprintln!("agent: voice call failed: {why}");
+                    }
+                    let _ = reply.send(answer);
                 });
             }
         }
@@ -535,6 +540,11 @@ impl AgentPlugin {
         let avatar_window = worker_dir.map_or_else(|| PathBuf::from(exe("portos-avatar")), |d| d.join(exe("portos-avatar")));
         let paths = Paths { codex_home, codex, portos, portos_home, avatar_window };
         let droid = Droid::start(settings.clone(), paths, detector).await?;
+        // The page's URL (with its token), for opening it in another
+        // webview or browser; readable only by this user, like the home.
+        if let Some(url) = droid.url() {
+            let _ = std::fs::write(data.join("avatar-url"), url);
+        }
         Ok((settings, droid))
     }
 }

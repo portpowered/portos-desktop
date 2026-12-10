@@ -1,0 +1,260 @@
+//! L3, opt-in (`PORTOS_L3_CODEX=1`): the droid with the real Codex and real
+//! audio. A daemon runs the mock light and the droid (`voice = "live"`,
+//! no window). The avatar page runs in headless Chrome or Edge, whose fake
+//! microphone plays a WAV of "turn off the kitchen light"; the call goes to
+//! Codex's realtime voice, and the light must go off.
+//!
+//! Needs: `codex` on `PATH` (or `PORTOS_L3_CODEX_PATH`), signed in
+//! (`~/.codex/auth.json`, copied into the test's own Codex home only), and
+//! Chrome or Edge (or `PORTOS_L3_BROWSER`). The speech is made with Windows
+//! SAPI or macOS `say`, or taken from `PORTOS_L3_WAV`. It uses the account's
+//! realtime voice for up to two minutes. Nothing about the account is logged.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+use portos_testkit::{TestHome, workspace_bin};
+use serde_json::{Value, json};
+
+const PORTOS: &str = env!("CARGO_BIN_EXE_portos");
+const SAID: &str = "Turn off the kitchen light.";
+
+fn portos(home: &Path) -> Command {
+    let mut c = Command::new(PORTOS);
+    c.arg("--home").arg(home).env("PORTOS_LOG", "warn");
+    c
+}
+
+fn run(home: &Path, args: &[&str]) -> Output {
+    portos(home).args(args).stdin(Stdio::null()).output().unwrap()
+}
+
+struct Kill(Child);
+
+impl Drop for Kill {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn wait_for<T>(within: Duration, what: &str, mut check: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + within;
+    loop {
+        if let Some(v) = check() {
+            return v;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+fn user_home() -> PathBuf {
+    PathBuf::from(std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap())
+}
+
+fn browser() -> PathBuf {
+    if let Some(p) = std::env::var_os("PORTOS_L3_BROWSER") {
+        return PathBuf::from(p);
+    }
+    let candidates: &[&str] = if cfg!(windows) {
+        &[r"C:\Program Files\Google\Chrome\Application\chrome.exe", r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"]
+    } else {
+        &["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"]
+    };
+    candidates.iter().map(PathBuf::from).find(|p| p.is_file()).expect("no Chrome or Edge; set PORTOS_L3_BROWSER")
+}
+
+/// 48 kHz 16-bit mono speech of [`SAID`], then silence: the browser loops
+/// the file, and Codex needs a pause to end the user's turn.
+fn speech(dir: &Path) -> PathBuf {
+    if let Some(p) = std::env::var_os("PORTOS_L3_WAV") {
+        return PathBuf::from(p);
+    }
+    let raw = dir.join("speech-raw.wav");
+    let out = dir.join("speech.wav");
+    let status = if cfg!(windows) {
+        let script = format!(
+            "Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; \
+             $f = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(48000, [System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen, [System.Speech.AudioFormat.AudioChannel]::Mono); \
+             $s.SetOutputToWaveFile('{}', $f); $s.Speak('{SAID}'); $s.Dispose()",
+            raw.display()
+        );
+        Command::new("powershell").args(["-NoProfile", "-Command", &script]).status()
+    } else {
+        Command::new("say").args(["-o"]).arg(&raw).args(["--data-format=LEI16@48000", SAID]).status()
+    };
+    assert!(status.is_ok_and(|s| s.success()) && raw.is_file(), "cannot synthesize speech; set PORTOS_L3_WAV");
+    pad_with_silence(&raw, &out, Duration::from_secs(10));
+    out
+}
+
+/// Copies a 16-bit mono PCM WAV file and appends `silence`.
+fn pad_with_silence(from: &Path, to: &Path, silence: Duration) {
+    let bytes = std::fs::read(from).unwrap();
+    let rate = u32::from_le_bytes(bytes[24..28].try_into().unwrap());
+    let mut at = 12;
+    let pcm = loop {
+        let id = &bytes[at..at + 4];
+        let len = u32::from_le_bytes(bytes[at + 4..at + 8].try_into().unwrap()) as usize;
+        if id == b"data" {
+            break bytes[at + 8..(at + 8 + len).min(bytes.len())].to_vec();
+        }
+        at += 8 + len + (len & 1);
+    };
+    let mut data = pcm;
+    data.resize(data.len() + 2 * usize::try_from(u64::from(rate) * silence.as_secs()).unwrap(), 0);
+    let len = u32::try_from(data.len()).unwrap();
+    let mut out = Vec::with_capacity(44 + data.len());
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + len).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&rate.to_le_bytes());
+    out.extend_from_slice(&(rate * 2).to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(&data);
+    std::fs::write(to, out).unwrap();
+}
+
+fn codex() -> PathBuf {
+    if let Some(p) = std::env::var_os("PORTOS_L3_CODEX_PATH") {
+        return PathBuf::from(p);
+    }
+    portos_agent::plugin::find_codex(None, None).expect("no codex on PATH; set PORTOS_L3_CODEX_PATH")
+}
+
+fn light(home: &Path) -> String {
+    String::from_utf8_lossy(&run(home, &["--no-ephemeral", "devices", "show", "lights/kitchen"]).stdout).trim().to_owned()
+}
+
+fn state(home: &Path) -> Value {
+    let o = run(home, &["--no-ephemeral", "--json", "devices", "show", "agent/assistant"]);
+    serde_json::from_slice::<Value>(&o.stdout).map_or(Value::Null, |v| v["attributes"]["state"].clone())
+}
+
+#[test]
+fn l3_real_codex_hears_and_turns_off_the_light() {
+    if std::env::var("PORTOS_L3_CODEX").as_deref() != Ok("1") {
+        eprintln!("skipped: set PORTOS_L3_CODEX=1 to talk to the real Codex");
+        return;
+    }
+    let th = TestHome::new();
+    let h = th.path();
+    th.install_mock_light(&workspace_bin("portos-mock-light-worker"));
+    th.add_mock_instance("lights", "");
+
+    // The plugin, as the packages lay it out.
+    let rel = h.join("agent-release");
+    std::fs::create_dir_all(rel.join("bin")).unwrap();
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../portos-agent/plugin");
+    for f in ["plugin.toml", "config.schema.json"] {
+        std::fs::copy(src.join(f), rel.join(f)).unwrap();
+    }
+    let exe = format!("portos-agent-worker{}", std::env::consts::EXE_SUFFIX);
+    std::fs::copy(workspace_bin("portos-agent-worker"), rel.join("bin").join(exe)).unwrap();
+    assert!(run(h, &["plugin", "install", "--from", rel.to_str().unwrap()]).status.success());
+
+    // The droid's own Codex home gets a copy of the user's sign-in.
+    let codex_home = std::env::var_os("CODEX_HOME").map_or_else(|| user_home().join(".codex"), PathBuf::from);
+    let droid_codex = th.home.instance_data_dir("agent").join("codex");
+    std::fs::create_dir_all(&droid_codex).unwrap();
+    std::fs::copy(codex_home.join("auth.json"), droid_codex.join("auth.json")).expect("Codex is not signed in (~/.codex/auth.json)");
+
+    let q = |p: &Path| toml::Value::String(p.display().to_string()).to_string();
+    let body = format!(
+        "schema_version = 1\n[instance]\nid = \"agent\"\nplugin = \"agent\"\nversion = \"0.1.0\"\n[config]\navatar = \"none\"\n\
+         voice = \"live\"\nwake_engine = \"off\"\nsession_idle_seconds = 120\ncodex_path = {}\nportos_path = {}\n",
+        q(&codex()),
+        q(Path::new(PORTOS)),
+    );
+    std::fs::write(th.home.instances_dir().join("agent.toml"), body).unwrap();
+
+    let log = h.join("daemon.log");
+    let _daemon = Kill(
+        portos(h)
+            .arg("daemon")
+            .env("PORTOS_LOG", "info")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(&log).unwrap())
+            .spawn()
+            .unwrap(),
+    );
+    wait_for(Duration::from_secs(90), "the droid to be ready", || (state(h) == "idle").then_some(()));
+    assert_eq!(light(h), "power = on");
+
+    let o = run(
+        h,
+        &[
+            "--no-ephemeral",
+            "devices",
+            "control",
+            "agent/assistant",
+            "assistant-session",
+            "start-session",
+            "--body",
+            &json!({}).to_string(),
+        ],
+    );
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+
+    let url = std::fs::read_to_string(th.home.instance_data_dir("agent").join("avatar-url")).unwrap();
+    let wav = speech(h);
+    let profile = h.join("browser-profile");
+    let _browser = Kill(
+        Command::new(browser())
+            .args([
+                "--headless=new",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--use-fake-ui-for-media-stream",
+                "--use-fake-device-for-media-stream",
+                "--autoplay-policy=no-user-gesture-required",
+            ])
+            .arg(format!("--user-data-dir={}", profile.display()))
+            .arg(format!("--use-file-for-fake-audio-capture={}", wav.display()))
+            .args(["--enable-logging=stderr", "--v=1"])
+            .arg(url.trim())
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(h.join("browser.log")).unwrap())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while light(h) != "power = off" {
+        assert!(Instant::now() < deadline, "the light is still on; {}", explain(h));
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// The droid's state and the log lines that say where the call stopped;
+/// lines that could name the account are left out.
+fn explain(h: &Path) -> String {
+    let tail = |name: &str, keep: fn(&str) -> bool| {
+        let text = std::fs::read_to_string(h.join(name)).unwrap_or_default();
+        let lines: Vec<&str> = text.lines().filter(|l| keep(l) && !l.contains('@')).collect();
+        lines[lines.len().saturating_sub(40)..].join(
+            "
+",
+        )
+    };
+    format!(
+        "droid state {}
+--- daemon ---
+{}
+--- browser console ---
+{}",
+        state(h),
+        tail("daemon.log", |l| l.contains("agent") || l.contains("codex")),
+        tail("browser.log", |l| l.contains("CONSOLE") || l.contains("ERROR")),
+    )
+}

@@ -42,9 +42,10 @@ For the avatar window:
 
 For the wake word:
 
-1. **rustpotter (chosen).** Pure Rust, Apache-2.0, builds on Windows and macOS with no native libraries. Custom wake words come from a few recordings (`.rpw` files), so "install your own wake word" is a file in config.
-2. sherpa-onnx keyword spotting: open vocabulary with no recordings, but it needs prebuilt native onnxruntime archives. Kept as a later option behind the same `Detector` trait.
-3. Amazon Pryon (Echo's engine): firmware only, so it is not available here.
+1. **An enrolled template matcher of our own (chosen).** Pure Rust: MFCC features (with `rustfft`, already in `Cargo.lock`) and dynamic time warping (DTW) against templates learned from a few recordings of the wake word. `portos agent wake-enroll <wav...>` writes the model (`wake.json`) and sets `wake_model`, so "install your own wake word" is a file in config. No native libraries, no model download.
+2. rustpotter: pure Rust with `.rpw` files from a few recordings. Considered first, then replaced by the template matcher.
+3. sherpa-onnx keyword spotting: open vocabulary with no recordings, but it needs prebuilt native onnxruntime archives. Kept as a later option behind the same `Detector` trait.
+4. Amazon Pryon (Echo's engine): firmware only, so it is not available here.
 
 ## Design
 
@@ -79,7 +80,7 @@ A new crate, `crates/portos-agent`, contains:
 
   Before starting Codex it writes the droid's `config.toml` (model, sandbox, approvals, `[mcp_servers.portos]` = this `portos mcp --home <home>`) and its `AGENTS.md` (persona; how to open apps; how to hand jobs to `codex exec` and `claude -p`; how to ask Claude about past work).
 - **`wake`**: an `AudioSource` (microphone through `cpal`, or a WAV file) feeds 16 kHz mono frames to a `Detector`. Detectors:
-  - `rustpotter`: real; the `.rpw` path comes from config.
+  - `template`: real; matches the enrolled wake word (`wake_model`, from `portos agent wake-enroll`) at `wake_threshold`.
   - `tone`: deterministic, for tests and demos. It fires on a sustained 1 kHz tone, found with a Goertzel filter.
 
   A detection becomes a `wake` event. The wake loop pauses while a session is live, because the webview owns the microphone then.
@@ -113,8 +114,8 @@ name = "Droid"
 codex_path = ""                 # default: beside the worker, then PATH
 model = ""                      # Codex model for agent turns; default: Codex's own
 voice = "live"                  # live (GPT-Live, v3) | realtime (Realtime API v2, needs patched Codex) | off
-wake_engine = "rustpotter"      # rustpotter | tone | off
-wake_model = ""                 # .rpw file; required for rustpotter
+wake_engine = "template"        # template | tone | off
+wake_model = ""                 # wake.json from `portos agent wake-enroll`; required for template
 wake_threshold = 0.5
 microphone_device = ""          # first device whose name contains this; default: system default
 avatar = "window"               # window | none (server only, for tests and other screens)
@@ -130,7 +131,7 @@ unattended = true               # safeguards off: full-access sandbox, no approv
 3. **`portos agent setup`.** Runs the doctor; installs the bundled agent plugin and writes `instances.d/agent.toml`. When Codex is missing it prints where to get it and stops. It also lists whether `claude` and `codex` are available for job handoff.
 4. **The droid appears.** The instance starts, `portos-avatar` opens, and while Codex is signed out the window shows the ChatGPT device code.
 5. **Talk.** Clicking or the wake word starts a voice call. It ends after `session_idle_seconds` of silence, or when you say goodbye.
-6. **Wake word.** rustpotter with the user's `.rpw`. Enrolment (record three samples) is a later milestone; until then, `rustpotter-cli` makes the file.
+6. **Wake word.** `portos agent wake-enroll a.wav b.wav c.wav` learns the wake word from a few recordings (three or more work best), writes `wake.json` into the droid's data directory and sets `wake_engine = "template"` and `wake_model`.
 
 ### Testing (all deterministic, no network)
 
@@ -146,4 +147,4 @@ unattended = true               # safeguards off: full-access sandbox, no approv
 
 ### Left to the builder
 
-The page's visual layout, the caption styling, and the exact rustpotter and wry versions.
+The page's visual layout, the caption styling, and the exact wry version.

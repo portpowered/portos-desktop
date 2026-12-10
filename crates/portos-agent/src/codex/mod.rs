@@ -103,6 +103,12 @@ impl CodexBrain {
             loop {
                 match notes.recv().await {
                     Ok((method, params)) => {
+                        // The call's lifecycle, for the daemon log; never
+                        // the params, which can name the account.
+                        if method.starts_with("thread/realtime/") && !method.contains("delta") {
+                            let role = params.get("role").and_then(Value::as_str).unwrap_or_default();
+                            eprintln!("codex note: {method} {role}");
+                        }
                         if let Some(event) = brain_event(&method, &params) {
                             let _ = tx.send(event).await;
                         }

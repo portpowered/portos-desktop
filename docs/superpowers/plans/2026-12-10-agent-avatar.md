@@ -8,7 +8,7 @@
 
 **Tech Stack:**
 - Rust 2024 and tokio, with `portos-jsonrpc` for the Codex RPC and `portos-plugin-sdk` for the worker
-- `cpal` (microphone), `rustpotter` (wake word), `wry` + `tao` (window)
+- `cpal` (microphone), `rustfft` (the wake word's MFCC features for a pure-Rust template matcher), `wry` + `tao` (window)
 - Echo's `vrm.js` (three.js and three-vrm), vendored
 
 **Spec:** `docs/superpowers/specs/2026-12-10-agent-avatar-design.md`
@@ -17,7 +17,7 @@
 
 - Build, test, clippy (`-D warnings`, pedantic) and fmt (width 140) all pass. No `unwrap`, `expect` or `panic` outside tests.
 - Every new error path is a typed JSON-RPC error with `data.type` and `data.reason`.
-- New dependencies are justified in `Cargo.toml` comments. `cpal`, `rustpotter`, `wry` and `tao` are Windows and macOS only (`cfg(any(windows, target_os = "macos"))`).
+- New dependencies are justified in `Cargo.toml` comments. `cpal`, `wry` and `tao` are Windows and macOS only (`cfg(any(windows, target_os = "macos"))`).
 - Tests never sleep for fixed times to wait for state; they use deadline loops and `TestHome`, and leak no child processes.
 - The VRM limit is 48 MiB (Echo's). The state names are Echo's: `setup`, `idle`, `wake`, `listening`, `thinking`, `speaking`, `error`.
 - Safeguards are off: the Codex config uses `sandbox_mode = "danger-full-access"` and `approval_policy = "never"` when `unattended = true` (the default).
@@ -37,12 +37,12 @@
 **Files:** create `crates/portos-agent/{Cargo.toml, plugin/plugin.toml, plugin/config.schema.json, src/lib.rs, src/settings.rs, src/vrm.rs}`.
 
 **Produces:**
-- `Settings::from_config(&Value) -> Result<Settings, RpcError>`, with fields `name, codex_path: Option<PathBuf>, portos_path: Option<PathBuf>, model: Option<String>, voice: Voice{Live,Realtime,Off}, wake_engine: WakeEngine{Rustpotter,Tone,Off}, wake_model: Option<PathBuf>, wake_threshold: f32, wake_wav: Option<PathBuf>, microphone_device: Option<String>, avatar: AvatarMode{Window,None}, vrm: Option<PathBuf>, session_idle: Duration, unattended: bool, avatar_port: u16 (0 = any)`.
+- `Settings::from_config(&Value) -> Result<Settings, RpcError>`, with fields `name, codex_path: Option<PathBuf>, portos_path: Option<PathBuf>, model: Option<String>, voice: Voice{Live,Realtime,Off}, wake_engine: WakeEngine{Template,Tone,Off}, wake_model: Option<PathBuf>, wake_threshold: f32, wake_wav: Option<PathBuf>, microphone_device: Option<String>, avatar: AvatarMode{Window,None}, vrm: Option<PathBuf>, session_idle: Duration, unattended: bool, avatar_port: u16 (0 = any)`.
 - `vrm::check(path) -> Result<u64, RpcError>`: returns the size in bytes.
 
 - [ ] Tests:
-  - `settings_defaults` (name "Droid", voice Live, wake Rustpotter, idle 30 s, unattended true);
-  - `rustpotter_needs_model` (`INVALID_CONFIG`, reason `WAKE_MODEL_REQUIRED`);
+  - `settings_defaults` (name "Droid", voice Live, wake Template, idle 30 s, unattended true);
+  - `template_needs_model` (`INVALID_CONFIG`, reason `WAKE_MODEL_REQUIRED`);
   - `vrm_accepts_glb_with_vrm_extension`, `vrm_rejects_non_glb` (`VRM_INVALID`), `vrm_rejects_too_large` (`VRM_TOO_LARGE`, over 48 MiB, checked from metadata).
 - [ ] Implement. `vrm::check` reads the 12-byte header (magic `glTF`, version 2) and the first chunk (JSON). It requires `"VRM"` or `"VRMC_vrm"` in `extensionsUsed`.
 - [ ] Commit.
@@ -123,21 +123,23 @@ Fake Codex: it speaks the same subset. For `turn/start`, it parses `CODEX_HOME/c
 
 ### Task 5: Wake pipeline
 
-**Files:** `src/wake/{mod.rs, tone.rs, wav.rs, mic.rs, potter.rs}`.
+**Files:** `src/wake/{mod.rs, tone.rs, wav.rs, mic.rs, resample.rs, template.rs}`.
 
 **Produces:**
 - `trait Detector: Send { fn feed(&mut self, frame: &[i16]) -> bool; }` at 16 kHz mono, in frames of 480 samples.
 - `ToneDetector::new()`: Goertzel at 1000 Hz. It fires after 10 consecutive frames whose tone power is above 0.5 of the frame energy and whose RMS is above 500.
 - `wav::frames(path) -> io::Result<Vec<Vec<i16>>>`: 16-bit PCM, mixed down to mono and resampled to 16 kHz linearly.
 - `mic::Microphone::open(device: Option<&str>) -> Result<Microphone, String>` with `next_frame()`, on Windows and macOS only.
-- `RustpotterDetector::new(model, threshold)`, on Windows and macOS only.
+- `template::enroll(wavs) -> Result<Model, RpcError>` (`WAKE_ENROLL_INVALID`) and `Model::load`/`save` (`wake.json`, `WAKE_MODEL_INVALID`): MFCC templates (25 ms windows every 10 ms, 13 coefficients, mean-normalized, silence trimmed) of each recording.
+- `TemplateDetector::new(model, threshold)`: every 90 ms, aligns the latest audio with each template by dynamic time warping (DTW); a similarity at or above `threshold` wakes, then it stays quiet for 1.5 s. Pure Rust, on every platform.
 - `spawn_wake_loop(source: Source, detector: Box<dyn Detector>, paused: watch::Receiver<bool>, out: mpsc::Sender<()>)`.
 
 - [ ] Tests:
   - `tone_fires_on_1khz`;
   - `tone_ignores_silence_and_speechlike_noise` (white noise at 0.3 amplitude);
   - `wav_resamples_48k_stereo`;
-  - `loop_reports_one_wake_per_tone_and_none_while_paused`.
+  - `loop_reports_one_wake_per_tone_and_none_while_paused`;
+  - `template_matches_enrolled_word_and_not_other`, `enroll_rejects_silence`, `model_save_load_roundtrip`.
 - [ ] Commit.
 
 ### Task 6: The plugin and the window
@@ -173,6 +175,7 @@ Fake Codex: it speaks the same subset. For `turn/start`, it parses `CODEX_HOME/c
 - `portos agent doctor [--json]`: Codex path, version, patched (yes/no), `claude` and `codex` on `PATH`, and whether the agent instance is installed.
 - `portos agent setup [--from <plugin dir>] [--codex <path>]`: installs the plugin release, writes `instances.d/agent.toml` with `portos_path` set to this executable, and runs the doctor. Exit 0 when ready; exit 69 (unavailable) with "Install Codex: …" when Codex is missing.
 - `portos agent avatar <file.vrm>`: checks the file, copies it to `instances/agent/data/avatar.vrm`, and sets `vrm`.
+- `portos agent wake-enroll <wav...>`: learns the wake word from the recordings, writes `instances/agent/data/wake.json`, and sets `wake_engine = "template"` and `wake_model`.
 
 The doctor logic lives in `portos_agent::doctor::run(&DoctorInput) -> Doctor` (serializable).
 

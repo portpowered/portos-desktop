@@ -257,7 +257,7 @@ pub enum AgentCmd {
         /// The VRM file; it is copied into the droid's data directory.
         file: PathBuf,
     },
-    /// Teach the droid a wake word from recordings of it (16-bit WAV files, three or more work best).
+    /// Teach the droid a wake word from recordings of it (WAV files, three or more work best).
     #[command(name = "wake-enroll")]
     WakeEnroll {
         #[arg(required = true, value_name = "WAV")]

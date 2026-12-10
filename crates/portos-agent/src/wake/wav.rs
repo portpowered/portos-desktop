@@ -1,5 +1,5 @@
 //! WAV files: wake audio for tests and demos (`wake_wav`), and the
-//! recordings `portos agent wake enroll` learns a wake word from.
+//! recordings `portos agent wake-enroll` learns a wake word from.
 //!
 //! Reads RIFF WAVE with integer PCM (8, 16, 24 or 32 bits) or IEEE float
 //! (32 or 64 bits), plain or `WAVE_FORMAT_EXTENSIBLE`; any channel count is

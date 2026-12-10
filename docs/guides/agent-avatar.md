@@ -1,0 +1,185 @@
+# The droid: a voice agent with an avatar
+
+The bundled `agent` plugin puts a small animated character, the droid, on your desktop. Say its wake word or click it, and talk. Its brain is [Codex](https://developers.openai.com/codex): the plugin runs `codex app-server` as a child process, and Codex's agent does the work with the shell and with Port OS (`portos mcp`), so it can control your devices, open applications and hand coding jobs to Codex or Claude Code.
+
+> **Safeguards are off.** By default (`unattended = true`) the droid's Codex runs with `sandbox_mode = "danger-full-access"` and `approval_policy = "never"`: it runs any command it decides to, as you, without asking. Anything that can reach the droid can ask it to do things: your voice, a click, and any program that can send it a Port OS message, including MCP clients such as Claude Code. The plugin's manifest does not set `permissions.desktop`, so the `[desktop]` and `[mcp]` policy does not gate it. Set `unattended = false` to keep Codex's workspace sandbox and approvals. The droid cannot show an approval request yet and refuses it, so commands that need approval do not run.
+
+> **Platforms.** Windows and macOS. The window is a native webview: WebView2 on Windows, WKWebView on macOS. The plugin is not shipped on Linux.
+
+## 1. Set it up
+
+You need Port OS installed (see the [quick start](quick-start.md)) and Codex:
+
+```sh
+npm install -g @openai/codex
+```
+
+Then add the droid:
+
+```sh
+portos agent setup
+```
+
+`setup` installs the bundled `agent` plugin release (from `plugins/agent` beside `portos`, or `../lib/portos/plugins/agent` when `portos` is in `/usr/local/bin` on macOS; `--from <DIR>` names another release directory), creates the `agent` instance with `portos_path` set to this `portos`, and runs the doctor. `--codex <FILE>` sets the Codex executable; otherwise the plugin looks beside its worker, then on `PATH`. A release that is already installed is not reinstalled unless you pass `--force`; running `setup` again only updates `portos_path` (and `codex_path`).
+
+The doctor checks that Codex is found and runs (`codex --version`), and whether `claude` is on `PATH`. Run it again at any time:
+
+```sh
+portos agent doctor
+```
+
+```text
+Codex:   C:\Users\me\AppData\Roaming\npm\codex.cmd 0.171.0
+Claude:  C:\Users\me\.local\bin\claude.exe
+Droid:   set up
+```
+
+When Codex is missing it says `Install Codex: npm install -g @openai/codex` and exits with code 69, as `setup` does. `--json` prints `{ready, codex: {path, version, patched}, claude, instance, advice}`.
+
+Development and archive builds are unsigned, so like other bundled plugins the release loads only with this in `config/portos.toml`:
+
+```toml
+[plugins]
+allow_unsigned = true
+```
+
+The droid runs inside the Port OS daemon, in your desktop session: run `portos daemon`, or `portos service install` to start it at login (see [running as a daemon](run-as-daemon.md)).
+
+`portos agent setup` creates the droid with the wake word off (`wake_engine = "off"`): click the character to talk. To wake it by voice, enroll a wake word (section 4):
+
+```sh
+portos agent wake-enroll hey-droid-1.wav hey-droid-2.wav hey-droid-3.wav
+```
+
+### Signing in
+
+The droid has its own Codex home (`CODEX_HOME`), `<home>/instances/agent/data/codex`, separate from your `~/.codex`. When it starts signed out, the window shows a ChatGPT sign-in code and an address: open the address, sign in and enter the code. The sign-in is stored in that folder.
+
+To reuse the sign-in you already have instead, copy it once:
+
+```sh
+portos agent setup --copy-codex-auth
+```
+
+This copies `auth.json` from your Codex home (`CODEX_HOME`, or `~/.codex`) into the droid's, readable only by you.
+
+The plugin rewrites `config.toml` and `AGENTS.md` in the droid's Codex home every time it starts, from the instance's settings; edit the instance, not those files. `AGENTS.md` tells the droid who it is and how to use its tools.
+
+## 2. Talk to it
+
+Say the wake word, or click the character. The droid starts a session and listens. While a session is open, the window owns the microphone and the wake word is not heard. The session ends after `session_idle_seconds` (30 by default) without speech or replies.
+
+The window is small, frameless and stays on top. Drag it by the thin strip at its top. Closing it does not stop the droid; `portos instances restart agent` opens it again.
+
+What you hear depends on `voice`:
+
+| `voice` | What it does |
+|---|---|
+| `live` (default) | A voice call with GPT-Live (Codex's realtime v3), in your ChatGPT account's voice. Works with the stock Codex. |
+| `realtime` | A voice call over the Realtime API (v2). Needs the patched Codex from Echo (patch 0005); the doctor shows it as `(patched)`, with a version ending in `-portos`. |
+| `off` | No voice call. The droid takes text from Port OS messages (below) and shows its replies as captions. |
+
+The call runs in the window (WebRTC in the webview), and captions show what the droid says.
+
+## 3. Use your own character
+
+With no model, the droid is a pair of glowing eyes. To use a VRM character (VRM 0.x or 1.0, at most 48 MiB):
+
+```sh
+portos agent avatar my-character.vrm
+```
+
+The file is checked, copied to `<home>/instances/agent/data/avatar.vrm`, and set as `vrm`. A file that is not a VRM is refused with exit code 3 ([`VRM_INVALID`](../reference/errors.md#vrm_invalid), [`VRM_TOO_LARGE`](../reference/errors.md#vrm_too_large)). If the configured file goes missing later, the droid shows the eyes again.
+
+## 4. The wake word
+
+The wake word is learned from your own recordings. Record yourself saying it three or more times, each in its own WAV file (any rate or channel count; 16-bit PCM or 32-bit float), with only the word in each, between 0.25 and 3 seconds long once silence is trimmed:
+
+```sh
+portos agent wake-enroll hey-droid-1.wav hey-droid-2.wav hey-droid-3.wav
+```
+
+This writes `<home>/instances/agent/data/wake.json` and sets `wake_engine = "template"` and `wake_model` to it. A recording that is silent, too short or too long is refused with exit code 3 ([`WAKE_ENROLL_INVALID`](../reference/errors.md#wake_enroll_invalid)).
+
+The matcher compares what the microphone hears with each recording (MFCC features aligned with dynamic time warping) and wakes when the similarity reaches `wake_threshold`, from 0 to 1 (default 0.5). Raise it if the droid wakes by itself; lower it if it misses you. After a wake it stays deaf for 1.5 seconds. Everything runs on this computer; no audio leaves it until a session starts a voice call.
+
+Other wake settings:
+
+- `wake_engine = "tone"` wakes on a sustained 1 kHz tone (at least 300 ms), for tests and demos.
+- `wake_engine = "off"` turns the wake word off; click the character instead.
+- `wake_wav` reads wake audio from a WAV file instead of the microphone, played once at real-time pace, for tests and demos.
+- `microphone_device` picks the input device whose name contains it (any case); by default, the system's default input.
+
+If the microphone cannot be opened, the droid still starts, without the wake word, and `portos instances list` shows it degraded with the reason.
+
+## 5. Settings
+
+The droid's instance is `config/instances.d/agent.toml`. Its `[config]` keys:
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `name` | string | `"Droid"` | The droid's name: the device's display name, and its name in `AGENTS.md`. |
+| `codex_path` | string | beside the worker, then `PATH` | The Codex executable. `setup --codex` sets it. |
+| `portos_path` | string | beside the worker, then `PATH` | The `portos` the droid's Codex starts as its MCP server. `setup` sets it. |
+| `model` | string | Codex's default | The Codex model for agent turns. |
+| `voice` | `"live"`, `"realtime"` or `"off"` | `"live"` | See [talk to it](#2-talk-to-it). |
+| `wake_engine` | `"template"`, `"tone"` or `"off"` | `"template"` | See [the wake word](#4-the-wake-word). |
+| `wake_model` | string | none | The enrolled wake word (`wake.json`). Required with `template`. |
+| `wake_threshold` | number, 0 to 1 | `0.5` | How close to a recording the audio must be to wake. |
+| `wake_wav` | string | none | Read wake audio from this WAV file instead of the microphone. |
+| `microphone_device` | string | the default input | Part of the input device's name, any case. |
+| `avatar` | `"window"` or `"none"` | `"window"` | `none` opens no window; the avatar page is still served on loopback (tests, or another screen). |
+| `avatar_port` | integer, 0 to 65535 | `0` | The avatar page server's loopback port; 0 picks a free one. |
+| `vrm` | string | none (the eyes) | The character's `.vrm` file. `portos agent avatar` sets it. |
+| `session_idle_seconds` | integer, 5 to 3600 | `30` | How long a session waits without activity before it ends. |
+| `unattended` | bool | `true` | Safeguards off: Codex runs with full access and never asks for approval. `false` keeps Codex's workspace sandbox and approvals. |
+
+For example, the droid with the wake word off and no voice, as an instance file:
+
+```text
+schema_version = 1
+
+[instance]
+id = "agent"
+plugin = "agent"
+version = "0.1.0"
+
+[config]
+portos_path = "C:\\Program Files\\PortOS\\portos.exe"
+wake_engine = "off"
+voice = "off"
+```
+
+`portos agent avatar` and `portos agent wake-enroll` change these keys for you; a running daemon applies the change.
+
+## 6. The droid and other agents
+
+The droid is a Port OS device: route `agent/assistant`, named after `name`, with the `assistant-session` interface. Its attributes are `state` (`setup`, `idle`, `listening`, `thinking`, `speaking` or `error`), `session-id` and `origin` (`wake`, `user` or `port-os`).
+
+**Claude (or any MCP client) to the droid.** With [`portos mcp`](local-mcp-codex-claude.md) added to Claude Code, Claude calls the `control` tool with target `"Droid"`, message `"assistant-session/start-session"` and this body:
+
+```json
+{ "initialText": "Turn off the kitchen light and tell me when it's done." }
+```
+
+The text runs as the droid's next turn, in the current session or a new one, and its answer is shown as a caption. The reply to `start-session` comes at once: `{sessionId, state}`, with `state` `thinking`. From a terminal the same is:
+
+```sh
+portos devices control Droid assistant-session start-session --body '{"initialText": "What is on my calendar?"}'
+portos devices control Droid assistant-session end-session --body '{"sessionId": "s-1"}'
+```
+
+While a turn is running, another `start-session` is refused with [`AGENT_BUSY`](../reference/errors.md#agent_busy) (exit code 7); it is not queued.
+
+**The droid to Claude and Codex.** The droid's `AGENTS.md` tells it to hand coding work to `codex exec --cd <repo> "<task>"` or `claude -p "<task>"`, and to ask Claude what it has done with `claude -p --continue "<question>"` (or `--resume <session-id>`) in the repository. These are the `codex` and `claude` on its `PATH`; the doctor reports whether `claude` is there.
+
+**The droid to your devices.** Its Codex has `portos mcp` (this home) as its `portos` MCP server, so it can find and control devices like any MCP client. MCP policy applies to it: to let it use computer use, set `[mcp] allow_computer_use = true` (see [Policy](cli.md#policy)).
+
+## Troubleshooting
+
+- `portos agent doctor` says what is missing. `portos instances list` shows the instance's state and, when degraded, why (Codex stopped, no wake word, no microphone).
+- The window shows "Sign in to ChatGPT" with a code: finish the sign-in, or run `portos agent setup --copy-codex-auth`.
+- A command the droid ran may or may not have finished when Codex stops in the middle of a turn ([`CODEX_LOST`](../reference/errors.md#codex_lost)); check before asking again.
+- Codex's own messages appear in the daemon's log, prefixed `codex:` (`portos logs`).
+
+Every reason the plugin reports is in the [error reference](../reference/errors.md#agent-droid).

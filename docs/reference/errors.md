@@ -28,7 +28,7 @@ Standard JSON-RPC errors carry no `data.type`. Invalid parameters (-32602) exit 
 The instance, helper or device that should handle the request is not running or cannot be reached. Nothing was sent.
 
 - `portos instances list` shows each instance's status. An instance that failed to start is listed with the reason, and `portos doctor` reports missing keys and invalid settings.
-- Reasons: [`SESSION_UNAVAILABLE`](#session_unavailable), [`BRIDGE_UNREACHABLE`](#bridge_unreachable), [`DEVICE_UNREACHABLE`](#device_unreachable), [`CLOUD_UNREACHABLE`](#cloud_unreachable), [`CLOUD_REJECTED`](#cloud_rejected), [`PAIRING_INCOMPLETE`](#pairing_incomplete), [`UPDATE_SOURCE_UNREACHABLE`](#update_source_unreachable).
+- Reasons: [`SESSION_UNAVAILABLE`](#session_unavailable), [`BRIDGE_UNREACHABLE`](#bridge_unreachable), [`DEVICE_UNREACHABLE`](#device_unreachable), [`CLOUD_UNREACHABLE`](#cloud_unreachable), [`CLOUD_REJECTED`](#cloud_rejected), [`PAIRING_INCOMPLETE`](#pairing_incomplete), [`UPDATE_SOURCE_UNREACHABLE`](#update_source_unreachable), [`CODEX_NOT_FOUND`](#codex_not_found), [`CODEX_EXITED`](#codex_exited), [`CALL_FAILED`](#call_failed), [`AGENT_NOT_READY`](#agent_not_ready), [`AGENT_STOPPED`](#agent_stopped), [`NOT_STARTED`](#not_started), [`AVATAR_SERVER_FAILED`](#avatar_server_failed), [`MICROPHONE_UNAVAILABLE`](#microphone_unavailable).
 
 ### `OVERLOADED`
 
@@ -50,7 +50,7 @@ Reasons: [`CONSENT_REQUIRED`](#consent_required), [`TARGET_NOT_ALLOWED`](#target
 
 A request without side effects, such as a read, took too long. Retrying is safe. A command that times out after it was delivered is reported as [`OUTCOME_UNKNOWN`](#outcome_unknown) instead.
 
-Reasons: [`LINK_EXPIRED`](#link_expired), [`COMMAND_EXPIRED`](#command_expired).
+Reasons: [`LINK_EXPIRED`](#link_expired), [`COMMAND_EXPIRED`](#command_expired), [`CODEX_TIMEOUT`](#codex_timeout), [`CALL_TIMEOUT`](#call_timeout).
 
 ### `INCOMPATIBLE_PROTOCOL`
 
@@ -60,17 +60,19 @@ A plugin worker or the desktop helper speaks a protocol version this `portos` do
 
 The command was delivered, then the worker stopped, the connection dropped or the wait ran out. **The device may have acted.** Read its state (`portos devices show <device>`) before you retry, because retrying blindly could act twice. Port OS never retries these itself. A local command's error has its `data.dispatchId`; a running daemon shows what it knows of the command with `portos devices commands <id>` (`messages/status`).
 
-Reasons: [`PARTIAL`](#partial), [`INTERRUPTED`](#interrupted). Computer use also reports `OUTCOME_UNKNOWN` as the reason when the backend failed partway through an input action.
+Reasons: [`PARTIAL`](#partial), [`INTERRUPTED`](#interrupted), [`CODEX_LOST`](#codex_lost), [`TURN_FAILED`](#turn_failed), [`TURN_TIMEOUT`](#turn_timeout). Computer use also reports `OUTCOME_UNKNOWN` as the reason when the backend failed partway through an input action.
 
 ### `NOT_FOUND`
 
 No device, route or session matches. `portos devices list` shows what exists. A device can disappear when its plugin stops reporting it, for example a light removed from the Hue bridge.
 
-Reasons: [`SESSION_EXPIRED`](#session_expired), [`NOT_LINKED`](#not_linked), [`UNKNOWN_JOB`](#unknown_job), [`UPDATE_NOT_A_RELEASE`](#update_not_a_release), [`UPDATE_NO_ARCHIVE`](#update_no_archive), [`UPDATE_NO_PREVIOUS`](#update_no_previous).
+Reasons: [`SESSION_EXPIRED`](#session_expired), [`NOT_LINKED`](#not_linked), [`UNKNOWN_JOB`](#unknown_job), [`UPDATE_NOT_A_RELEASE`](#update_not_a_release), [`UPDATE_NO_ARCHIVE`](#update_no_archive), [`UPDATE_NO_PREVIOUS`](#update_no_previous), [`SESSION_NOT_FOUND`](#session_not_found).
 
 ### `INVALID_CONFIG`
 
 `portos.toml`, an instance file, a plugin manifest or the home's `layout.toml` is invalid, or an instance's `[config]` breaks its plugin's schema. Run `portos config validate`, which names each file and problem, or `portos doctor`. The daemon keeps running its last valid configuration until you fix it.
+
+Reasons: the [agent plugin's](#agent-droid) settings and files, such as [`WAKE_MODEL_REQUIRED`](#wake_model_required) and [`VRM_INVALID`](#vrm_invalid).
 
 ### `UNSUPPORTED`
 
@@ -82,7 +84,7 @@ Reasons: [`UNSUPPORTED_OPERATION`](#unsupported_operation), [`BACKEND_UNAVAILABL
 
 The request no longer matches the current state. From the CLI, this usually means a device name matched several routes. The message lists the candidates; pass a route ID instead.
 
-Reasons: [`STALE_OBSERVATION`](#stale_observation), [`DUPLICATE_COMMAND`](#duplicate_command), [`ALREADY_LINKED`](#already_linked), [`INSTANCE_DISABLED`](#instance_disabled), [`INSTANCE_EXISTS`](#instance_exists), [`PLUGIN_IN_USE`](#plugin_in_use), [`PLUGIN_INSTALLED`](#plugin_installed), [`NO_MEDIA_SESSION`](#no_media_session).
+Reasons: [`STALE_OBSERVATION`](#stale_observation), [`DUPLICATE_COMMAND`](#duplicate_command), [`ALREADY_LINKED`](#already_linked), [`INSTANCE_DISABLED`](#instance_disabled), [`INSTANCE_EXISTS`](#instance_exists), [`PLUGIN_IN_USE`](#plugin_in_use), [`PLUGIN_INSTALLED`](#plugin_installed), [`NO_MEDIA_SESSION`](#no_media_session), [`AGENT_BUSY`](#agent_busy).
 
 ## Reasons
 
@@ -281,6 +283,142 @@ Type `CONFLICT`. The local API's `plugins/remove` named a release that an instan
 #### `PLUGIN_INSTALLED`
 
 Type `CONFLICT`. The local API's `plugins/install` found that version of the plugin already installed. Nothing was changed. Pass `force: true` to replace it, or give the new release another version. `portos plugin install` reports the same with exit code 1; pass `--force` there.
+
+### Agent (droid)
+
+These come from the [agent plugin](../guides/agent-avatar.md) and `portos agent`. Errors marked internal are JSON-RPC internal errors (-32603) with no `data.type`. Problems found while the droid starts, such as a missing Codex or microphone, do not stop the instance: the droid shows them in its window, and `portos instances list` shows the instance degraded with the message.
+
+#### `CODEX_NOT_FOUND`
+
+Type `UNAVAILABLE`. Codex could not be started: no file at `codex_path` (or none beside the worker or on `PATH`), or it failed to run. Install it (`npm install -g @openai/codex`) or set `codex_path`, then run `portos agent doctor`.
+
+#### `CODEX_EXITED`
+
+Type `UNAVAILABLE`. The `codex app-server` process closed its output while the droid waited for an answer. The droid goes to `error`; `portos instances restart agent` starts Codex again. A turn that was already sent is reported as [`CODEX_LOST`](#codex_lost) instead.
+
+#### `CODEX_TIMEOUT`
+
+Type `TIMEOUT`. Codex did not answer a request in time (30 seconds), such as reading the account or starting a thread. Nothing was asked of the agent. A turn that was already sent is reported as [`CODEX_LOST`](#codex_lost) instead.
+
+#### `CODEX_LOST`
+
+Type `OUTCOME_UNKNOWN`. Codex stopped or stopped answering after a turn was sent. **The agent may have acted.** Check what it was asked to do before asking again.
+
+#### `CODEX_LOGIN_UNEXPECTED`
+
+Internal. Codex answered the ChatGPT sign-in request in a form the plugin does not understand, usually because the Codex version is too old or too new. Update Codex, or sign in with `portos agent setup --copy-codex-auth`.
+
+#### `CODEX_THREAD_UNEXPECTED`
+
+Internal. Codex answered `thread/start` without a thread ID. Update Codex.
+
+#### `TURN_FAILED`
+
+Type `OUTCOME_UNKNOWN`. Codex reported the agent turn as failed, with its reason as the message. The agent may have done part of the work. The droid shows the reason and goes to `error`.
+
+#### `TURN_TIMEOUT`
+
+Type `OUTCOME_UNKNOWN`. The agent turn did not finish within 15 minutes. It may still have acted.
+
+#### `CALL_FAILED`
+
+Type `UNAVAILABLE`. Codex refused or closed the voice call, with its reason as the message. With `voice = "realtime"`, the usual cause is a stock Codex: that voice needs the patched one. Use `voice = "live"`, or install the patched Codex.
+
+#### `CALL_TIMEOUT`
+
+Type `TIMEOUT`. Codex did not answer the voice call within 30 seconds. Click the droid to try again.
+
+#### `AGENT_BUSY`
+
+Type `CONFLICT`. `start-session` arrived while the droid was still working on a turn. It was not queued. Wait until its `state` is no longer `thinking`, then send it again.
+
+#### `AGENT_NOT_READY`
+
+Type `UNAVAILABLE`. The droid is not set up yet: Codex is missing, still starting, or signed out. Its `state` is `setup` and its window says what is needed.
+
+#### `AGENT_STOPPED`
+
+Type `UNAVAILABLE`. The droid stopped while the request was being handed to it. Nothing was done. Check `portos instances list`.
+
+#### `SESSION_NOT_FOUND`
+
+Type `NOT_FOUND`. `end-session` named a session that is not the droid's current one. Its `session-id` attribute shows the current session.
+
+#### `SESSION_ID_REQUIRED`
+
+Invalid params (-32602, exit code 2). `end-session` needs a `sessionId` in its body.
+
+#### `NOT_STARTED`
+
+Type `UNAVAILABLE`. The droid's instance has not finished starting. Retry in a moment.
+
+#### `AVATAR_SERVER_FAILED`
+
+Type `UNAVAILABLE`. The avatar page server could not listen on loopback, usually because `avatar_port` is taken. The instance does not start. Set `avatar_port = 0` to pick a free port.
+
+#### `CODEX_HOME_FAILED`
+
+Internal. The droid could not write `config.toml` or `AGENTS.md` into its Codex home (`<home>/instances/agent/data/codex`). The instance does not start. Check that the folder is writable.
+
+#### `DATA_DIRECTORY_UNEXPECTED`
+
+Internal. The instance's data directory is not inside a Port OS home (`<home>/instances/<id>/data`), so the droid cannot tell its Codex which home to use. The instance does not start.
+
+#### `VRM_NOT_FOUND`
+
+Type `INVALID_CONFIG`. `portos agent avatar` could not read the file. Check the path.
+
+#### `VRM_TOO_LARGE`
+
+Type `INVALID_CONFIG`. The model is larger than 48 MiB. Use a smaller model, for example with fewer or smaller textures.
+
+#### `VRM_INVALID`
+
+Type `INVALID_CONFIG`. The file is not a glTF 2 binary, or it declares neither the VRM 0.x (`VRM`) nor the VRM 1.0 (`VRMC_vrm`) extension. Export it as `.vrm` from a VRM tool.
+
+#### `VOICE_INVALID`
+
+Type `INVALID_CONFIG`. `voice` is not `live`, `realtime` or `off`.
+
+#### `WAKE_ENGINE_INVALID`
+
+Type `INVALID_CONFIG`. `wake_engine` is not `template`, `tone` or `off`.
+
+#### `AVATAR_INVALID`
+
+Type `INVALID_CONFIG`. `avatar` is not `window` or `none`.
+
+#### `WAKE_MODEL_REQUIRED`
+
+Type `INVALID_CONFIG`. `wake_engine` is `template` (the default) and there is no `wake_model`. The instance does not start. Run `portos agent wake-enroll` with recordings of your wake word, or set `wake_engine = "off"`.
+
+#### `WAKE_THRESHOLD_INVALID`
+
+Type `INVALID_CONFIG`. `wake_threshold` is outside 0 to 1.
+
+#### `SESSION_IDLE_INVALID`
+
+Type `INVALID_CONFIG`. `session_idle_seconds` is outside 5 to 3600.
+
+#### `AVATAR_PORT_INVALID`
+
+Type `INVALID_CONFIG`. `avatar_port` is outside 0 to 65535.
+
+#### `WAKE_ENROLL_INVALID`
+
+Type `INVALID_CONFIG`. `portos agent wake-enroll` could not learn from a recording: no files were given, a file is not a WAV file it can read, or a recording is silent, shorter than 0.25 seconds or longer than 3 seconds once silence is trimmed. The message names the file. Record just the wake word, clearly, and try again. Nothing was changed.
+
+#### `WAKE_MODEL_INVALID`
+
+Type `INVALID_CONFIG`. The `wake_model` file cannot be read or is not a wake word model from `portos agent wake-enroll`. The instance does not start. Enroll again.
+
+#### `WAKE_WAV_INVALID`
+
+Type `INVALID_CONFIG`. The `wake_wav` file cannot be read as a WAV file. The droid starts without the wake word, degraded.
+
+#### `MICROPHONE_UNAVAILABLE`
+
+Type `UNAVAILABLE`. The microphone could not be opened: no input device, none whose name contains `microphone_device` (the message lists the devices), a sample format it cannot use, or a platform without microphone support. The droid starts without the wake word, degraded; clicking it still works. Check the system's microphone permission and `microphone_device`.
 
 ### Philips Hue
 

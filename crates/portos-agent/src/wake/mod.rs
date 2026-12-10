@@ -58,7 +58,7 @@ pub fn detector(settings: &Settings) -> Result<Option<Box<dyn Detector>>, RpcErr
             let Some(path) = settings.wake_model.as_deref() else {
                 return Err(invalid_config(
                     "WAKE_MODEL_REQUIRED",
-                    "wake_engine \"template\" needs wake_model, a file from `portos agent wake enroll`",
+                    "wake_engine \"template\" needs wake_model, a file from `portos agent wake-enroll`",
                 ));
             };
             let model = template::Model::load(path)?;

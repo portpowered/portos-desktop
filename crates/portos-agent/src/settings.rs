@@ -29,7 +29,7 @@ pub enum Voice {
 /// The wake-word engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WakeEngine {
-    /// The enrolled wake word (`portos agent wake enroll`): a template matcher.
+    /// The enrolled wake word (`portos agent wake-enroll`): a template matcher.
     Template,
     /// Fires on a sustained 1 kHz tone: tests and demos.
     Tone,
@@ -99,7 +99,7 @@ impl Settings {
         if wake_engine == WakeEngine::Template && wake_model.is_none() {
             return Err(invalid_config(
                 "WAKE_MODEL_REQUIRED",
-                "wake_engine \"template\" needs wake_model, a file from `portos agent wake enroll`; or set wake_engine = \"off\"",
+                "wake_engine \"template\" needs wake_model, a file from `portos agent wake-enroll`; or set wake_engine = \"off\"",
             ));
         }
         #[allow(clippy::cast_possible_truncation)]

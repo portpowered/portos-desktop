@@ -156,7 +156,10 @@ async fn setup(
     if current_config(home)?.is_some() {
         set_config(home, ne, &set, out).await?;
     } else {
-        let config: Map<String, Value> = set.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect();
+        let mut config: Map<String, Value> = set.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect();
+        // No wake word until `portos agent wake-enroll` makes one, so the
+        // droid starts (click the character to talk).
+        config.insert("wake_engine".into(), json!("off"));
         let params = json!({"instance": INSTANCE, "plugin": PLUGIN, "version": version, "config": config});
         call(home, ne, "instances/create", params, out).await?;
     }

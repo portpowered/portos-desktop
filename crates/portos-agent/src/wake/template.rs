@@ -56,7 +56,7 @@ const ZERO_SIMILARITY_COST: f32 = 0.6;
 
 type Coeffs = [f32; COEFFS];
 
-/// An enrolled wake word (`portos agent wake enroll`), saved as JSON.
+/// An enrolled wake word (`portos agent wake-enroll`), saved as JSON.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct Model {
     pub version: u32,
