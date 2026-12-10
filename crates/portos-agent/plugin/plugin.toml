@@ -1,0 +1,23 @@
+# Release layout: this directory plus bin/portos-agent-worker[.exe] and
+# bin/portos-avatar[.exe].
+manifest_version = 1
+[plugin]
+id = "agent"
+version = "0.1.0"
+name = "Agent (droid)"
+[protocol]
+minimum = 1
+maximum = 1
+transport = "stdio-jsonrpc"
+[runtime]
+kind = "native"
+executable = "bin/portos-agent-worker"
+[instance]
+config_schema = "config.schema.json"
+[execution]
+startup_timeout_ms = 20000
+shutdown_timeout_ms = 5000
+max_concurrent_requests = 8
+[permissions]
+local_network = true
+desktop = true
