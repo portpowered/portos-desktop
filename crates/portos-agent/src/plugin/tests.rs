@@ -16,11 +16,16 @@ fn settings() -> Settings {
 }
 
 async fn droid_with(codex: PathBuf, signed_out: bool) -> Fixture {
+    droid_with_files(codex, if signed_out { &["fake-signed-out"] } else { &[] }).await
+}
+
+/// A droid whose Codex home starts with the given (empty) marker files.
+async fn droid_with_files(codex: PathBuf, files: &[&str]) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let codex_home = dir.path().join("codex");
     std::fs::create_dir_all(&codex_home).unwrap();
-    if signed_out {
-        std::fs::write(codex_home.join("fake-signed-out"), "").unwrap();
+    for file in files {
+        std::fs::write(codex_home.join(file), "").unwrap();
     }
     let paths = Paths {
         codex_home,
@@ -100,6 +105,26 @@ async fn signed_out_codex_shows_a_device_code_then_idles() {
     // The fake completes the sign-in at once; the code may or may not be seen.
     let s = until(&f.droid, "idle", |s| s.state == "idle").await;
     assert_eq!(s.login, None);
+}
+
+#[tokio::test]
+async fn sign_in_completed_before_its_device_code_still_idles() {
+    let f = droid_with_files(workspace_bin("portos-fake-codex"), &["fake-signed-out", "fake-login-early"]).await;
+    let s = until(&f.droid, "idle", |s| s.state == "idle").await;
+    assert_eq!(s.login, None);
+    // It stays idle: a device code that arrives late is not shown.
+    let mut w = f.droid.watch();
+    let late = tokio::time::timeout(Duration::from_millis(500), async {
+        loop {
+            if w.borrow_and_update().state != "idle" {
+                return;
+            }
+            if w.changed().await.is_err() {
+                return;
+            }
+        }
+    });
+    assert!(late.await.is_err(), "left idle: {:?}", f.droid.status());
 }
 
 #[test]

@@ -704,7 +704,9 @@ fn shell_words_splits_like_a_shell_and_refuses_the_rest() {
 
 /// DOC08 (the part a PR can check): `CHANGELOG.md` keeps an `Unreleased`
 /// section first, releases as `## [x.y.z] - YYYY-MM-DD`, and only Keep a
-/// Changelog's section names plus the release plan's "Security and privacy".
+/// Changelog's section names plus the release plan's "Security and privacy"
+/// and "Upgrade notes" (which `release.py manifest` requires after the first
+/// release).
 #[test]
 fn the_changelog_is_well_formed() {
     let text = std::fs::read_to_string(repo().join("CHANGELOG.md")).unwrap();
@@ -721,7 +723,7 @@ fn the_changelog_is_well_formed() {
             date.len() == 10 && date.chars().enumerate().all(|(i, c)| if i == 4 || i == 7 { c == '-' } else { c.is_ascii_digit() });
         assert!(date_ok, "bad date in `## {r}`");
     }
-    let allowed = ["Added", "Changed", "Deprecated", "Removed", "Fixed", "Security", "Security and privacy"];
+    let allowed = ["Added", "Changed", "Deprecated", "Removed", "Fixed", "Security", "Security and privacy", "Upgrade notes"];
     for section in text.lines().filter_map(|l| l.strip_prefix("### ")) {
         assert!(allowed.contains(&section), "unknown changelog section `### {section}`; use one of {allowed:?}");
     }

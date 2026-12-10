@@ -123,6 +123,7 @@ impl Droid {
             avatar,
             brain: None,
             login: None,
+            signed_in_early: false,
             call_up: false,
             problems,
             status: status_tx,
@@ -203,6 +204,9 @@ struct Actor {
     brain: Option<Arc<CodexBrain>>,
     frame: Frame,
     login: Option<Login>,
+    /// Codex reported the sign-in complete before the droid had its
+    /// device code (a fast sign-in races `account/login/start`'s reply).
+    signed_in_early: bool,
     call_up: bool,
     problems: Vec<String>,
     status: watch::Sender<Status>,
@@ -311,8 +315,10 @@ impl Actor {
             BrainEvent::LoginCompleted { success } => {
                 self.login = None;
                 if success {
+                    self.signed_in_early = true;
                     self.handle(Event::SetupDone);
                 } else {
+                    self.signed_in_early = false;
                     self.ask_login(done);
                 }
             }
@@ -329,6 +335,7 @@ impl Actor {
         match d {
             Done::Brain(Ok(brain)) => {
                 self.brain = Some(Arc::from(brain));
+                self.signed_in_early = false;
                 self.ask_login(done);
             }
             Done::Brain(Err(e)) => {
@@ -336,6 +343,11 @@ impl Actor {
                 self.handle(Event::Failed(format!("Codex is not available: {}", e.message)));
             }
             Done::Signed(Ok(None)) => {
+                self.signed_in_early = false;
+                self.login = None;
+                self.handle(Event::SetupDone);
+            }
+            Done::Signed(Ok(Some(_))) if std::mem::take(&mut self.signed_in_early) => {
                 self.login = None;
                 self.handle(Event::SetupDone);
             }
