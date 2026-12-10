@@ -118,6 +118,10 @@ The full `--help` text of every command is in the [CLI reference](../reference/c
 | Command | What it does |
 |---|---|
 | `portos init` | Creates the home layout and a default `portos.toml`. Safe to repeat. |
+| `portos agent setup [--from <DIR>] [--codex <FILE>] [--copy-codex-auth] [--force]` | Sets up [the droid](agent-avatar.md), the voice agent with an avatar: installs the bundled `agent` plugin release (from `plugins/agent` beside `portos`, or `../lib/portos/plugins/agent`; `--from` names another), creates the `agent` instance with `portos_path` set to this `portos` (and `codex_path` with `--codex`), then runs `portos agent doctor`. An installed release is reinstalled only with `--force`. `--copy-codex-auth` copies your Codex sign-in (`~/.codex/auth.json`) into the droid's own Codex home instead of signing it in with a code. Exit code 69 when Codex is missing. |
+| `portos agent doctor` | Checks that Codex is found and runs (and whether it is the patched build), whether `claude` is on `PATH`, and whether the droid is set up, and says what to do. Runs only `codex --version`. Exit code 69 when Codex is missing or does not run (`Install Codex: npm install -g @openai/codex`). |
+| `portos agent avatar <FILE>` | Uses a VRM model (VRM 0.x or 1.0, at most 48 MiB) as the droid's character: checks it, copies it into the droid's data directory and sets `vrm`. An invalid file is exit code 3; no droid yet is exit code 7. |
+| `portos agent wake-enroll <WAV>...` | Teaches the droid a wake word from recordings of it (three or more work best): writes `wake.json` into the droid's data directory and sets `wake_engine = "template"` and `wake_model`. A recording it cannot use is exit code 3; no droid yet is exit code 7. |
 | `portos status` | Runtime, instance and cloud status. |
 | `portos config validate` | Checks `portos.toml`, instances and plugins without changing anything. |
 | `portos config plan` | Shows what applying the configuration would start, replace or stop. |
@@ -177,6 +181,7 @@ Global options work with every command:
 | 6 | The command was sent but its outcome is unknown | The device may have acted. Check its state before retrying. |
 | 7 | No device matched the target, or the name matched several, or the device's state conflicts with the command (`CONFLICT`, such as pausing with nothing playing); or `portos cloud link` on a computer that is already linked; or `portos update` found no release, or no archive for this platform (on a channel: HTTP 404) | Use `portos devices list` and pass a route ID; to link again, run `portos cloud unlink` first. |
 | 8 | Policy refused the command, or `portos update` refused a release it could not verify or an install an installer owns | See [Policy](#policy) and the `UPDATE_*` reasons in the [error reference](../reference/errors.md#updates). |
+| 69 | A required program is missing: `portos agent setup` or `portos agent doctor` did not find a Codex that runs | Install Codex (`npm install -g @openai/codex`) or pass `--codex <FILE>`, then run `portos agent setup` again. See [the droid](agent-avatar.md). |
 
 The local API, `portos app-server` and plugins return the underlying typed error. The [error reference](../reference/errors.md) explains each `data.type` and `data.reason`, and what to do about it.
 
@@ -195,7 +200,7 @@ remote_control = false        # allow Port OS Cloud to control this computer (M3
 allow_computer_use = false    # offer computer use to local MCP clients
 ```
 
-MCP clients are refused computer use (exit code 8, or an MCP tool error) until `allow_computer_use = true`. The computer-use plugin also has its own allowlist. With an empty `allowed_apps`, every session is refused with `CONSENT_REQUIRED`. See [the computer-use contract](../computer-use-contract.md) for the full rules.
+MCP clients are refused computer use (exit code 8, or an MCP tool error) until `allow_computer_use = true`. The computer-use plugin also has its own allowlist. With an empty `allowed_apps`, every session is refused with `CONSENT_REQUIRED`; `allowed_apps = ["*"]` allows every application. See [the computer-use contract](../computer-use-contract.md) for the full rules.
 
 The plugin's `computer-use` messages are:
 - **Sessions:** `start-session` and `end-session`.

@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Droid</title>
+<style>html, body { background: transparent; margin: 0; }</style>
+</head>
+<body>
+<div id="stage" aria-label="Droid">
+  <div class="eyes" aria-hidden="true">
+    <div class="eye"><div class="ball"></div></div>
+    <div class="eye"><div class="ball"></div></div>
+  </div>
+</div>
+<div id="login" hidden>
+  <div class="login-title">Sign in to ChatGPT</div>
+  <div class="login-label">Open this page</div>
+  <div class="login-url" id="login-url"></div>
+  <div class="login-label">and enter the code</div>
+  <div class="login-code" id="login-code"></div>
+</div>
+<div id="bubble" aria-live="polite"></div>
+<audio id="voice" autoplay></audio>
+<script>
+// Every request carries the page's token, so the stylesheet and the script
+// are added here with it rather than as static tags.
+(function () {
+  var q = "?t=" + encodeURIComponent(new URLSearchParams(location.search).get("t") || "");
+  var css = document.createElement("link");
+  css.rel = "stylesheet";
+  css.href = "/avatar.css" + q;
+  document.head.appendChild(css);
+  var js = document.createElement("script");
+  js.src = "/avatar.js" + q;
+  document.body.appendChild(js);
+})();
+</script>
+</body>
+</html>

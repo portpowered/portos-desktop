@@ -1,0 +1,14 @@
+# cargo-nextest settings (https://nexte.st/docs/configuration/). CI runs
+# `cargo nextest run --profile ci`; `cargo test` ignores this file.
+
+[profile.ci]
+# Every test runs, so one failure does not hide the rest.
+fail-fast = false
+# No retries: a flaky test should fail CI, not pass on a second try.
+retries = 0
+# A test running for 30 s is reported as slow; one still running after
+# 2 minutes is killed and fails, instead of stalling the job until its
+# timeout.
+slow-timeout = { period = "30s", terminate-after = 4 }
+# Print the output of failing tests when they fail and again at the end.
+failure-output = "immediate-final"

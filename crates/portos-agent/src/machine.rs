@@ -1,0 +1,357 @@
+//! The droid's state machine. Pure: events in, effects out, no I/O. The
+//! state names are Echo's screen-pack state names, so the VRM character's
+//! poses follow them directly.
+
+use std::time::{Duration, Instant};
+
+/// What the droid is doing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum State {
+    /// Not ready: Codex is missing or signed out.
+    Setup(String),
+    Idle,
+    /// A session is live and waiting for the user.
+    Listening,
+    /// An agent turn is running.
+    Thinking,
+    /// The reply is being spoken (or shown).
+    Speaking,
+    Error(String),
+}
+
+impl State {
+    #[must_use]
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            State::Setup(_) => "setup",
+            State::Idle => "idle",
+            State::Listening => "listening",
+            State::Thinking => "thinking",
+            State::Speaking => "speaking",
+            State::Error(_) => "error",
+        }
+    }
+}
+
+/// Who started the session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// The wake word.
+    Wake,
+    /// A click on the droid.
+    User,
+    /// A Port OS message (another agent, a script).
+    PortOs,
+}
+
+impl Origin {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Origin::Wake => "wake",
+            Origin::User => "user",
+            Origin::PortOs => "port-os",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    SetupNeeded(String),
+    SetupDone,
+    Wake(Origin),
+    StartSession {
+        text: Option<String>,
+        origin: Origin,
+    },
+    EndSession(String),
+    TurnFinished(String),
+    /// The voice started or stopped speaking.
+    Speaking(bool),
+    /// Something happened in the call (speech, a transcript): not idle.
+    Activity,
+    CallEnded,
+    Failed(String),
+    Tick,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Effect {
+    Show(State),
+    Caption(String),
+    RunTurn { session: String, text: String },
+    EndCall,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MachineError {
+    /// A turn is running; it was not queued.
+    Busy,
+    NotFound,
+    /// Setup is not finished.
+    NotReady,
+}
+
+struct Session {
+    id: String,
+    origin: Origin,
+    since: Instant,
+}
+
+/// How long a reply that is only shown stays in `speaking`.
+#[must_use]
+pub fn caption_hold(reply: &str) -> Duration {
+    let chars = u64::try_from(reply.chars().count()).unwrap_or(u64::MAX);
+    Duration::from_millis(chars.saturating_mul(50).clamp(2_000, 15_000))
+}
+
+pub struct Machine {
+    state: State,
+    session: Option<Session>,
+    idle_after: Duration,
+    hold: Duration,
+    next: u64,
+    voice_driven: bool,
+}
+
+impl Machine {
+    #[must_use]
+    pub fn new(idle_after: Duration) -> Self {
+        Self { state: State::Idle, session: None, idle_after, hold: Duration::ZERO, next: 0, voice_driven: false }
+    }
+
+    #[must_use]
+    pub fn state(&self) -> &State {
+        &self.state
+    }
+
+    #[must_use]
+    pub fn session(&self) -> Option<&str> {
+        self.session.as_ref().map(|s| s.id.as_str())
+    }
+
+    #[must_use]
+    pub fn origin(&self) -> Option<Origin> {
+        self.session.as_ref().map(|s| s.origin)
+    }
+
+    fn go(&mut self, state: State, out: &mut Vec<Effect>) {
+        if self.state != state {
+            self.state = state.clone();
+            out.push(Effect::Show(state));
+        }
+    }
+
+    fn open(&mut self, origin: Origin, now: Instant) -> String {
+        self.next += 1;
+        let id = format!("s-{}", self.next);
+        self.session = Some(Session { id: id.clone(), origin, since: now });
+        self.voice_driven = false;
+        id
+    }
+
+    fn touch(&mut self, now: Instant) {
+        if let Some(s) = &mut self.session {
+            s.since = now;
+        }
+    }
+
+    fn close(&mut self, out: &mut Vec<Effect>) {
+        if self.session.take().is_some() {
+            out.push(Effect::EndCall);
+        }
+        self.go(State::Idle, out);
+    }
+
+    pub fn handle(&mut self, event: Event, now: Instant) -> Result<Vec<Effect>, MachineError> {
+        let mut out = Vec::new();
+        let ready = !matches!(self.state, State::Setup(_));
+        match event {
+            Event::SetupNeeded(reason) => {
+                self.session = None;
+                out.push(Effect::Caption(reason.clone()));
+                self.go(State::Setup(reason), &mut out);
+            }
+            Event::SetupDone => {
+                if !ready {
+                    self.go(State::Idle, &mut out);
+                }
+            }
+            Event::Wake(origin) => {
+                if !ready {
+                    return Err(MachineError::NotReady);
+                }
+                // A live session ignores the wake word: no second session.
+                if self.session.is_none() {
+                    self.open(origin, now);
+                    self.go(State::Listening, &mut out);
+                }
+            }
+            Event::StartSession { text, origin } => {
+                if !ready {
+                    return Err(MachineError::NotReady);
+                }
+                if self.state == State::Thinking {
+                    return Err(MachineError::Busy);
+                }
+                let session = match &self.session {
+                    Some(s) => s.id.clone(),
+                    None => self.open(origin, now),
+                };
+                self.touch(now);
+                match text {
+                    Some(text) => {
+                        self.go(State::Thinking, &mut out);
+                        out.push(Effect::RunTurn { session, text });
+                    }
+                    None => self.go(State::Listening, &mut out),
+                }
+            }
+            Event::EndSession(id) => {
+                if self.session() != Some(id.as_str()) {
+                    return Err(MachineError::NotFound);
+                }
+                self.close(&mut out);
+            }
+            Event::TurnFinished(reply) => {
+                if self.session.is_some() {
+                    self.touch(now);
+                    self.hold = caption_hold(&reply);
+                    out.push(Effect::Caption(reply));
+                    self.go(State::Speaking, &mut out);
+                }
+            }
+            Event::Speaking(on) => {
+                if self.session.is_some() {
+                    self.voice_driven = true;
+                    self.touch(now);
+                    self.go(if on { State::Speaking } else { State::Listening }, &mut out);
+                }
+            }
+            Event::Activity => self.touch(now),
+            Event::CallEnded => {
+                if self.session.is_some() && self.state != State::Thinking {
+                    self.session = None;
+                    self.go(State::Idle, &mut out);
+                }
+            }
+            Event::Failed(reason) => {
+                if self.session.take().is_some() {
+                    out.push(Effect::EndCall);
+                }
+                out.push(Effect::Caption(reason.clone()));
+                self.go(State::Error(reason), &mut out);
+            }
+            Event::Tick => {
+                let since = self.session.as_ref().map(|s| now.saturating_duration_since(s.since));
+                match (&self.state, since) {
+                    (State::Speaking, Some(t)) if !self.voice_driven && t >= self.hold => {
+                        self.touch(now);
+                        self.go(State::Listening, &mut out);
+                    }
+                    (State::Listening, Some(t)) if t >= self.idle_after => self.close(&mut out),
+                    _ => {}
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    const IDLE: Duration = Duration::from_secs(30);
+
+    fn m() -> (Machine, Instant) {
+        (Machine::new(IDLE), Instant::now())
+    }
+
+    #[test]
+    fn wake_from_idle_listens() {
+        let (mut m, t) = m();
+        assert_eq!(m.handle(Event::Wake(Origin::Wake), t).unwrap(), [Effect::Show(State::Listening)]);
+        assert_eq!(m.session(), Some("s-1"));
+        assert_eq!(m.origin(), Some(Origin::Wake));
+    }
+
+    #[test]
+    fn start_with_text_runs_turn_then_speaks_then_idles() {
+        let (mut m, t) = m();
+        let fx = m.handle(Event::StartSession { text: Some("turn off the light".into()), origin: Origin::PortOs }, t).unwrap();
+        assert_eq!(fx, [Effect::Show(State::Thinking), Effect::RunTurn { session: "s-1".into(), text: "turn off the light".into() }]);
+        let fx = m.handle(Event::TurnFinished("Done.".into()), t).unwrap();
+        assert_eq!(fx, [Effect::Caption("Done.".into()), Effect::Show(State::Speaking)]);
+        let t2 = t + caption_hold("Done.");
+        assert_eq!(m.handle(Event::Tick, t2).unwrap(), [Effect::Show(State::Listening)]);
+        assert_eq!(m.handle(Event::Tick, t2 + IDLE.checked_sub(Duration::from_millis(1)).unwrap()).unwrap(), []);
+        assert_eq!(m.handle(Event::Tick, t2 + IDLE).unwrap(), [Effect::EndCall, Effect::Show(State::Idle)]);
+        assert_eq!(m.session(), None);
+    }
+
+    #[test]
+    fn second_start_while_thinking_is_busy() {
+        let (mut m, t) = m();
+        m.handle(Event::StartSession { text: Some("one".into()), origin: Origin::PortOs }, t).unwrap();
+        assert_eq!(m.handle(Event::StartSession { text: Some("two".into()), origin: Origin::PortOs }, t), Err(MachineError::Busy));
+    }
+
+    #[test]
+    fn start_in_live_session_reuses_it() {
+        let (mut m, t) = m();
+        m.handle(Event::Wake(Origin::Wake), t).unwrap();
+        let fx = m.handle(Event::StartSession { text: Some("hi".into()), origin: Origin::PortOs }, t).unwrap();
+        assert!(fx.contains(&Effect::RunTurn { session: "s-1".into(), text: "hi".into() }));
+    }
+
+    #[test]
+    fn wake_during_session_is_ignored() {
+        let (mut m, t) = m();
+        m.handle(Event::Wake(Origin::Wake), t).unwrap();
+        assert_eq!(m.handle(Event::Wake(Origin::Wake), t).unwrap(), []);
+        m.handle(Event::StartSession { text: Some("x".into()), origin: Origin::User }, t).unwrap();
+        assert_eq!(m.handle(Event::Wake(Origin::Wake), t).unwrap(), []);
+        assert_eq!(m.session(), Some("s-1"));
+    }
+
+    #[test]
+    fn end_unknown_session_is_not_found() {
+        let (mut m, t) = m();
+        assert_eq!(m.handle(Event::EndSession("s-9".into()), t), Err(MachineError::NotFound));
+        m.handle(Event::Wake(Origin::User), t).unwrap();
+        assert_eq!(m.handle(Event::EndSession("s-1".into()), t).unwrap(), [Effect::EndCall, Effect::Show(State::Idle)]);
+    }
+
+    #[test]
+    fn failure_shows_error_and_recovers_on_wake() {
+        let (mut m, t) = m();
+        m.handle(Event::StartSession { text: Some("x".into()), origin: Origin::User }, t).unwrap();
+        let fx = m.handle(Event::Failed("codex exited".into()), t).unwrap();
+        assert_eq!(fx, [Effect::EndCall, Effect::Caption("codex exited".into()), Effect::Show(State::Error("codex exited".into()))]);
+        assert_eq!(m.handle(Event::Wake(Origin::Wake), t).unwrap(), [Effect::Show(State::Listening)]);
+    }
+
+    #[test]
+    fn setup_blocks_wake() {
+        let (mut m, t) = m();
+        m.handle(Event::SetupNeeded("sign in".into()), t).unwrap();
+        assert_eq!(m.state().as_str(), "setup");
+        assert_eq!(m.handle(Event::Wake(Origin::Wake), t), Err(MachineError::NotReady));
+        assert_eq!(m.handle(Event::StartSession { text: None, origin: Origin::PortOs }, t), Err(MachineError::NotReady));
+        assert_eq!(m.handle(Event::SetupDone, t).unwrap(), [Effect::Show(State::Idle)]);
+        assert!(m.handle(Event::Wake(Origin::Wake), t).is_ok());
+    }
+
+    #[test]
+    fn voice_drives_speaking_and_call_end_idles() {
+        let (mut m, t) = m();
+        m.handle(Event::Wake(Origin::Wake), t).unwrap();
+        assert_eq!(m.handle(Event::Speaking(true), t).unwrap(), [Effect::Show(State::Speaking)]);
+        // A voice reply is not timed out by the caption hold.
+        assert_eq!(m.handle(Event::Tick, t + Duration::from_secs(20)).unwrap(), []);
+        assert_eq!(m.handle(Event::Speaking(false), t).unwrap(), [Effect::Show(State::Listening)]);
+        assert_eq!(m.handle(Event::CallEnded, t).unwrap(), [Effect::Show(State::Idle)]);
+    }
+}

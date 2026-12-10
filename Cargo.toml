@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/portpowered/portos-desktop"
@@ -21,6 +21,7 @@ portos-computer-use = { path = "crates/portos-computer-use" }
 portos-cloud = { path = "crates/portos-cloud" }
 portos-media = { path = "crates/portos-media" }
 portos-testkit = { path = "crates/portos-testkit" }
+portos-agent = { path = "crates/portos-agent" }
 portos-ipc-security = { path = "crates/portos-ipc-security" }
 portos-windows-desktop = { path = "crates/portos-windows-desktop" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "io-std", "process", "sync", "time", "net", "signal", "fs"] }

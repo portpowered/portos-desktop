@@ -1,5 +1,8 @@
 # L0–L2 checks (docs/test-plan.md §4) on every push and pull request.
 # The toolchain comes from rust-toolchain.toml; rustup installs it on first use.
+#
+# Budget: every job finishes in under 10 minutes, cold cache included. The
+# job and step timeouts below turn a hang into a quick failure.
 name: ci
 
 on:
@@ -23,15 +26,21 @@ jobs:
   lint:
     name: fmt + clippy
     runs-on: ubuntu-latest
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
+      # Only main saves caches; pull requests restore main's. That keeps
+      # branches from evicting main's caches from the 10 GB store.
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: rustup show active-toolchain
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   test:
     name: test (${{ matrix.os }})
+    timeout-minutes: 12
     strategy:
       fail-fast: false
       matrix:
@@ -47,11 +56,29 @@ jobs:
         with:
           python-version: "3.9"
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # nextest runs the test binaries side by side, each test in its own
+      # process (docs/test-plan.md §4).
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
       - run: rustup show active-toolchain
       - run: python -m unittest discover -s sdk/python/tests -v
       # Integration tests start the real worker binaries, so build them first.
-      - run: cargo build --workspace --locked
-      # Every test binary runs, so one failure does not hide the rest.
-      - run: cargo test --workspace --locked --no-fail-fast
+      # --all-targets builds the tests too, in the same cargo run: dev-only
+      # dependency features then apply once, instead of rebuilding tokio and
+      # what depends on it for the tests.
+      - run: cargo build --workspace --all-targets --locked
+        timeout-minutes: 9
+      # Every test runs, so one failure does not hide the rest. A test that
+      # hangs is killed (.config/nextest.toml) rather than stalling the job.
+      - run: cargo nextest run --workspace --locked --no-fail-fast --profile ci
+        timeout-minutes: 6
+      # nextest does not run doctests.
+      - run: cargo test --workspace --locked --doc
+        timeout-minutes: 3
       # After the build: test_package.py packages and installs the CLI archive.
-      - run: python -m unittest discover -s tests/python -v
+      # Each module runs in its own process, several at once.
+      - run: python tests/python/parallel.py --timeout 240
+        timeout-minutes: 6

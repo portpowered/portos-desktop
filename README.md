@@ -45,6 +45,7 @@ The Python plugins in `plugins/` run with the system Python (3.9 or newer); each
 - **Start:** [quick start](docs/guides/quick-start.md), [getting started in depth](docs/guides/getting-started.md), [installing the archive](docs/guides/install-cli-archive.md) and the [CLI guide](docs/guides/cli.md).
 - **Run it:** [as a daemon or service](docs/guides/run-as-daemon.md), [embedded in another program](docs/guides/embed-app-server.md), or [from Codex or Claude Code](docs/guides/local-mcp-codex-claude.md) over local MCP.
 - **Port OS Cloud:** [link this computer and choose what to share](docs/guides/connect-to-port-os.md).
+- **The droid:** [a voice agent with an avatar](docs/guides/agent-avatar.md) on Windows and macOS, with Codex as its brain.
 - **Add a device type:** [add an integration](docs/guides/add-an-integration.md), or [write a plugin in Python](docs/guides/plugin-authoring.md).
 - **Keep it running:** [upgrade](docs/guides/upgrade.md), [troubleshoot](docs/guides/troubleshooting.md), and before removing it, read [uninstalling and your data](docs/guides/uninstall-and-data.md).
 - **How it works:** [overview](docs/how-it-works/overview.md), [plugins](docs/how-it-works/plugins.md), [configuration](docs/how-it-works/configuration.md), [the cloud connection](docs/how-it-works/cloud-connection.md) and [computer use](docs/how-it-works/computer-use.md).

@@ -28,6 +28,21 @@ async fn observe(e: &Engine<TestBackend>, sid: &str) -> Value {
 }
 
 #[tokio::test]
+async fn star_allows_any_app() {
+    for apps in [json!(["*"]), json!(["other", "*"])] {
+        let (e, _) = engine(json!({"backend": "fake", "allowed_apps": apps})).await;
+        let sid = session(&e).await;
+        let listed = e.computer_use("list-applications", &json!({"sessionId": sid})).await.unwrap();
+        assert_ne!(listed["applications"].as_array().unwrap().len(), 0);
+        observe(&e, &sid).await;
+        e.computer_use("start-session", &json!({"allowedApps": [OTHER_APP]})).await.unwrap();
+    }
+    let (e, _) = engine(json!({"backend": "fake", "allowed_apps": []})).await;
+    let err = e.computer_use("start-session", &json!({})).await.unwrap_err();
+    assert_eq!(reason(&err), "CONSENT_REQUIRED");
+}
+
+#[tokio::test]
 async fn observe_click_observe_loop() {
     let (e, fake) = engine(allowed()).await;
     let sid = session(&e).await;

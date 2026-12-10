@@ -69,10 +69,32 @@ allowed_apps = ["fixture-app"]
 |---|---|---|---|
 | `backend` | `"native"` or `"fake"` | `"native"` | `native` controls this computer's real windows. It is built for Windows only so far; on macOS and Linux an instance with it does not start ([`BACKEND_UNAVAILABLE`](errors.md#backend_unavailable)). `fake` is a deterministic fixture app for tests and trying the plugin. |
 | `name` | string | `"This computer"` | Display name of the route. |
-| `allowed_apps` | array of app IDs | `[]` | Applications sessions may observe and control. Empty refuses every session (`CONSENT_REQUIRED`). With the Windows `native` backend an app ID is the program's file name in lower case, such as `"notepad.exe"`. |
+| `allowed_apps` | array of app IDs | `[]` | Applications sessions may observe and control. Empty refuses every session (`CONSENT_REQUIRED`). `["*"]` allows every application (safeguard off; also with other names in the list). With the Windows `native` backend an app ID is the program's file name in lower case, such as `"notepad.exe"`. |
 | `allow_display_capture` | bool | `false` | Allow whole-display `snapshot/get-snapshot`. |
 | `session_ttl_seconds` | integer | `300` | Session lifetime. |
 | `observation_ttl_seconds` | integer | `60` | How long an observation can be used to target input. |
+
+### `agent` plugin settings (`[config]`)
+
+The droid; see [the droid guide](../guides/agent-avatar.md). `portos agent setup`, `portos agent avatar` and `portos agent wake-enroll` write these for you.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `name` | string | `"Droid"` | Display name of the `assistant` route, and the droid's name in its instructions. |
+| `codex_path` | string | beside the worker, then `PATH` | The Codex executable (`codex`, or `codex.exe`/`codex.cmd` on Windows). `portos agent setup --codex` sets it. |
+| `portos_path` | string | beside the worker, then `PATH` | The `portos` executable the droid's Codex runs as its `portos` MCP server (`portos --home <home> mcp`). `portos agent setup` sets it to itself. |
+| `model` | string | Codex's default | The Codex model for agent turns. |
+| `voice` | `"live"`, `"realtime"` or `"off"` | `"live"` | `live`: a GPT-Live (realtime v3) voice call; works with the stock Codex. `realtime`: the Realtime API (v2); needs the patched Codex. `off`: no voice call, captions only. |
+| `wake_engine` | `"template"`, `"tone"` or `"off"` | `"template"` | `template`: the wake word enrolled with `portos agent wake-enroll`. `tone`: a sustained 1 kHz tone, for tests and demos. `off`: no wake word; click the droid or send `start-session`. |
+| `wake_model` | string | none | The enrolled wake word (`wake.json`). Required when `wake_engine` is `template` ([`WAKE_MODEL_REQUIRED`](errors.md#wake_model_required)). |
+| `wake_threshold` | number, 0 to 1 | `0.5` | The similarity to an enrolled recording at which the `template` engine wakes. Higher wakes less often. |
+| `wake_wav` | string | none | Read wake audio from this WAV file, once at real-time pace, instead of the microphone. For tests and demos. |
+| `microphone_device` | string | the default input device | The input device whose name contains this, in any case. |
+| `avatar` | `"window"` or `"none"` | `"window"` | `window` opens the avatar window. `none` serves the avatar page on loopback only (tests, or another screen). |
+| `avatar_port` | integer, 0 to 65535 | `0` | The loopback port of the avatar page server; `0` picks a free one. |
+| `vrm` | string | none | The character's VRM model (VRM 0.x or 1.0, at most 48 MiB). Without one, or if the file is missing, the droid is a pair of eyes. `portos agent avatar` sets it. |
+| `session_idle_seconds` | integer, 5 to 3600 | `30` | How long a session waits without speech or replies before it ends. |
+| `unattended` | bool | `true` | Safeguards off: the droid's Codex runs with `sandbox_mode = "danger-full-access"` and `approval_policy = "never"`. `false` uses `workspace-write` and `on-request`; the droid refuses approval requests, so commands that need one do not run. |
 
 ## `plugins/<id>/<version>/plugin.toml`
 

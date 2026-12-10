@@ -1,0 +1,45 @@
+[package]
+name = "portos-agent"
+description = "The bundled agent plugin: a wake-word droid with a VRM avatar and a Codex app-server brain."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "portos-agent-worker"
+path = "src/bin/worker.rs"
+
+[[bin]]
+name = "portos-avatar"
+path = "src/bin/avatar.rs"
+
+[dependencies]
+portos-domain.workspace = true
+portos-jsonrpc.workspace = true
+portos-plugin-sdk.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+toml.workspace = true
+getrandom.workspace = true
+# The wake word's spectrum (MFCC features for the enrolled-template matcher).
+# Already in Cargo.lock through the RTC receiver's resampler; pure Rust.
+rustfft = "6"
+
+[dev-dependencies]
+portos-testkit.workspace = true
+tempfile.workspace = true
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+# The wake word listens on the microphone (WASAPI, Core Audio). Already in
+# Cargo.lock through the RTC receiver.
+cpal = "0.18"
+# The avatar window: a native webview (WebView2, WKWebView) that shows the
+# page the worker serves and carries the voice call (WebRTC in the webview).
+tao = "0.38"
+wry = "0.58"
+
+[lints]
+workspace = true

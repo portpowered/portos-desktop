@@ -268,6 +268,7 @@ class FakeResponder:
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.bind(("127.0.0.1", 0))
         self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.stopped = False
 
     @property
     def address(self) -> Tuple[str, int]:
@@ -278,14 +279,24 @@ class FakeResponder:
         return self
 
     def stop(self) -> None:
-        self.sock.close()
+        # On Linux, closing the socket does not wake a thread blocked in
+        # recvfrom(), and stop() would wait out the whole join timeout. An
+        # empty datagram to itself wakes it on every system.
+        self.stopped = True
+        try:
+            self.sock.sendto(b"", self.address)
+        except OSError:
+            pass
         self.thread.join(5)
+        self.sock.close()
 
     def _serve(self) -> None:
         while True:
             try:
                 packet, client = self.sock.recvfrom(9000)
             except OSError:
+                return
+            if self.stopped:
                 return
             self.queries += 1
             if self.queries <= self.ignore:

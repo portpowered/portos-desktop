@@ -16,6 +16,7 @@ name = "portosw"
 path = "src/bin/portosw.rs"
 
 [dependencies]
+portos-agent.workspace = true
 portos-cloud.workspace = true
 portos-config.workspace = true
 portos-domain.workspace = true

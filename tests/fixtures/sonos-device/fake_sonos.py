@@ -16,6 +16,7 @@ mirrored in the other.
 import html
 import http.server
 import socket
+import socketserver
 import threading
 from typing import Dict, List, Optional, Tuple
 from xml.dom import minidom
@@ -60,6 +61,16 @@ DIDL = (
     '<item id="-1" parentID="-1"><res protocolInfo="http-get:*:audio/mpeg:*">x-file-cifs://nas/a.mp3</res>'
     "<upnp:class>object.item.audioItem.musicTrack</upnp:class><dc:title>{title}</dc:title></item></DIDL-Lite>"
 )
+
+
+class _Server(http.server.ThreadingHTTPServer):
+    def server_bind(self) -> None:
+        # HTTPServer.server_bind looks up the address's host name with
+        # socket.getfqdn, a reverse DNS lookup that can take half a minute
+        # per process where the resolver is slow (macOS CI runners). Nothing
+        # here uses the name.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 class Household:
@@ -162,7 +173,7 @@ class FakeSonos:
                 self.wfile.write(body)
                 self.close_connection = True
 
-        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = _Server(("127.0.0.1", 0), Handler)
         # Request threads are joined on stop, so none outlives a test.
         self.server.daemon_threads = False
         self.server.block_on_close = True
@@ -317,6 +328,7 @@ class FakeSsdp:
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.bind(("127.0.0.1", 0))
         self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.stopped = False
 
     @property
     def address(self) -> Tuple[str, int]:
@@ -327,14 +339,24 @@ class FakeSsdp:
         return self
 
     def stop(self) -> None:
-        self.sock.close()
+        # On Linux, closing the socket does not wake a thread blocked in
+        # recvfrom(), and stop() would wait out the whole join timeout. An
+        # empty datagram to itself wakes it on every system.
+        self.stopped = True
+        try:
+            self.sock.sendto(b"", self.address)
+        except OSError:
+            pass
         self.thread.join(5)
+        self.sock.close()
 
     def _serve(self) -> None:
         while True:
             try:
                 packet, client = self.sock.recvfrom(9000)
             except OSError:
+                return
+            if self.stopped:
                 return
             lines = packet.decode("latin-1").split("\r\n")
             headers = {k.strip().upper(): v.strip() for k, _, v in (line.partition(":") for line in lines[1:]) if k}

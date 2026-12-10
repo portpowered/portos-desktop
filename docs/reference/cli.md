@@ -14,6 +14,7 @@ Usage: portos [OPTIONS] <COMMAND>
 
 Commands:
   init        Create the home directory layout and a default portos.toml
+  agent       Set up and check the droid: the voice agent with an avatar (bundled `agent` plugin)
   status      Show runtime, instance and cloud status
   config      Validate, preview or apply configuration
   daemon      Run the runtime in the foreground (Ctrl-C stops it)
@@ -46,6 +47,93 @@ Options:
 Create the home directory layout and a default portos.toml
 
 Usage: portos init [OPTIONS]
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos agent`
+
+```text
+Set up and check the droid: the voice agent with an avatar (bundled `agent` plugin)
+
+Usage: portos agent [OPTIONS] <COMMAND>
+
+Commands:
+  doctor       Check that Codex (and optionally Claude Code) are installed; exit 69 when Codex is missing
+  setup        Install the bundled agent plugin and add the droid instance (`agent`), then run the doctor
+  avatar       Use a VRM model (.vrm, at most 48 MiB) as the droid's character
+  wake-enroll  Teach the droid a wake word from recordings of it (WAV files, three or more work best)
+  help         Print this message or the help of the given subcommand(s)
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos agent doctor`
+
+```text
+Check that Codex (and optionally Claude Code) are installed; exit 69 when Codex is missing
+
+Usage: portos agent doctor [OPTIONS]
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos agent setup`
+
+```text
+Install the bundled agent plugin and add the droid instance (`agent`), then run the doctor
+
+Usage: portos agent setup [OPTIONS]
+
+Options:
+      --from <DIR>       The agent plugin release directory (default: the one bundled with this portos)
+      --home <DIR>       Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --codex <FILE>     The Codex executable (default: beside the plugin, then `PATH`)
+      --no-ephemeral     Fail instead of starting a temporary runtime when no daemon is running
+      --copy-codex-auth  Copy your Codex sign-in (~/.codex/auth.json) to the droid instead of signing it in with a code
+      --json             Print machine-readable JSON
+      --force            Reinstall the plugin release even when that version is installed
+  -h, --help             Print help
+```
+
+## `portos agent avatar`
+
+```text
+Use a VRM model (.vrm, at most 48 MiB) as the droid's character
+
+Usage: portos agent avatar [OPTIONS] <FILE>
+
+Arguments:
+  <FILE>  The VRM file; it is copied into the droid's data directory
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos agent wake-enroll`
+
+```text
+Teach the droid a wake word from recordings of it (WAV files, three or more work best)
+
+Usage: portos agent wake-enroll [OPTIONS] <WAV>...
+
+Arguments:
+  <WAV>...
 
 Options:
       --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)

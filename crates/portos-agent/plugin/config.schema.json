@@ -1,0 +1,21 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "name": {"type": "string"},
+    "codex_path": {"type": "string"},
+    "portos_path": {"type": "string"},
+    "model": {"type": "string"},
+    "voice": {"type": "string", "enum": ["live", "realtime", "off"]},
+    "wake_engine": {"type": "string", "enum": ["template", "tone", "off"]},
+    "wake_model": {"type": "string"},
+    "wake_threshold": {"type": "number", "minimum": 0, "maximum": 1},
+    "wake_wav": {"type": "string"},
+    "microphone_device": {"type": "string"},
+    "avatar": {"type": "string", "enum": ["window", "none"]},
+    "avatar_port": {"type": "integer", "minimum": 0, "maximum": 65535},
+    "vrm": {"type": "string"},
+    "session_idle_seconds": {"type": "integer", "minimum": 5, "maximum": 3600},
+    "unattended": {"type": "boolean"}
+  }
+}

@@ -16,6 +16,7 @@ It holds one folder with the same name as the archive:
 | `portosw.exe` (Windows only) | Runs the daemon without a console window, for the logon task that `portos service install` creates |
 | `plugins/computer-use/` | The bundled computer-use plugin (`plugin.toml`, `config.schema.json` and `bin/portos-computer-use-worker`), ready for `portos plugin install --from` |
 | `plugins/rtc-receiver/` (Windows and macOS) | The [RTC receiver](rtc-receiver.md) plugin, laid out the same way |
+| `plugins/agent/` (Windows and macOS) | The agent plugin, laid out the same way, with its avatar window `bin/portos-avatar` beside its worker `bin/portos-agent-worker` |
 | `README.md` | The project README, and any `LICENSE` file the repository has |
 
 Keep these files together. `portos update` replaces the binary, `plugins/` and `portosw.exe` as one, and the Windows logon task looks for `portosw.exe` beside `portos.exe`.

@@ -1,0 +1,173 @@
+//! `portos-fake-codex`: a deterministic stand-in for `codex app-server`,
+//! for the agent plugin's tests. It speaks the subset the droid uses, over
+//! newline-delimited JSON without the `"jsonrpc"` member, as Codex does:
+//!
+//! - `initialize`, `account/read`, `account/login/start` (device code;
+//!   signed out while `CODEX_HOME/fake-signed-out` exists, which the sign-in
+//!   removes), `thread/start`, `turn/start`, `thread/realtime/start` and
+//!   `thread/realtime/stop`.
+//! - A turn whose text is "turn off [the] <name>" starts the
+//!   `[mcp_servers.portos]` server from `CODEX_HOME/config.toml` and calls
+//!   its `control` tool with `power/turn-off` on `<name>`, as the real agent
+//!   would. Any other text is echoed. Each turn's text is appended to
+//!   `CODEX_HOME/turns.log`.
+//! - A realtime start is answered with the SDP `v=0 fake-answer`.
+//!
+//! Run as `portos-fake-codex app-server`; `--version` prints a patched
+//! (`-portos`) version.
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use serde_json::{Value, json};
+
+fn send(out: &mut impl Write, v: &Value) {
+    let _ = writeln!(out, "{v}");
+    let _ = out.flush();
+}
+
+fn codex_home() -> PathBuf {
+    std::env::var_os("CODEX_HOME").map_or_else(|| PathBuf::from("."), PathBuf::from)
+}
+
+/// The `[mcp_servers.portos]` command and arguments from `config.toml`.
+fn portos_server(home: &Path) -> Result<(String, Vec<String>), String> {
+    let text = std::fs::read_to_string(home.join("config.toml")).map_err(|e| format!("no config.toml: {e}"))?;
+    let doc: toml::Value = toml::from_str(&text).map_err(|e| format!("config.toml: {e}"))?;
+    let server = doc.get("mcp_servers").and_then(|s| s.get("portos")).ok_or("no [mcp_servers.portos]")?;
+    let command = server.get("command").and_then(toml::Value::as_str).ok_or("no command")?.to_owned();
+    let args = server
+        .get("args")
+        .and_then(toml::Value::as_array)
+        .map_or_else(Vec::new, |a| a.iter().filter_map(toml::Value::as_str).map(str::to_owned).collect());
+    Ok((command, args))
+}
+
+/// Calls the `portos` MCP server's `control` tool once.
+fn control(home: &Path, target: &str, message: &str) -> Result<(), String> {
+    let (command, args) = portos_server(home)?;
+    let mut child = Command::new(&command)
+        .args(&args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("cannot start {command}: {e}"))?;
+    let result = (|| {
+        let mut stdin = child.stdin.take().ok_or("no stdin")?;
+        let stdout = child.stdout.take().ok_or("no stdout")?;
+        let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "fake-codex", "version": "0"}}});
+        send(&mut stdin, &init);
+        send(&mut stdin, &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+        let call = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": "control", "arguments": {"target": target, "message": message}}});
+        send(&mut stdin, &call);
+        for line in BufReader::new(stdout).lines() {
+            let line = line.map_err(|e| e.to_string())?;
+            let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+            if v.get("id") == Some(&json!(2)) {
+                if let Some(e) = v.get("error") {
+                    return Err(e.to_string());
+                }
+                if v.pointer("/result/isError") == Some(&json!(true)) {
+                    return Err(v.pointer("/result/content/0/text").and_then(Value::as_str).unwrap_or("tool error").to_owned());
+                }
+                return Ok(());
+            }
+        }
+        Err("the MCP server closed".to_owned())
+    })();
+    let _ = child.kill();
+    let _ = child.wait();
+    result
+}
+
+fn reply_to(home: &Path, text: &str) -> String {
+    let lower = text.trim().trim_end_matches('.').to_lowercase();
+    if let Some(rest) = lower.strip_prefix("turn off ") {
+        let name = rest.strip_prefix("the ").unwrap_or(rest).trim();
+        return match control(home, name, "power/turn-off") {
+            Ok(()) => format!("Done: {name} is off."),
+            Err(e) => format!("Failed: {e}"),
+        };
+    }
+    format!("You said: {}", text.trim())
+}
+
+fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--version") {
+        println!("codex-cli 0.0.0-portos");
+        return;
+    }
+    if std::env::args().nth(1).as_deref() != Some("app-server") {
+        eprintln!("usage: portos-fake-codex app-server");
+        std::process::exit(2);
+    }
+    let home = codex_home();
+    let stdin = std::io::stdin();
+    let mut out = std::io::stdout();
+    let mut threads = 0u32;
+    let mut turns = 0u32;
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else { break };
+        let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
+        let (Some(id), Some(method)) = (msg.get("id").cloned(), msg.get("method").and_then(Value::as_str)) else { continue };
+        let params = msg.get("params").cloned().unwrap_or(Value::Null);
+        let thread = params.get("threadId").cloned().unwrap_or(Value::Null);
+        match method {
+            "initialize" => send(&mut out, &json!({"id": id, "result": {"userAgent": "portos-fake-codex/0"}})),
+            "account/read" => {
+                let account = if home.join("fake-signed-out").exists() { Value::Null } else { json!({"type": "apiKey"}) };
+                send(&mut out, &json!({"id": id, "result": {"account": account, "requiresOpenaiAuth": true}}));
+            }
+            "account/login/start" => {
+                send(
+                    &mut out,
+                    &json!({"id": id, "result": {"type": "chatgptDeviceCode", "loginId": "login-1",
+                    "verificationUrl": "https://auth.example.test/device", "userCode": "FAKE-CODE"}}),
+                );
+                let _ = std::fs::remove_file(home.join("fake-signed-out"));
+                send(&mut out, &json!({"method": "account/login/completed", "params": {"loginId": "login-1", "success": true}}));
+            }
+            "thread/start" => {
+                threads += 1;
+                send(&mut out, &json!({"id": id, "result": {"thread": {"id": format!("thread-{threads}")}}}));
+            }
+            "turn/start" => {
+                turns += 1;
+                let turn = format!("turn-{turns}");
+                send(&mut out, &json!({"id": id, "result": {"turn": {"id": turn, "status": "inProgress"}}}));
+                let text = params.pointer("/input/0/text").and_then(Value::as_str).unwrap_or_default().to_owned();
+                if let Ok(mut log) = std::fs::OpenOptions::new().create(true).append(true).open(home.join("turns.log")) {
+                    let _ = writeln!(log, "{text}");
+                }
+                let reply = reply_to(&home, &text);
+                send(
+                    &mut out,
+                    &json!({"method": "item/agentMessage/delta",
+                    "params": {"threadId": thread, "turnId": turn, "itemId": "m1", "delta": reply}}),
+                );
+                send(
+                    &mut out,
+                    &json!({"method": "item/completed", "params": {"threadId": thread, "turnId": turn, "completedAtMs": 0,
+                    "item": {"type": "agentMessage", "id": "m1", "text": reply}}}),
+                );
+                send(
+                    &mut out,
+                    &json!({"method": "turn/completed", "params": {"threadId": thread, "turn": {"id": turn, "status": "completed"}}}),
+                );
+            }
+            "thread/realtime/start" => {
+                send(&mut out, &json!({"id": id, "result": {}}));
+                send(&mut out, &json!({"method": "thread/realtime/sdp", "params": {"threadId": thread, "sdp": "v=0 fake-answer"}}));
+            }
+            "thread/realtime/stop" => {
+                send(&mut out, &json!({"id": id, "result": {}}));
+                send(&mut out, &json!({"method": "thread/realtime/closed", "params": {"threadId": thread}}));
+            }
+            other => send(&mut out, &json!({"id": id, "error": {"code": -32601, "message": format!("fake codex: no {other}")}})),
+        }
+    }
+}

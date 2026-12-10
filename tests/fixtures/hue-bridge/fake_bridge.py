@@ -22,6 +22,7 @@ bridge that crashes mid-request would.
 import argparse
 import copy
 import json
+import socketserver
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -57,6 +58,16 @@ def error(kind: int, address: str, description: str) -> List[Dict[str, Any]]:
     return [{"error": {"type": kind, "address": address, "description": description}}]
 
 
+class _Server(ThreadingHTTPServer):
+    def server_bind(self) -> None:
+        # HTTPServer.server_bind looks up the address's host name with
+        # socket.getfqdn, a reverse DNS lookup that can take half a minute
+        # per process where the resolver is slow (macOS CI runners). Nothing
+        # here uses the name.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 class FakeBridge:
     def __init__(self, key: str = DEFAULT_KEY) -> None:
         self.key = key
@@ -65,7 +76,7 @@ class FakeBridge:
         self.drop_puts = False
         self.requests: List[str] = []
         self.lock = threading.Lock()
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
+        self.server = _Server(("127.0.0.1", 0), self._handler())
         self.server.daemon_threads = True
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
 

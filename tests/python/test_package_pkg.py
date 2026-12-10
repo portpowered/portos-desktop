@@ -49,7 +49,8 @@ class PkgTests(unittest.TestCase):
         self.build = self.tmp / "target" / "release"
         self.build.mkdir(parents=True)
         (self.build / "portos").write_bytes(b"\xcf\xfa\xed\xfe portos\r\n")
-        (self.build / "portos-computer-use-worker").write_bytes(b"\xcf\xfa\xed\xfe worker")
+        for worker in ("portos-computer-use-worker", "portos-rtc-receiver-worker", "portos-agent-worker", "portos-avatar"):
+            (self.build / worker).write_bytes(b"\xcf\xfa\xed\xfe " + worker.encode())
 
     def test_the_payload_and_scripts_are_staged_with_their_modes(self):
         root, scripts, modes = package_pkg.stage(self.build, self.tmp / "work")
@@ -60,9 +61,16 @@ class PkgTests(unittest.TestCase):
                 "Library/LaunchDaemons/com.portoperatingsystem.portos.daemon.plist",
                 "usr/local/bin/portos",
                 "usr/local/lib/portos/managed",
+                "usr/local/lib/portos/plugins/agent/bin/portos-agent-worker",
+                "usr/local/lib/portos/plugins/agent/bin/portos-avatar",
+                "usr/local/lib/portos/plugins/agent/config.schema.json",
+                "usr/local/lib/portos/plugins/agent/plugin.toml",
                 "usr/local/lib/portos/plugins/computer-use/bin/portos-computer-use-worker",
                 "usr/local/lib/portos/plugins/computer-use/config.schema.json",
                 "usr/local/lib/portos/plugins/computer-use/plugin.toml",
+                "usr/local/lib/portos/plugins/rtc-receiver/bin/portos-rtc-receiver-worker",
+                "usr/local/lib/portos/plugins/rtc-receiver/config.schema.json",
+                "usr/local/lib/portos/plugins/rtc-receiver/plugin.toml",
                 "usr/local/lib/portos/uninstall.sh",
                 "usr/local/share/doc/portos/README.md",
             ],
@@ -74,7 +82,10 @@ class PkgTests(unittest.TestCase):
             executable,
             {
                 "usr/local/bin/portos",
+                "usr/local/lib/portos/plugins/agent/bin/portos-agent-worker",
+                "usr/local/lib/portos/plugins/agent/bin/portos-avatar",
                 "usr/local/lib/portos/plugins/computer-use/bin/portos-computer-use-worker",
+                "usr/local/lib/portos/plugins/rtc-receiver/bin/portos-rtc-receiver-worker",
                 "usr/local/lib/portos/uninstall.sh",
                 "scripts/preinstall",
                 "scripts/postinstall",
