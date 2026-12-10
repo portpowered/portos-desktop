@@ -13,8 +13,9 @@ import random
 import socket
 import struct
 import sys
+import threading
 import time
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 MDNS_ADDRESS = ("224.0.0.251", 5353)
 SERVICE = "_ipp._tcp.local"
@@ -152,13 +153,73 @@ def printers_from(records: List[Record]) -> List[Dict[str, object]]:
     return found
 
 
-def local_addresses() -> List[str]:
-    """This computer's IPv4 addresses, other than loopback."""
+# How long discovery waits for this computer's own addresses. Resolving its
+# host name can stall for minutes with a slow resolver (seen on macOS).
+LOOKUP_TIMEOUT = 0.5
+
+
+def host_addresses() -> List[str]:
+    """This computer's IPv4 addresses, other than loopback, by resolving its
+    own host name. This can block for minutes when the resolver is slow:
+    call it through ``AddressLookup``."""
     try:
         infos = socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)
     except OSError:
         return []
     return sorted({str(info[4][0]) for info in infos if not str(info[4][0]).startswith("127.")})
+
+
+class AddressLookup:
+    """Runs ``resolve`` on a daemon thread and waits for it at most
+    ``timeout`` seconds, so a slow resolver never stalls discovery. One
+    lookup runs at a time: a call made while one is still running waits
+    only for what is left of that lookup's time, so a lookup that is
+    already late is not waited for again. A late answer is used by the
+    next call. Without an answer the last one is returned, empty at first,
+    and the caller sends by the default interface."""
+
+    def __init__(self, resolve: Callable[[], List[str]], timeout: float = LOOKUP_TIMEOUT) -> None:
+        self._resolve = resolve
+        self._timeout = timeout
+        self._lock = threading.Lock()
+        self._pending: Optional[Tuple[threading.Event, List[List[str]], float]] = None
+        self._last: List[str] = []
+
+    def addresses(self) -> List[str]:
+        with self._lock:
+            if self._pending is None:
+                done = threading.Event()
+                result: List[List[str]] = []
+                self._pending = (done, result, time.monotonic() + self._timeout)
+                threading.Thread(target=self._run, args=(done, result), name="local-addresses", daemon=True).start()
+            done, result, deadline = self._pending
+        if not done.wait(max(0.0, deadline - time.monotonic())):
+            with self._lock:
+                return list(self._last)
+        with self._lock:
+            if self._pending is not None and self._pending[0] is done:
+                self._pending = None
+            if result:
+                self._last = result[0]
+            return list(self._last)
+
+    def _run(self, done: threading.Event, result: List[List[str]]) -> None:
+        try:
+            result.append(list(self._resolve()))
+        except Exception:  # A failed lookup means no addresses.
+            result.append([])
+        finally:
+            done.set()
+
+
+_LOCAL = AddressLookup(host_addresses)
+
+
+def local_addresses() -> List[str]:
+    """This computer's IPv4 addresses, other than loopback; the last ones
+    known (none at first) if looking them up takes longer than
+    ``LOOKUP_TIMEOUT``."""
+    return _LOCAL.addresses()
 
 
 def send_query(sock: socket.socket, query: bytes, address: Tuple[str, int]) -> None:

@@ -15,6 +15,10 @@ Each release also calls out every change to permissions, data retention, network
 
 - **The macOS package installs the RTC receiver too.** It now takes its plugins from the same list as the archive, so `/usr/local/lib/portos/plugins/` has computer-use, rtc-receiver and agent.
 
+### Fixed
+
+- **Discovery no longer stalls on a slow resolver.** The AirPlay, Google Cast, IPP printer, Philips Hue, Roku and Sonos plugins look up this computer's addresses to send discovery out of every interface. Resolving its own host name could hang for minutes (seen on macOS). The lookup now runs on its own thread and discovery waits at most half a second for it, then sends by the default interface (or the addresses last found) and uses the answer when it comes.
+
 ### Security and privacy
 
 - **The droid runs Codex with safeguards off by default.** With `unattended = true` its Codex has full access and never asks for approval, and its plugin is not a desktop plugin, so local MCP clients can send it work without `[mcp] allow_computer_use`. Its Codex home (including a ChatGPT sign-in, or a copy of yours with `--copy-codex-auth`) is stored in `<home>/instances/agent/data/codex`. Wake word audio stays on this computer; a session's voice call goes to OpenAI through Codex.
