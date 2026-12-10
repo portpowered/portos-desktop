@@ -28,7 +28,7 @@ import package  # noqa: E402
 
 TARGET = Path(os.environ.get("CARGO_TARGET_DIR", REPO / "target"))
 PROFILE = "debug"
-WORKERS = [worker for _, _, worker in package.bundled_plugins(package.host_platform())]
+WORKERS = [name for _, _, binaries in package.bundled_plugins(package.host_platform()) for name in binaries]
 BUILT = all((TARGET / PROFILE / f"{name}{package.EXE}").is_file() for name in ["portos", *WORKERS])
 
 
@@ -85,13 +85,17 @@ class PackageTests(unittest.TestCase):
             # The RTC receiver ships on Windows and macOS.
             expected += ["plugins/rtc-receiver/config.schema.json", "plugins/rtc-receiver/plugin.toml"]
             expected.append(f"plugins/rtc-receiver/bin/portos-rtc-receiver-worker{exe}")
+            # So does the agent, with its avatar window beside its worker.
+            expected += ["plugins/agent/config.schema.json", "plugins/agent/plugin.toml"]
+            expected += [f"plugins/agent/bin/portos-agent-worker{exe}", f"plugins/agent/bin/portos-avatar{exe}"]
         expected += [p.name for p in REPO.glob("LICENSE*") if p.is_file()]
         if exe:
             expected.append("portosw.exe")
         self.assertEqual(names, sorted(expected))
         if os.name != "nt":
             self.assertTrue(os.access(root / "portos", os.X_OK))
-            self.assertTrue(os.access(root / "plugins/computer-use/bin/portos-computer-use-worker", os.X_OK))
+            for name in WORKERS:
+                self.assertTrue(any(os.access(p, os.X_OK) for p in root.glob(f"plugins/*/bin/{name}")), name)
 
     def test_rebuilding_replaces_the_checksum_line(self):
         out = self.tmp / "dist"
@@ -117,6 +121,11 @@ class PackageTests(unittest.TestCase):
         config = home / "config" / "portos.toml"
         config.write_text(config.read_text(encoding="utf-8").replace("allow_unsigned = false", "allow_unsigned = true"), encoding="utf-8")
         portos("plugin", "install", "--from", str(root / "plugins" / "computer-use"))
+        if not package.host_platform().startswith("linux-"):
+            # What `portos agent setup` installs: the manifest must name
+            # the worker where the archive put it.
+            portos("plugin", "install", "--from", str(root / "plugins" / "agent"))
+            self.assertIn("agent", portos("plugin", "list"))
         (home / "config" / "instances.d" / "computer.toml").write_text(
             'schema_version = 1\n[instance]\nid = "computer"\nplugin = "computer-use"\nversion = "0.1.0"\n'
             '[config]\nbackend = "fake"\nallowed_apps = ["fixture-app"]\n',

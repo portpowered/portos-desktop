@@ -6,7 +6,7 @@ test plan R01). Standard library only, Python 3.9+.
 Writes ``dist/portos-<version>-<platform>.cdx.json``, a CycloneDX 1.5 JSON
 SBOM, and adds its line to ``dist/SHA256SUMS``. It lists every crate the
 shipped binaries (`portos` and the bundled plugins: computer-use, and
-on Windows the RTC receiver) depend on for that platform, as `cargo metadata --locked --filter-platform` resolves
+on Windows and macOS the RTC receiver and the agent with its avatar) depend on for that platform, as `cargo metadata --locked --filter-platform` resolves
 them: normal dependencies only (not dev- or build-dependencies), each
 with its package URL, its declared license and the SHA-256 that
 Cargo.lock pins for registry crates. The Python SDK and the bundled

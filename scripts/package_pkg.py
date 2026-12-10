@@ -15,7 +15,9 @@ staging directory.
 Installs:
 
     /usr/local/bin/portos
-    /usr/local/lib/portos/plugins/computer-use/   for `portos plugin install --from`
+    /usr/local/lib/portos/plugins/<ID>/           the bundled plugins (computer-use,
+                                                  rtc-receiver, and agent with its
+                                                  avatar), for `portos plugin install --from`
     /usr/local/lib/portos/managed                 `portos update` defers to the installer
     /usr/local/lib/portos/uninstall.sh            the package has no uninstaller of its own
     /usr/local/share/doc/portos/README.md
@@ -50,14 +52,14 @@ SCRIPTS = ("preinstall", "postinstall")
 
 
 def contents(build: Path):
-    """(installed path, source file or bytes, mode) for every file, sorted."""
-    plugin = REPO / "crates/portos-computer-use/plugin"
+    """(installed path, source file or bytes, mode) for every file, sorted.
+    The plugins are the ones `package.bundled_plugins` names for macOS
+    (the same on both architectures)."""
     lib = "usr/local/lib/portos"
+    plugins = package.plugin_files(PLATFORMS[0], build, "")
     files = [
         ("usr/local/bin/portos", build / "portos", 0o755),
-        (f"{lib}/plugins/computer-use/plugin.toml", plugin / "plugin.toml", 0o644),
-        (f"{lib}/plugins/computer-use/config.schema.json", plugin / "config.schema.json", 0o644),
-        (f"{lib}/plugins/computer-use/bin/portos-computer-use-worker", build / "portos-computer-use-worker", 0o755),
+        *((f"{lib}/{path}", source, 0o755 if executable else 0o644) for path, source, executable in plugins),
         (f"{lib}/managed", b"pkg\n", 0o644),
         (f"{lib}/uninstall.sh", MACOS / "uninstall.sh", 0o755),
         ("usr/local/share/doc/portos/README.md", REPO / "README.md", 0o644),

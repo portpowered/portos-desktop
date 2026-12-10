@@ -53,13 +53,7 @@ def contents(build: Path):
         ("portos.managed", b"msi\n"),
         ("README.md", REPO / "README.md"),
     ]
-    for plugin_id, crate, worker in package.bundled_plugins("windows-x64"):
-        plugin = REPO / "crates" / crate / "plugin"
-        files += [
-            (f"plugins/{plugin_id}/plugin.toml", plugin / "plugin.toml"),
-            (f"plugins/{plugin_id}/config.schema.json", plugin / "config.schema.json"),
-            (f"plugins/{plugin_id}/bin/{worker}.exe", build / f"{worker}.exe"),
-        ]
+    files += [(path, source) for path, source, _ in package.plugin_files(PLATFORM, build, ".exe")]
     return sorted(files, key=lambda f: f[0])
 
 

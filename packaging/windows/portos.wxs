@@ -8,8 +8,9 @@
     Version       the MSI ProductVersion, major.minor.patch
     Manufacturer  the publisher, passed in by release engineering
 
-  Installs portos.exe, portosw.exe and the bundled plugins (computer-use
-  and the RTC receiver) under Program Files\PortOS and puts that directory on the system PATH.
+  Installs portos.exe, portosw.exe and the bundled plugins (computer-use,
+  the RTC receiver, and the agent with its avatar window beside its worker)
+  under Program Files\PortOS and puts that directory on the system PATH.
   portos.managed tells `portos update` that this installer owns the
   binary. Not yet: the SCM service `PortOS` (the daemon has no service
   host yet); until then `portos service install` registers the per-user
@@ -43,6 +44,9 @@
           <Directory Id="RtcReceiverFolder" Name="rtc-receiver">
             <Directory Id="RtcReceiverBinFolder" Name="bin" />
           </Directory>
+          <Directory Id="AgentFolder" Name="agent">
+            <Directory Id="AgentBinFolder" Name="bin" />
+          </Directory>
         </Directory>
       </Directory>
     </StandardDirectory>
@@ -51,6 +55,7 @@
       <ComponentGroupRef Id="Binaries" />
       <ComponentGroupRef Id="ComputerUsePlugin" />
       <ComponentGroupRef Id="RtcReceiverPlugin" />
+      <ComponentGroupRef Id="AgentPlugin" />
       <ComponentRef Id="SystemPath" />
     </Feature>
   </Package>
@@ -96,6 +101,25 @@
       </Component>
       <Component Directory="RtcReceiverBinFolder">
         <File Id="portos_rtc_receiver_worker.exe" Source="$(var.Stage)\plugins\rtc-receiver\bin\portos-rtc-receiver-worker.exe" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+
+  <Fragment>
+    <!-- The agent plugin. Its worker starts the avatar window, which it
+         finds beside itself in bin. -->
+    <ComponentGroup Id="AgentPlugin">
+      <Component Directory="AgentFolder">
+        <File Id="agent.plugin.toml" Source="$(var.Stage)\plugins\agent\plugin.toml" KeyPath="yes" />
+      </Component>
+      <Component Directory="AgentFolder">
+        <File Id="agent.config.schema.json" Source="$(var.Stage)\plugins\agent\config.schema.json" KeyPath="yes" />
+      </Component>
+      <Component Directory="AgentBinFolder">
+        <File Id="portos_agent_worker.exe" Source="$(var.Stage)\plugins\agent\bin\portos-agent-worker.exe" KeyPath="yes" />
+      </Component>
+      <Component Directory="AgentBinFolder">
+        <File Id="portos_avatar.exe" Source="$(var.Stage)\plugins\agent\bin\portos-avatar.exe" KeyPath="yes" />
       </Component>
     </ComponentGroup>
   </Fragment>

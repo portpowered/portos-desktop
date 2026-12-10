@@ -6,6 +6,18 @@ Each release also calls out every change to permissions, data retention, network
 
 ## [Unreleased]
 
+### Added
+
+- **The agent plugin ships in the Windows and macOS packages.** The archives, the MSI and the macOS package carry `plugins/agent/` (its manifest, schema, `bin/portos-agent-worker` and the avatar window `bin/portos-avatar` beside it), for `portos agent setup` to install. Linux packages leave it out: the avatar window and the wake word's microphone exist only on Windows and macOS. The SBOM of those targets lists `portos-agent`.
+
+### Changed
+
+- **The macOS package installs the RTC receiver too.** It now takes its plugins from the same list as the archive, so `/usr/local/lib/portos/plugins/` has computer-use, rtc-receiver and agent.
+
+### Security and privacy
+
+- Bundling the agent plugin installs files only. Nothing runs, and nothing gets the plugin's `local_network` and `desktop` permissions, until you install it into a home and add an instance.
+
 ## [0.1.0] - 2026-12-07
 
 The first pre-release. Archives and packages are unsigned; see the [release plan](docs/release-plan.md).
