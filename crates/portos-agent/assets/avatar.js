@@ -279,6 +279,7 @@
       canvas: null,
       lastFrame: -Infinity,
       frames: [], // the ids of the frames still in the conversation
+      framing: false, // a frame is being encoded
       reply: null, // GPT-Live: the droid's current reply (this page's id)
       pc: null,
       channel: null,
@@ -471,39 +472,47 @@
   // (and bills) every image in it again at each reply. The frame is sent,
   // never kept here. One message must fit the data channel's largest
   // (`maxMessageSize`, 64 KiB when the answer names none), so a frame that
-  // does not steps its quality down, then its size.
-  function sendFrame(c) {
+  // does not steps its quality down, then its size. The JPEG is encoded off
+  // the page's thread (`toBlob`), so the call's events (a barge-in) are not
+  // held up while it is made.
+  async function sendFrame(c) {
     const v = c.video;
-    if (!v || !v.videoWidth || !c.channel || c.channel.readyState !== "open") return;
+    if (c.framing || !v || !v.videoWidth || !c.channel || c.channel.readyState !== "open") return;
     const now = performance.now();
     if (now - c.lastFrame < FRAME_EVERY_MS) return;
     c.lastFrame = now;
+    c.framing = true;
     try {
       const largest = c.pc && c.pc.sctp && c.pc.sctp.maxMessageSize;
       const limit = Number.isFinite(largest) && largest > 0 ? largest : DEFAULT_MESSAGE_MAX;
       const id = `droid_cam_${++frameCount}`;
+      // The message less its image: the envelope and the data URL's prefix.
+      const envelope = frameItem(id, "").length + JPEG_URL.length;
       c.canvas = c.canvas || document.createElement("canvas");
       let side = Math.min(FRAME_MAX_SIDE, Math.max(v.videoWidth, v.videoHeight));
-      let message = null;
-      while (!message && side >= FRAME_MIN_SIDE) {
+      let fit = null;
+      while (!fit && side >= FRAME_MIN_SIDE) {
         const scale = side / Math.max(v.videoWidth, v.videoHeight);
         c.canvas.width = Math.max(1, Math.round(v.videoWidth * scale));
         c.canvas.height = Math.max(1, Math.round(v.videoHeight * scale));
         c.canvas.getContext("2d").drawImage(v, 0, 0, c.canvas.width, c.canvas.height);
         for (const quality of FRAME_QUALITIES) {
-          const m = frameItem(id, c.canvas.toDataURL("image/jpeg", quality));
-          // Bytes, as the channel counts them (the JSON is ASCII).
-          if (m.length <= limit) {
-            message = m;
+          const blob = await jpeg(c.canvas, quality);
+          if (c.closed) return;
+          // Bytes, as the channel counts them (the JSON is ASCII; base64 is 4/3).
+          if (blob && envelope + 4 * Math.ceil(blob.size / 3) <= limit) {
+            fit = blob;
             break;
           }
         }
         side = Math.floor(side * 0.75);
       }
-      if (!message) {
+      if (!fit) {
         console.warn("droid: no camera frame fits the data channel");
         return;
       }
+      const message = frameItem(id, await dataUrl(fit));
+      if (c.closed || c.channel.readyState !== "open") return;
       c.channel.send(message);
       c.frames.push(id);
       while (c.frames.length > KEEP_FRAMES) {
@@ -511,7 +520,24 @@
       }
     } catch (err) {
       console.warn("droid: no camera frame:", err);
+    } finally {
+      c.framing = false;
     }
+  }
+
+  const JPEG_URL = "data:image/jpeg;base64,";
+
+  function jpeg(canvas, quality) {
+    return new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
+  }
+
+  function dataUrl(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(reader.error);
+      reader.readAsDataURL(blob);
+    });
   }
 
   // The user item that shows the model one frame.

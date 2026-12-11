@@ -322,11 +322,11 @@ fn check_subtitles_and_barge_in(p: &Value, voice: Voice) {
         .filter(|(_, t)| !t.is_empty())
         .collect();
     let lines: Vec<&str> = shown.iter().map(|(_, t)| *t).collect();
-    assert_eq!(lines, [script::FIRST, script::SECOND, script::NEXT], "subtitles: {p}");
 
     // When the droid's voice starts, is cut off and starts again, and how
     // far apart its first two lines are heard: a Realtime API reply's lines
     // 29 characters (1.94 s) of speech apart; GPT-Live's as they arrive.
+    // All on the page's clock, as the page read the events.
     let (started, cut, next, expect) = match voice {
         Voice::Realtime => (
             event_at(p, "output_audio_buffer.started", 0),
@@ -341,6 +341,22 @@ fn check_subtitles_and_barge_in(p: &Value, voice: Voice) {
             (script::LIVE_SECOND_MS - script::LIVE_FIRST_MS) as f64,
         ),
     };
+    // The lines in order; the cut reply's words after the cut never. A line
+    // already due when the page reads the cut was heard, so it shows: on
+    // the Realtime API the third line is due 48 characters into the reply,
+    // 0.6 s after the cut is sent, so it shows only if the page read the
+    // cut late (a slow runner). Within 100 ms of that either is right.
+    let mut want = vec![script::FIRST, script::SECOND, script::NEXT];
+    if voice == Voice::Realtime {
+        let third_due = started + 48.0 * SAY_MS_PER_CHAR;
+        let heard = if (cut - third_due).abs() < 100.0 { lines.contains(&script::CUT) } else { cut > third_due };
+        if heard {
+            want.insert(2, script::CUT);
+        }
+    }
+    assert_eq!(lines, want, "subtitles (cut read {:.0} ms into the reply): {p}", cut - started);
+    assert!(!lines.contains(&script::AFTER_CUT), "words after the cut showed: {p}");
+
     let (first, second) = (shown[0].0, shown[1].0);
     assert!((started..started + 500.0).contains(&first), "first line at {first}, voice from {started}");
     let gap = second - first;
