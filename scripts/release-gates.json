@@ -8,7 +8,7 @@
   },
   "notShipped": {
     "desktop": "native computer-use backends on macOS and Linux (Windows ships its native backend)",
-    "install": "installers: the MSI build (WiX is not on the runners), the SCM service and the app; signed PKG and MSI; installer, .deb and package-manager install tests on clean VMs (I14, I17, I18); the signed APT repository",
+    "install": "installers: the SCM service and the app; signed PKG and MSI (both are built and the MSI install, upgrade and uninstall are tested on the runner, but neither is signed); installer, .deb and package-manager install tests on clean VMs (I14, I17, I18); the signed APT repository",
     "signing": "artifact signing and notarization; the SBOM and the build provenance are unsigned",
     "cloud-staging": "staging E2E against the Port OS device gateway (L5)"
   },
@@ -49,8 +49,8 @@
     "notWritten": {
       "SECURITY.md": "needs the maintainers' disclosure contact and supported-versions policy",
       "docs/adr": "written as the plan-validation decisions are ratified (docs/plan-validation.md)",
-      "docs/guides/install-windows.md": "the desktop app and the signed MSI are not built yet",
-      "docs/guides/install-macos.md": "the desktop app and the signed, notarized PKG are not built yet",
+      "docs/guides/install-windows.md": "the MSI is built and tested but unsigned; the guide waits for the signed MSI",
+      "docs/guides/install-macos.md": "the PKG is built but unsigned and not notarized; the guide waits for the signed, notarized PKG",
       "docs/guides/computer-use-permissions.md": "the native computer-use backends, and the OS permissions they need, do not exist yet",
       "docs/guides/use-with-ai-assistants.md": "Port OS Cloud does not accept this app's links at the device gateway yet"
     }

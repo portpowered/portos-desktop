@@ -4,18 +4,19 @@
 # the cache only changes with the dependencies or the toolchain: build it
 # when those change on main, and weekly so the cache (evicted after 7 days
 # unused) is there for the next tag. release.yml's `package` job has the
-# same job name, command and environment, so it restores this cache. Kept
-# out of ci.yml so it never takes runners from the tests.
+# same job name, command and environment, so it restores this cache.
+#
+# It runs only after ci.yml's run on main has finished, never beside it:
+# the organisation's runners are shared, and a cache build started with
+# the tests took the macOS runner the tests then waited for. A push to
+# main that does not touch the dependencies builds nothing.
 name: release-cache
 
 on:
-  push:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
     branches: [main]
-    paths:
-      - Cargo.lock
-      - "**/Cargo.toml"
-      - rust-toolchain.toml
-      - .github/workflows/release-cache.yml
   schedule:
     - cron: "17 4 * * 1"
   workflow_dispatch:
@@ -33,7 +34,32 @@ env:
   RUST_BACKTRACE: 1
 
 jobs:
+  # Whether main's pushed commit changed what the cache holds. A
+  # workflow_run event has no path filter, so this checks the files itself.
+  changed:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-24.04
+    outputs:
+      deps: ${{ steps.diff.outputs.deps }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 2
+      - id: diff
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" != "workflow_run" ]; then
+            echo "deps=true" >> "$GITHUB_OUTPUT"
+          elif git diff --name-only HEAD~1 HEAD | grep -Eq '(^|/)Cargo\.(lock|toml)$|^rust-toolchain\.toml$|^\.github/workflows/release-cache\.yml$'; then
+            echo "deps=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "deps=false" >> "$GITHUB_OUTPUT"
+          fi
+
   package:
+    needs: changed
+    if: needs.changed.outputs.deps == 'true'
     name: release build cache (${{ matrix.os }})
     timeout-minutes: 12
     strategy:
@@ -43,6 +69,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --workspace --release --locked
         timeout-minutes: 10
