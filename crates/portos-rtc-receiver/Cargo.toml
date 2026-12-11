@@ -20,7 +20,7 @@ tokio.workspace = true
 # WebRTC (ICE, DTLS, SRTP, RTP depacketizing) as a sans-IO state machine, so
 # the worker owns its sockets and threads. Pure-Rust crypto: no OpenSSL and
 # no aws-lc C build.
-str0m = { version = "0.25", default-features = false, features = ["rust-crypto"] }
+str0m.workspace = true
 # The video window: a plain pixel buffer on screen, no GPU stack.
 minifb = "0.28"
 # Sets the session socket's receive buffer, which std cannot. Already in

@@ -95,6 +95,8 @@ struct Window {
     url: String,
     /// Whether the droid opens a window at all.
     wanted: bool,
+    /// The window may open the camera (the `camera` setting).
+    camera: bool,
     child: Option<std::process::Child>,
 }
 
@@ -116,7 +118,7 @@ impl Window {
         if !self.wanted || self.running() {
             return Ok(());
         }
-        let child = spawn_window(&self.program, &self.url).map_err(|e| {
+        let child = spawn_window(&self.program, &self.url, self.camera).map_err(|e| {
             typed(
                 error_codes::UNAVAILABLE,
                 "AVATAR_WINDOW_FAILED",
@@ -162,7 +164,13 @@ impl Droid {
             .map_err(|e| typed(error_codes::UNAVAILABLE, "AVATAR_SERVER_FAILED", format!("cannot start the avatar server: {e}")))?;
         let url = avatar.url();
         let mut window =
-            Window { program: paths.avatar_window.clone(), url: url.clone(), wanted: settings.avatar == AvatarMode::Window, child: None };
+            Window {
+            program: paths.avatar_window.clone(),
+            url: url.clone(),
+            wanted: settings.avatar == AvatarMode::Window,
+            camera: settings.camera,
+            child: None,
+        };
         // A window that does not open leaves the droid running: the tray's
         // `show-avatar` tries again.
         if let Err(e) = window.open() {
@@ -252,8 +260,14 @@ fn machine_error(e: MachineError) -> RpcError {
     }
 }
 
-fn spawn_window(program: &Path, url: &str) -> std::io::Result<std::process::Child> {
-    std::process::Command::new(program).arg(url).stdin(std::process::Stdio::null()).spawn()
+/// Starts the droid's window; `camera` lets its webview open the camera.
+fn spawn_window(program: &Path, url: &str, camera: bool) -> std::io::Result<std::process::Child> {
+    let mut command = std::process::Command::new(program);
+    command.arg(url).stdin(std::process::Stdio::null());
+    if camera {
+        command.arg("--camera");
+    }
+    command.spawn()
 }
 
 enum Done {
@@ -543,6 +557,7 @@ impl Actor {
         self.frame.session = self.machine.session().map(str::to_owned);
         self.frame.login = self.login.clone();
         self.frame.voice = self.settings.voice != Voice::Off && self.brain.is_some();
+        self.frame.camera = self.settings.camera;
         self.avatar.publish(self.frame.clone());
         let _ = self.paused.send(self.machine.session().is_some() || !matches!(state, State::Idle | State::Error(_)));
         let status = Status {
@@ -641,6 +656,7 @@ impl AgentPlugin {
             model: settings.model.clone(),
             unattended: settings.unattended,
             name: settings.name.clone(),
+            camera: settings.camera,
         };
         home::write(&codex_home, &spec)
             .map_err(|e| typed(error_codes::INTERNAL_ERROR, "CODEX_HOME_FAILED", format!("cannot write {}: {e}", codex_home.display())))?;

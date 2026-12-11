@@ -2,20 +2,23 @@
 //! audio. A daemon runs the mock light and the droid (`voice = "live"`,
 //! no window). The avatar page runs in headless Chrome or Edge, whose fake
 //! microphone plays a WAV of "turn off the kitchen light"; the call goes to
-//! Codex's realtime voice, and the light must go off.
+//! Codex's realtime voice, and the light must go off. The droid's spoken
+//! reply must show as a subtitle on the page.
 //!
 //! Needs: `codex` on `PATH` (or `PORTOS_L3_CODEX_PATH`), signed in
 //! (`~/.codex/auth.json`, copied into the test's own Codex home only), and
-//! Chrome or Edge (or `PORTOS_L3_BROWSER`). The speech is made with Windows
+//! Chrome or Edge (or `PORTOS_TEST_BROWSER`). The speech is made with Windows
 //! SAPI or macOS `say`, or taken from `PORTOS_L3_WAV`. It uses the account's
 //! realtime voice for up to two minutes. Nothing about the account is logged.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+use portos_testkit::browser::{self, Browser};
 use portos_testkit::{TestHome, workspace_bin};
 use serde_json::{Value, json};
 
@@ -45,17 +48,17 @@ fn user_home() -> PathBuf {
     PathBuf::from(std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap())
 }
 
-fn browser() -> PathBuf {
-    if let Some(p) = std::env::var_os("PORTOS_L3_BROWSER") {
-        return PathBuf::from(p);
-    }
-    let candidates: &[&str] = if cfg!(windows) {
-        &[r"C:\Program Files\Google\Chrome\Application\chrome.exe", r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"]
-    } else {
-        &["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"]
-    };
-    candidates.iter().map(PathBuf::from).find(|p| p.is_file()).expect("no Chrome or Edge; set PORTOS_L3_BROWSER")
-}
+/// Added to the page before its own scripts: the subtitle strip's lines.
+const PROBE: &str = r#"
+window.__subtitles = [];
+document.addEventListener("DOMContentLoaded", () => {
+  const strip = document.getElementById("subtitle");
+  new MutationObserver(() => {
+    const text = strip.textContent;
+    if (text && window.__subtitles[window.__subtitles.length - 1] !== text) window.__subtitles.push(text);
+  }).observe(strip, { childList: true, characterData: true, subtree: true });
+});
+"#;
 
 /// 48 kHz 16-bit mono speech of [`SAID`], then silence: the browser loops
 /// the file, and Codex needs a pause to end the user's turn.
@@ -207,31 +210,29 @@ fn l3_real_codex_hears_and_turns_off_the_light() {
 
     let url = std::fs::read_to_string(th.home.instance_data_dir("agent").join("avatar-url")).unwrap();
     let wav = speech(h);
-    let profile = h.join("browser-profile");
-    let _browser = Kill(
-        Command::new(browser())
-            .args([
-                "--headless=new",
-                "--no-first-run",
-                "--no-default-browser-check",
-                "--use-fake-ui-for-media-stream",
-                "--use-fake-device-for-media-stream",
-                "--autoplay-policy=no-user-gesture-required",
-            ])
-            .arg(format!("--user-data-dir={}", profile.display()))
-            .arg(format!("--use-file-for-fake-audio-capture={}", wav.display()))
-            .args(["--enable-logging=stderr", "--v=1"])
-            .arg(url.trim())
-            .stdout(Stdio::null())
-            .stderr(std::fs::File::create(h.join("browser.log")).unwrap())
-            .spawn()
-            .unwrap(),
-    );
+    let exe = browser::find().expect("no Chrome or Edge; set PORTOS_TEST_BROWSER");
+    let extra: Vec<OsString> = vec![format!("--use-file-for-fake-audio-capture={}", wav.display()).into(), "--v=1".into()];
+    let browser = Browser::launch(&exe, &h.join("browser-profile"), &h.join("browser.log"), &extra);
+    let mut page = browser.page();
+    page.open_with(PROBE, url.trim()).unwrap();
     let deadline = Instant::now() + Duration::from_secs(120);
     while light(h) != "power = off" {
         assert!(Instant::now() < deadline, "the light is still on; {}", explain(h));
         std::thread::sleep(Duration::from_millis(500));
     }
+
+    // The droid says what it did, and its words show as subtitles.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let lines = loop {
+        let lines = page.eval("window.__subtitles || []").unwrap_or(Value::Null);
+        if lines.as_array().is_some_and(|l| !l.is_empty()) {
+            break lines;
+        }
+        assert!(Instant::now() < deadline, "no subtitle of the droid's reply; {}", explain(h));
+        std::thread::sleep(Duration::from_millis(250));
+    };
+    // The droid's words only, nothing about the account.
+    eprintln!("subtitles: {lines}");
 }
 
 /// The droid's state and the log lines that say where the call stopped;

@@ -26,7 +26,9 @@ use http::{Head, ReadError};
 
 const PAGE: &[u8] = include_bytes!("../../assets/index.html");
 const SCRIPT: &[u8] = include_bytes!("../../assets/avatar.js");
+const CAPTIONS: &[u8] = include_bytes!("../../assets/captions.js");
 const STYLE: &[u8] = include_bytes!("../../assets/avatar.css");
+const SUBTITLES: &[u8] = include_bytes!("../../assets/subtitles.css");
 const VRM_RUNTIME: &[u8] = include_bytes!("../../assets/vrm.js");
 // The shared Port OS brand assets (repository `assets/brand`).
 const TOKENS: &[u8] = include_bytes!("../../../../assets/brand/tokens.css");
@@ -66,6 +68,10 @@ pub struct Frame {
     pub login: Option<crate::codex::Login>,
     /// The page starts a WebRTC call on a "listening" frame only when true.
     pub voice: bool,
+    /// The call also opens the camera and shows the model a frame when the
+    /// user starts speaking (the `camera` setting). The page never opens the
+    /// camera without it.
+    pub camera: bool,
     pub session: Option<String>,
     /// A reply to say now: the page brings the window forward and, when
     /// `aloud`, speaks it. Only in the frame that carries it.
@@ -285,7 +291,9 @@ async fn route(stream: &mut TcpStream, shared: &Shared, mut head: Head) -> Done 
     let asset = match head.path.as_str() {
         "/" | "/index.html" => Some((PAGE, HTML)),
         "/avatar.js" => Some((SCRIPT, JAVASCRIPT)),
+        "/captions.js" => Some((CAPTIONS, JAVASCRIPT)),
         "/avatar.css" => Some((STYLE, CSS)),
+        "/subtitles.css" => Some((SUBTITLES, CSS)),
         "/vrm.js" => Some((VRM_RUNTIME, JAVASCRIPT)),
         "/tokens.css" => Some((TOKENS, CSS)),
         "/manrope.woff2" => Some((FONT, WOFF2)),

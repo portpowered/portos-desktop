@@ -233,10 +233,10 @@ async fn show_avatar_puts_a_show_signal_in_one_frame() {
 fn a_window_that_cannot_open_is_a_typed_error_and_none_is_not_opened() {
     let dir = tempfile::tempdir().unwrap();
     let program = dir.path().join("no-such-window");
-    let mut none = Window { program: program.clone(), url: "http://127.0.0.1:1/".into(), wanted: false, child: None };
+    let mut none = Window { program: program.clone(), url: "http://127.0.0.1:1/".into(), wanted: false, camera: false, child: None };
     none.open().unwrap();
     assert!(!none.running());
-    let mut window = Window { program, url: "http://127.0.0.1:1/".into(), wanted: true, child: None };
+    let mut window = Window { program, url: "http://127.0.0.1:1/".into(), wanted: true, camera: false, child: None };
     let e = window.open().unwrap_err();
     assert_eq!(reason(&e), Some("AVATAR_WINDOW_FAILED"));
     assert_eq!(e.kind(), Some("UNAVAILABLE"));

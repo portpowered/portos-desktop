@@ -1,6 +1,11 @@
 // The droid's page: shows the character (Echo's VRM runtime, or glowing eyes
 // when there is no model), follows the worker's state over SSE, and carries
-// the voice call over WebRTC. Plain ES2020, no build step.
+// the voice call over WebRTC. During a call it reads the realtime events on
+// the `oai-events` data channel: the droid's transcript becomes subtitles
+// (captions.js), and the user talking over the droid (barge-in) closes its
+// mouth and drops the rest of the cut reply. With the `camera` setting it
+// also shows the model a camera frame each time the user starts speaking.
+// Plain ES2020, no build step.
 "use strict";
 (() => {
   const token = new URLSearchParams(location.search).get("t") || "";
@@ -18,6 +23,8 @@
   const bubble = document.getElementById("bubble");
   const login = document.getElementById("login");
   const voice = document.getElementById("voice");
+  const subtitle = document.getElementById("subtitle");
+  const captions = window.DroidCaptions.create();
 
   // Our states as Echo's pack state names (packs/player.ts stateName; the VRM
   // runtime maps them to poses in vrm/pose.ts). "setup" is Echo's link-code
@@ -136,7 +143,9 @@
   let noticeTimer = 0;
 
   function renderCaption() {
-    const text = notice || caption;
+    // During a call whose events carry the droid's words, the subtitles show
+    // them in time with its voice; the worker's caption would repeat them.
+    const text = notice || (call && call.captioned ? null : caption);
     if (text) bubble.textContent = text;
     bubble.classList.toggle("shown", !!text);
   }
@@ -172,6 +181,43 @@
 
   let call = null; // the one call, from its first step to teardown
   let refused = null; // a session whose call failed: no retry for it
+  let camera = false; // the `camera` setting, from the worker's frame
+
+  // A camera frame for the model: at most this often, this large, as JPEG
+  // of this quality.
+  const FRAME_EVERY_MS = 3000;
+  const FRAME_MAX_SIDE = 640;
+  const FRAME_QUALITY = 0.7;
+
+  // ---- Subtitles ---------------------------------------------------------------
+
+  // The strip's type: as large as fits two rows, down to the smallest, past
+  // which the strip grows. No word is ever clipped.
+  const SUBTITLE_PX = 30;
+  const SUBTITLE_MIN_PX = 20;
+
+  function fitSubtitle() {
+    let size = SUBTITLE_PX;
+    subtitle.style.fontSize = `${size}px`;
+    // The strip's height less its 8px top and bottom padding, in rows.
+    const rows = () => (subtitle.clientHeight - 16) / (size * 1.3);
+    while (rows() > 2.2 && size > SUBTITLE_MIN_PX) {
+      size -= 2;
+      subtitle.style.fontSize = `${size}px`;
+    }
+  }
+
+  let subtitleTimer = 0;
+  function renderSubtitle() {
+    clearTimeout(subtitleTimer);
+    const view = captions.view();
+    if (subtitle.textContent !== view.text) {
+      subtitle.textContent = view.text;
+      if (view.text) fitSubtitle();
+    }
+    subtitle.classList.toggle("shown", !!view.text);
+    if (view.next !== null) subtitleTimer = setTimeout(renderSubtitle, Math.max(0, view.next - performance.now()));
+  }
 
   function iceGathered(pc, ms) {
     if (pc.iceGatheringState === "complete") return Promise.resolve();
@@ -187,28 +233,74 @@
     });
   }
 
-  async function startCall(session) {
-    const c = { session, closed: false, mic: null, pc: null, audio: null, raf: 0, speaking: false, since: 0 };
-    call = c;
-    try {
+  // The microphone, and the camera when the setting is on. A blocked camera
+  // leaves the call voice only.
+  async function openMedia(c) {
+    const audio = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+    if (c.camera) {
       try {
-        c.mic = await navigator.mediaDevices.getUserMedia({
-          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        return await navigator.mediaDevices.getUserMedia({
+          audio,
+          video: { width: { ideal: FRAME_MAX_SIDE }, height: { ideal: 480 }, facingMode: "user" },
         });
       } catch (err) {
-        showNotice("Microphone blocked");
-        throw err;
+        if (err && err.name === "NotAllowedError" && !c.closed) showNotice("Camera blocked");
+        c.camera = false;
       }
+    }
+    try {
+      return await navigator.mediaDevices.getUserMedia({ audio });
+    } catch (err) {
+      showNotice("Microphone blocked");
+      throw err;
+    }
+  }
+
+  async function startCall(session) {
+    const c = {
+      session,
+      closed: false,
+      camera,
+      mic: null,
+      video: null,
+      canvas: null,
+      lastFrame: -Infinity,
+      pc: null,
+      channel: null,
+      audio: null,
+      raf: 0,
+      speaking: false,
+      since: 0,
+      events: false, // the channel reports the droid's audio: it, not the level, sets the speaking flag
+      hush: false, // cut off: the mouth stays closed until the next reply
+      captioned: false, // the channel carries the droid's words
+    };
+    call = c;
+    captions.reset();
+    renderSubtitle();
+    try {
+      c.mic = await openMedia(c);
       // The worker ended the session while the user was asked for the mic.
       if (c.closed) return c.mic.getTracks().forEach((t) => t.stop());
+      const cam = c.mic.getVideoTracks()[0];
+      if (cam) {
+        // Frames are drawn from this element when needed; it is never shown.
+        c.video = document.createElement("video");
+        c.video.muted = true;
+        c.video.playsInline = true;
+        c.video.srcObject = new MediaStream([cam]);
+        c.video.play().catch(() => undefined);
+      }
       const pc = new RTCPeerConnection();
       c.pc = pc;
       pc.ontrack = (e) => hear(c, e.streams[0] || new MediaStream([e.track]));
       pc.onconnectionstatechange = () => {
         if (pc.connectionState === "failed" || pc.connectionState === "closed") endCall(c, true);
       };
+      // Only the voice goes over WebRTC; the camera is sent as still frames.
       for (const track of c.mic.getAudioTracks()) pc.addTrack(track, c.mic);
-      pc.createDataChannel("oai-events");
+      c.channel = pc.createDataChannel("oai-events");
+      c.channel.onmessage = (e) => realtimeEvent(c, e.data);
       await pc.setLocalDescription(await pc.createOffer());
       await iceGathered(pc, 2000);
       if (c.closed) return;
@@ -243,9 +335,108 @@
     } catch {
       /* teardown is best effort */
     }
+    if (c.video) c.video.srcObject = null;
+    if (c.canvas) c.canvas.width = c.canvas.height = 0;
+    c.video = c.canvas = null;
     voice.srcObject = null;
     setMouth(undefined, 0);
+    captions.ended();
+    renderSubtitle();
+    renderCaption();
     if (report) post("/v1/ended");
+  }
+
+  // Whether the droid is audible, to the worker (its "speaking" state).
+  function setSpeaking(c, on) {
+    if (c.speaking === on) return;
+    c.speaking = on;
+    c.since = 0;
+    post("/v1/speaking", on ? "1" : "0", "text/plain");
+  }
+
+  // The user talked over the droid: the server cancels the reply and clears
+  // its audio itself (no `response.cancel` from here). The mouth closes, the
+  // cut reply's later lines never show, and the worker hears the voice stop.
+  function bargeIn(c, id) {
+    captions.cut(id);
+    // Until the next reply starts (only known when the channel reports the
+    // droid's audio; otherwise the level closes the mouth as the voice stops).
+    c.hush = c.events;
+    setMouth("closed", 0);
+    setSpeaking(c, false);
+  }
+
+  // One server event from the `oai-events` channel. Both the current and the
+  // older (`response.audio_transcript.*`) names of the transcript events.
+  function realtimeEvent(c, data) {
+    if (c.closed || typeof data !== "string") return;
+    let e;
+    try {
+      e = JSON.parse(data);
+    } catch {
+      return;
+    }
+    switch (e && e.type) {
+      case "response.output_audio_transcript.delta":
+      case "response.audio_transcript.delta":
+        c.captioned = true;
+        captions.delta(e.response_id || e.item_id, e.delta);
+        break;
+      case "response.output_audio_transcript.done":
+      case "response.audio_transcript.done":
+        c.captioned = true;
+        captions.done(e.response_id || e.item_id, e.transcript);
+        break;
+      case "output_audio_buffer.started":
+        c.events = true;
+        c.hush = false;
+        captions.started(e.response_id);
+        setSpeaking(c, true);
+        break;
+      case "output_audio_buffer.stopped":
+        c.events = true;
+        captions.stopped(e.response_id);
+        setSpeaking(c, false);
+        break;
+      case "output_audio_buffer.cleared":
+        c.events = true;
+        bargeIn(c, e.response_id);
+        break;
+      case "input_audio_buffer.speech_started":
+        if (c.speaking) bargeIn(c);
+        sendFrame(c);
+        break;
+      default:
+        return;
+    }
+    renderSubtitle();
+    renderCaption();
+  }
+
+  // Shows the model what the camera sees now, as a user image item. At most
+  // one every FRAME_EVERY_MS; the frame is sent, never kept.
+  function sendFrame(c) {
+    const v = c.video;
+    if (!v || !v.videoWidth || !c.channel || c.channel.readyState !== "open") return;
+    const now = performance.now();
+    if (now - c.lastFrame < FRAME_EVERY_MS) return;
+    c.lastFrame = now;
+    try {
+      const scale = Math.min(1, FRAME_MAX_SIDE / Math.max(v.videoWidth, v.videoHeight));
+      c.canvas = c.canvas || document.createElement("canvas");
+      c.canvas.width = Math.round(v.videoWidth * scale);
+      c.canvas.height = Math.round(v.videoHeight * scale);
+      c.canvas.getContext("2d").drawImage(v, 0, 0, c.canvas.width, c.canvas.height);
+      const image = c.canvas.toDataURL("image/jpeg", FRAME_QUALITY);
+      c.channel.send(
+        JSON.stringify({
+          type: "conversation.item.create",
+          item: { type: "message", role: "user", content: [{ type: "input_image", image_url: image }] },
+        }),
+      );
+    } catch (err) {
+      console.warn("droid: no camera frame:", err);
+    }
   }
 
   // Play the droid's voice and drive the mouth and the speaking flag from it.
@@ -273,8 +464,8 @@
         const rms = Math.sqrt(sum / data.length);
         // Fast attack, slower release, so the mouth does not flutter.
         smooth = rms > smooth ? rms : smooth * 0.8 + rms * 0.2;
-        const next = smooth < HALF_AT ? "closed" : smooth < OPEN_AT ? "half" : "open";
-        setMouth(next, Math.min(1, smooth / (OPEN_AT * 2)));
+        const next = c.hush || smooth < HALF_AT ? "closed" : smooth < OPEN_AT ? "half" : "open";
+        setMouth(next, c.hush ? 0 : Math.min(1, smooth / (OPEN_AT * 2)));
         speaking(c, rms >= SPEAK_AT, now);
       };
       c.raf = requestAnimationFrame(frame);
@@ -284,17 +475,17 @@
   }
 
   // Hysteresis: on after SPEAK_ON_MS above the threshold, off after
-  // SPEAK_OFF_MS below it.
+  // SPEAK_OFF_MS below it. Only while the channel has not reported the
+  // droid's audio itself (`output_audio_buffer.*`), which is exact.
   function speaking(c, loud, now) {
+    if (c.events) return;
     if (loud === c.speaking) {
       c.since = 0;
       return;
     }
     if (!c.since) c.since = now;
     if (now - c.since < (loud ? SPEAK_ON_MS : SPEAK_OFF_MS)) return;
-    c.speaking = loud;
-    c.since = 0;
-    post("/v1/speaking", loud ? "1" : "0", "text/plain");
+    setSpeaking(c, loud);
   }
 
   // ---- Replies to other agents ----------------------------------------------
@@ -348,6 +539,7 @@
   function apply(frame) {
     show(frame.show);
     say(frame.say);
+    camera = frame.camera === true;
     setState(frame.state);
     caption = typeof frame.caption === "string" && frame.caption ? frame.caption : null;
     renderCaption();

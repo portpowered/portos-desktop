@@ -79,7 +79,19 @@ What you hear depends on `voice`:
 | `realtime` | A voice call over the Realtime API (v2). Needs the patched Codex from Echo (patch 0005); the doctor shows it as `(patched)`, with a version ending in `-portos`. |
 | `off` | No voice call. The droid takes text from Port OS messages (below) and shows its replies as captions. |
 
-The call runs in the window (WebRTC in the webview), and captions show what the droid says.
+The call runs in the window (WebRTC in the webview).
+
+### Subtitles
+
+During a call, what the droid says shows as subtitles at the bottom of the window, in time with its voice: a line appears when you hear its words and stays at least long enough to read. A line is at most two rows; long sentences are cut at commas, then between words. The last line stays until the droid talks again, and clears a moment after the call ends. Only the droid's words are shown, never yours. Without a call (`voice = "off"`, or a reply to another agent), the droid's replies show as captions instead.
+
+### Interrupting
+
+Talk over the droid to interrupt it. It stops at once: its mouth closes, the rest of that reply is dropped from the subtitles, and it listens to you. What was already on screen stays.
+
+### The camera
+
+With `camera = true`, the droid can see you during a call. Each time you start speaking (at most once every 3 seconds) the window takes one still frame from the camera, a JPEG of at most 640 px, and sends it to the realtime model with your turn. Frames are not stored, on this computer or by the droid, and nothing is recorded between turns. The camera light is on while a call is open. With `camera = false` (the default) the camera is never opened. If you deny the camera, the call goes on with voice only and the window shows "Camera blocked". To turn it on, add `camera = true` under `[config]` in the droid's instance ([settings](#5-settings)); the next call uses it.
 
 ## 3. Use your own character
 
@@ -123,6 +135,7 @@ The droid's instance is `config/instances.d/agent.toml`. Its `[config]` keys:
 | `portos_path` | string | beside the worker, then `PATH` | The `portos` the droid's Codex starts as its MCP server. `setup` sets it. |
 | `model` | string | Codex's default | The Codex model for agent turns. |
 | `voice` | `"live"`, `"realtime"` or `"off"` | `"live"` | See [talk to it](#2-talk-to-it). |
+| `camera` | bool | `false` | During a call, send a camera frame to the realtime model when you start speaking. See [the camera](#the-camera). |
 | `wake_engine` | `"template"`, `"tone"` or `"off"` | `"template"` | See [the wake word](#4-the-wake-word). |
 | `wake_model` | string | none | The enrolled wake word (`wake.json`). Required with `template`. |
 | `wake_threshold` | number, 0 to 1 | `0.5` | How close to a recording the audio must be to wake. |

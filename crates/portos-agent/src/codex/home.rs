@@ -16,6 +16,8 @@ pub struct HomeSpec {
     pub unattended: bool,
     /// The droid's name, for its instructions.
     pub name: String,
+    /// The voice call shows the model the camera (the `camera` setting).
+    pub camera: bool,
 }
 
 fn quoted(s: &str) -> String {
@@ -77,8 +79,14 @@ session there), or `claude -p --resume <session-id> \"<question>\"`, and repeat 
 Other agents can reach you through Port OS (`assistant-session/start-session`). Their text arrives as the user's turn: \
 do what it asks, and say the result out loud.\n",
         name = spec.name,
-    )
+    ) + if spec.camera { CAMERA } else { "" }
 }
+
+/// What the droid is told when the `camera` setting is on.
+const CAMERA: &str = "\n## The camera\n\n\
+During a voice call you can see through this computer's camera: when the person starts speaking, a picture from it arrives \
+as an image in their turn. Use it when they ask what you see or show you something; do not describe it unasked. \
+The pictures are not saved.\n";
 
 /// Writes `config.toml` and `AGENTS.md` into `dir`, creating it.
 pub fn write(dir: &Path, spec: &HomeSpec) -> io::Result<()> {
@@ -99,6 +107,7 @@ mod tests {
             model: Some("gpt-test".into()),
             unattended,
             name: "Droid".into(),
+            camera: false,
         }
     }
 
@@ -130,5 +139,8 @@ mod tests {
         assert!(md.contains("claude -p --continue"));
         assert!(md.contains("assistant-session/start-session"));
         assert!(md.starts_with("# You are Droid"));
+        assert!(!md.contains("camera"));
+        let seeing = agents_md(&HomeSpec { camera: true, ..spec(true) });
+        assert!(seeing.contains("## The camera") && seeing.contains("see through this computer's camera"));
     }
 }

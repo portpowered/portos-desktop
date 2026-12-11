@@ -1,0 +1,336 @@
+//! The droid's voice page end to end, with fakes: subtitles, barge-in and
+//! the camera. A daemon runs the droid (`voice = "live"`, no window) on
+//! `portos-fake-codex`; its avatar page runs in headless Chrome or Edge with
+//! a fake microphone and camera (generated WAV and Y4M files). The page
+//! calls through the worker and the fake Codex to a fake realtime peer
+//! (`portos_testkit::realtime`), which plays [`barge_in_script`]: a reply of
+//! three lines, the user talking over it after the second, and a second
+//! reply. A probe added to the page before its own scripts records the
+//! subtitle strip, the speaking flag it posts, the worker's frames and what
+//! it asked the camera for.
+//!
+//! - The subtitles show the reply's lines in order, each when its words are
+//!   heard; the cut reply's later lines never show.
+//! - The barge-in closes the droid's mouth at once: the page posts that the
+//!   voice stopped and the worker leaves `speaking` before the next reply.
+//! - `camera = true`: the peer gets one JPEG frame (`input_image`) when the
+//!   user starts speaking. `camera = false`: no video is asked for, and no
+//!   frame is sent.
+//!
+//! With no browser, the tests fail in CI (`CI` set) and are skipped
+//! elsewhere. Needs `cargo build --workspace` first.
+//!
+//! [`barge_in_script`]: portos_testkit::realtime::barge_in_script
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+use base64::Engine as _;
+use portos_agent::wake::wav;
+use portos_testkit::browser::{self, Browser};
+use portos_testkit::realtime::{self, script};
+use portos_testkit::{TestHome, workspace_bin};
+use serde_json::{Value, json};
+
+const PORTOS: &str = env!("CARGO_BIN_EXE_portos");
+/// How long a character takes to say, as captions.js places lines.
+const SAY_MS_PER_CHAR: f64 = 67.0;
+
+/// Added to the page before its own scripts: records what the tests check
+/// in `window.__probe`, with `performance.now()` times.
+const PROBE: &str = r#"
+(() => {
+  const p = (window.__probe = { media: [], speaking: [], events: [], subtitles: [], frames: [] });
+  const now = () => performance.now();
+  const md = navigator.mediaDevices;
+  const gum = md.getUserMedia.bind(md);
+  md.getUserMedia = (c) => { p.media.push(JSON.parse(JSON.stringify(c))); return gum(c); };
+  const fetch0 = window.fetch;
+  window.fetch = (u, o) => {
+    if (String(u).startsWith("/v1/speaking")) p.speaking.push({ at: now(), on: String(o && o.body) === "1" });
+    return fetch0(u, o);
+  };
+  const channel = RTCPeerConnection.prototype.createDataChannel;
+  RTCPeerConnection.prototype.createDataChannel = function (...args) {
+    const dc = channel.apply(this, args);
+    dc.addEventListener("message", (e) => {
+      try { p.events.push({ at: now(), type: JSON.parse(e.data).type }); } catch {}
+    });
+    return dc;
+  };
+  const Source = window.EventSource;
+  window.EventSource = function (...args) {
+    const s = new Source(...args);
+    s.addEventListener("message", (e) => {
+      try { p.frames.push({ at: now(), state: JSON.parse(e.data).state }); } catch {}
+    });
+    return s;
+  };
+  document.addEventListener("DOMContentLoaded", () => {
+    const strip = document.getElementById("subtitle");
+    let last = "";
+    new MutationObserver(() => {
+      const text = strip.textContent;
+      if (text !== last) p.subtitles.push({ at: now(), text });
+      last = text;
+    }).observe(strip, { childList: true, characterData: true, subtree: true });
+  });
+})();
+"#;
+
+fn portos(home: &Path) -> Command {
+    let mut c = Command::new(PORTOS);
+    c.arg("--home").arg(home).env("PORTOS_LOG", "warn");
+    c
+}
+
+fn run(home: &Path, args: &[&str]) -> Output {
+    portos(home).args(args).stdin(Stdio::null()).output().unwrap()
+}
+
+fn text(o: &Output) -> String {
+    format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+}
+
+struct Kill(Child);
+
+impl Drop for Kill {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn wait_for<T>(within: Duration, what: &str, mut check: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + within;
+    loop {
+        if let Some(v) = check() {
+            return v;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// A home with the droid on the fake Codex, its voice on, no window.
+fn home_with_droid(camera: bool) -> TestHome {
+    let th = TestHome::new();
+    let rel = th.path().join("agent-release");
+    std::fs::create_dir_all(rel.join("bin")).unwrap();
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../portos-agent/plugin");
+    for f in ["plugin.toml", "config.schema.json"] {
+        std::fs::copy(src.join(f), rel.join(f)).unwrap();
+    }
+    let exe = format!("portos-agent-worker{}", std::env::consts::EXE_SUFFIX);
+    std::fs::copy(workspace_bin("portos-agent-worker"), rel.join("bin").join(exe)).unwrap();
+    let o = run(th.path(), &["plugin", "install", "--from", rel.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", text(&o));
+    let q = |p: &Path| toml::Value::String(p.display().to_string()).to_string();
+    let body = format!(
+        "schema_version = 1\n[instance]\nid = \"agent\"\nplugin = \"agent\"\nversion = \"0.1.0\"\n[config]\navatar = \"none\"\n\
+         voice = \"live\"\nwake_engine = \"off\"\ncamera = {camera}\ncodex_path = {}\nportos_path = {}\n",
+        q(&workspace_bin("portos-fake-codex")),
+        q(Path::new(PORTOS)),
+    );
+    std::fs::write(th.home.instances_dir().join("agent.toml"), body).unwrap();
+    th
+}
+
+fn start_daemon(home: &Path) -> Kill {
+    let log = std::fs::File::create(home.join("daemon.log")).unwrap();
+    let child =
+        portos(home).arg("daemon").env("PORTOS_LOG", "info").stdin(Stdio::null()).stdout(Stdio::null()).stderr(log).spawn().unwrap();
+    let d = Kill(child);
+    wait_for(Duration::from_secs(60), "the daemon", || {
+        let o = run(home, &["--no-ephemeral", "--json", "status"]);
+        let v: Value = serde_json::from_slice(&o.stdout).ok()?;
+        (v["starting"] == false && v["instances"]["ready"] == v["instances"]["configured"]).then_some(())
+    });
+    d
+}
+
+fn state(home: &Path) -> Value {
+    let o = run(home, &["--no-ephemeral", "--json", "devices", "show", "agent/assistant"]);
+    serde_json::from_slice::<Value>(&o.stdout).map_or(Value::Null, |v| v["attributes"]["state"].clone())
+}
+
+/// One second of a quiet 440 Hz tone, 48 kHz mono, for the fake microphone.
+fn microphone(dir: &Path) -> PathBuf {
+    let path = dir.join("microphone.wav");
+    let samples: Vec<i16> =
+        (0..48_000).map(|i| ((i as f32 * 2.0 * std::f32::consts::PI * 440.0 / 48_000.0).sin() * 2000.0) as i16).collect();
+    wav::write(&path, 48_000, &samples).unwrap();
+    path
+}
+
+/// Three 160×120 frames of a grey gradient (YUV 4:2:0), for the fake camera.
+fn camera_file(dir: &Path) -> PathBuf {
+    let path = dir.join("camera.y4m");
+    let (w, h) = (160usize, 120usize);
+    let mut out = format!("YUV4MPEG2 W{w} H{h} F10:1 Ip A1:1 C420jpeg\n").into_bytes();
+    for frame in 0..3u8 {
+        out.extend_from_slice(b"FRAME\n");
+        out.extend((0..w * h).map(|i| ((i % w) * 255 / w) as u8 ^ (frame * 40)));
+        out.extend(std::iter::repeat_n(128u8, 2 * (w / 2) * (h / 2)));
+    }
+    assert!(out.len() < 200 * 1024);
+    std::fs::write(&path, out).unwrap();
+    path
+}
+
+/// What the page did during the call.
+struct Seen {
+    probe: Value,
+    /// What the fake realtime peer received from the page.
+    received: Vec<Value>,
+}
+
+/// Runs the scripted call against the droid's page, or `None` when there
+/// is no browser here (outside CI).
+fn voice_call(test: &str, camera: bool) -> Option<Seen> {
+    let exe = browser::find_or_skip(test)?;
+    let th = home_with_droid(camera);
+    let h = th.path();
+    let _daemon = start_daemon(h);
+    wait_for(Duration::from_secs(30), "the droid", || (state(h) == "idle").then_some(()));
+
+    let o = run(h, &["--no-ephemeral", "devices", "control", "agent/assistant", "assistant-session", "start-session", "--body", "{}"]);
+    assert!(o.status.success(), "{}", text(&o));
+
+    let url = std::fs::read_to_string(th.home.instance_data_dir("agent").join("avatar-url")).unwrap();
+    let extra: Vec<OsString> = vec![
+        format!("--use-file-for-fake-audio-capture={}", microphone(h).display()).into(),
+        format!("--use-file-for-fake-video-capture={}", camera_file(h).display()).into(),
+    ];
+    let browser = Browser::launch(&exe, &h.join("browser-profile"), &h.join("browser.log"), &extra);
+    let mut page = browser.page();
+    page.open_with(PROBE, url.trim()).unwrap();
+
+    // The script ends with the second reply's audio stopping.
+    let probe = wait_for(Duration::from_secs(60), "the scripted call to end", || {
+        let p = page.eval("window.__probe || null").ok()?;
+        let ended = p["events"].as_array()?.iter().any(|e| e["type"] == "output_audio_buffer.stopped");
+        ended.then_some(p)
+    });
+    // Back to listening once the droid stops talking.
+    wait_for(Duration::from_secs(10), "the droid to listen again", || (state(h) == "listening").then_some(()));
+    let probe = page.eval("window.__probe").unwrap_or(probe);
+    let received = std::fs::read_to_string(th.home.instance_data_dir("agent").join("codex").join(realtime::RECEIVED_FILE))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    drop(page);
+    drop(browser);
+    Some(Seen { probe, received })
+}
+
+/// When the page received the first event of `kind` (ms, page clock).
+fn event_at(p: &Value, kind: &str) -> f64 {
+    p["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["type"] == kind)
+        .and_then(|e| e["at"].as_f64())
+        .unwrap_or_else(|| panic!("no {kind} in {p}"))
+}
+
+/// The subtitles and the speaking flag: in order, on time, and the cut
+/// reply's later lines never.
+fn check_subtitles_and_barge_in(p: &Value) {
+    let shown: Vec<(f64, &str)> = p["subtitles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|s| Some((s["at"].as_f64()?, s["text"].as_str()?)))
+        .filter(|(_, t)| !t.is_empty())
+        .collect();
+    let lines: Vec<&str> = shown.iter().map(|(_, t)| *t).collect();
+    assert_eq!(lines, [script::FIRST, script::SECOND, script::NEXT], "subtitles: {p}");
+
+    // Each line when its words are heard: the first as the audio starts,
+    // the second 29 characters (1.94 s) of speech later.
+    let started = event_at(p, "output_audio_buffer.started");
+    let (first, second) = (shown[0].0, shown[1].0);
+    assert!((started..started + 500.0).contains(&first), "first line at {first}, audio from {started}");
+    let gap = second - first;
+    let expect = 29.0 * SAY_MS_PER_CHAR;
+    assert!((expect - 300.0..expect + 600.0).contains(&gap), "second line {gap} ms after the first, expected about {expect}");
+
+    // The barge-in: the page says the voice stopped right away.
+    let barge_in = event_at(p, "input_audio_buffer.speech_started");
+    let speaking: Vec<(f64, bool)> =
+        p["speaking"].as_array().unwrap().iter().map(|s| (s["at"].as_f64().unwrap(), s["on"].as_bool().unwrap())).collect();
+    let stop = speaking.iter().find(|(at, on)| !on && *at >= barge_in - 1.0).unwrap_or_else(|| panic!("no stop after the barge-in: {p}"));
+    assert!(stop.0 - barge_in < 200.0, "speaking stopped {} ms after the barge-in", stop.0 - barge_in);
+    assert!(speaking.iter().any(|(at, on)| *on && *at < barge_in), "speaking never started: {p}");
+
+    // And the worker leaves `speaking` before the next reply starts.
+    let next = p["events"].as_array().unwrap().iter().filter(|e| e["type"] == "output_audio_buffer.started").nth(1).unwrap()["at"]
+        .as_f64()
+        .unwrap();
+    let frames: Vec<(f64, &str)> =
+        p["frames"].as_array().unwrap().iter().filter_map(|f| Some((f["at"].as_f64()?, f["state"].as_str()?))).collect();
+    assert!(frames.iter().any(|(_, s)| *s == "speaking"), "the worker never showed speaking: {p}");
+    assert!(frames.iter().any(|(at, s)| *s == "listening" && (barge_in..next).contains(at)), "still speaking after the barge-in: {p}");
+}
+
+fn images(received: &[Value]) -> Vec<String> {
+    received
+        .iter()
+        .filter(|m| m["type"] == "conversation.item.create")
+        .flat_map(|m| m["item"]["content"].as_array().cloned().unwrap_or_default())
+        .filter(|c| c["type"] == "input_image")
+        .map(|c| c["image_url"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+#[test]
+fn subtitles_barge_in_and_a_camera_frame() {
+    let Some(seen) = voice_call("subtitles_barge_in_and_a_camera_frame", true) else { return };
+    check_subtitles_and_barge_in(&seen.probe);
+
+    // The camera was asked for, with the microphone.
+    let media = seen.probe["media"].as_array().unwrap();
+    assert!(media.first().is_some_and(|c| c["video"].is_object() && c["audio"].is_object()), "{media:?}");
+
+    // One frame, when the user started speaking: a JPEG of at most 640 px.
+    let frames = images(&seen.received);
+    assert_eq!(frames.len(), 1, "frames sent: {}", frames.len());
+    let data = frames[0].strip_prefix("data:image/jpeg;base64,").expect("a JPEG data URL");
+    let jpeg = base64::engine::general_purpose::STANDARD.decode(data).unwrap();
+    assert_eq!(&jpeg[..3], [0xFF, 0xD8, 0xFF], "not a JPEG");
+    let (w, h) = jpeg_size(&jpeg).expect("a JPEG frame header");
+    assert!(w > 0 && h > 0 && w.max(h) <= 640, "{w}x{h}");
+}
+
+#[test]
+fn subtitles_and_barge_in_without_the_camera() {
+    let Some(seen) = voice_call("subtitles_and_barge_in_without_the_camera", false) else { return };
+    check_subtitles_and_barge_in(&seen.probe);
+    let media = seen.probe["media"].as_array().unwrap();
+    assert!(!media.is_empty() && media.iter().all(|c| c.get("video").is_none_or(|v| v == &json!(false))), "video asked for: {media:?}");
+    assert!(images(&seen.received).is_empty(), "a frame was sent with the camera off");
+}
+
+/// The width and height in a JPEG's first start-of-frame segment.
+fn jpeg_size(b: &[u8]) -> Option<(u16, u16)> {
+    let mut i = 2;
+    while i + 9 < b.len() {
+        if b[i] != 0xFF {
+            return None;
+        }
+        let marker = b[i + 1];
+        let len = usize::from(u16::from_be_bytes([b[i + 2], b[i + 3]]));
+        if matches!(marker, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF) {
+            return Some((u16::from_be_bytes([b[i + 7], b[i + 8]]), u16::from_be_bytes([b[i + 5], b[i + 6]])));
+        }
+        i += 2 + len;
+    }
+    None
+}

@@ -52,6 +52,10 @@ tempfile = "3"
 ed25519-dalek = "2"
 base64 = "0.22"
 getrandom = "0.4"
+# WebRTC (ICE, DTLS, SRTP, SCTP data channels) as a sans-IO state machine:
+# the RTC receiver plugin, and the test kit's fake realtime peer. Pure-Rust
+# crypto: no OpenSSL and no aws-lc C build.
+str0m = { version = "0.25", default-features = false, features = ["rust-crypto"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

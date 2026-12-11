@@ -1,0 +1,49 @@
+/* The droid's subtitles: what it says during a voice call, in time with its
+   voice (captions.js). Echo's caption strip: fixed at the bottom, centred,
+   as wide as its text; one line of at most two rows at a time. Built on the
+   Port OS tokens (/tokens.css) and the page's own droid surface
+   (avatar.css); the fallbacks are the same values. avatar.js sets the type
+   smaller, down to 20px, for a line that needs more than two rows. */
+#subtitle {
+  position: fixed;
+  left: var(--space-6, 24px);
+  right: var(--space-6, 24px);
+  bottom: var(--space-4, 16px);
+  z-index: 2;
+  box-sizing: border-box;
+  width: fit-content;
+  max-width: calc(100vw - 2 * var(--space-6, 24px));
+  margin-inline: auto;
+  padding: var(--space-2, 8px) var(--space-5, 20px);
+  border-radius: var(--radius-2xl, 16px);
+  background: var(--droid-surface, rgb(9 9 11 / 0.8));
+  color: var(--droid-text, #fafafa);
+  font-family: var(--font-sans, Manrope, system-ui, sans-serif);
+  font-size: 30px;
+  font-weight: 600;
+  line-height: 1.3;
+  text-align: center;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 150ms ease-out;
+}
+
+#subtitle:empty {
+  visibility: hidden;
+}
+
+#subtitle.shown {
+  opacity: 1;
+}
+
+/* The sign-in card covers the face: no subtitles over it. */
+body.login #subtitle {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #subtitle {
+    transition: none;
+  }
+}

@@ -64,6 +64,9 @@ pub struct Settings {
     pub session_idle: Duration,
     /// Safeguards off: Codex runs with full access and no approvals.
     pub unattended: bool,
+    /// The voice call also opens the camera and shows the realtime model a
+    /// frame when the user starts speaking. Off by default.
+    pub camera: bool,
 }
 
 fn text(config: &Value, key: &str) -> Option<String> {
@@ -131,6 +134,7 @@ impl Settings {
             vrm: path(config, "vrm"),
             session_idle: Duration::from_secs(idle),
             unattended: config.get("unattended").and_then(Value::as_bool).unwrap_or(true),
+            camera: config.get("camera").and_then(Value::as_bool).unwrap_or(false),
         })
     }
 }
@@ -153,6 +157,8 @@ mod tests {
         assert_eq!(s.avatar, AvatarMode::Window);
         assert_eq!(s.session_idle, Duration::from_secs(30));
         assert!(s.unattended);
+        assert!(!s.camera);
+        assert!(Settings::from_config(&json!({"wake_engine": "off", "camera": true})).unwrap().camera);
         assert!((s.wake_threshold - 0.5).abs() < f32::EPSILON);
     }
 

@@ -27,6 +27,9 @@ tempfile.workspace = true
 tokio-tungstenite.workspace = true
 futures-util.workspace = true
 base64.workspace = true
+# The fake realtime peer (`realtime`): the RTC receiver's WebRTC stack, so
+# not a new dependency.
+str0m.workspace = true
 
 [dev-dependencies]
 portos-jsonrpc.workspace = true

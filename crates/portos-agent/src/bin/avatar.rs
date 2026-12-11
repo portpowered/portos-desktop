@@ -1,8 +1,10 @@
-//! `portos-avatar <url> [--data <dir>]`: the droid's window. A small,
+//! `portos-avatar <url> [--data <dir>] [--camera]`: the droid's window. A small,
 //! frameless, transparent, always-on-top native webview (`WebView2` on
 //! Windows, `WKWebView` on macOS) that shows the avatar page the agent worker
 //! serves on loopback. The page holds the voice call, so the webview grants
 //! the microphone and autoplay without asking: it only ever loads that page.
+//! It grants the camera too, but only with `--camera` (the agent's `camera`
+//! setting); without it the camera is denied.
 //! The window is moved by the thin strip at its top; closing it (or the
 //! worker going away) ends it.
 
@@ -12,16 +14,19 @@ use std::process::ExitCode;
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     let Some(url) = args.next() else {
-        eprintln!("usage: portos-avatar <url> [--data <dir>]");
+        eprintln!("usage: portos-avatar <url> [--data <dir>] [--camera]");
         return ExitCode::from(2);
     };
     let mut data = None;
+    let mut camera = false;
     while let Some(a) = args.next() {
         if a == "--data" {
             data = args.next().map(std::path::PathBuf::from);
+        } else if a == "--camera" {
+            camera = true;
         }
     }
-    match window::run(&url, data) {
+    match window::run(&url, data, camera) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("portos-avatar: {e}");
@@ -62,7 +67,7 @@ window.addEventListener("DOMContentLoaded", () => {
         Show,
     }
 
-    pub fn run(url: &str, data: Option<PathBuf>) -> Result<(), String> {
+    pub fn run(url: &str, data: Option<PathBuf>, camera: bool) -> Result<(), String> {
         let origin = page_origin(url).ok_or("the URL must be a loopback http URL")?;
         let event_loop = EventLoopBuilder::<User>::with_user_event().build();
         let proxy = event_loop.create_proxy();
@@ -91,8 +96,9 @@ window.addEventListener("DOMContentLoaded", () => {
             })
             // Only the droid's own page: no navigating away.
             .with_navigation_handler(move |to| to.starts_with(&origin))
-            .with_permission_handler(|kind| match kind {
+            .with_permission_handler(move |kind| match kind {
                 PermissionKind::Microphone | PermissionKind::Autoplay => PermissionResponse::Allow,
+                PermissionKind::Camera if camera => PermissionResponse::Allow,
                 _ => PermissionResponse::Deny,
             });
         #[cfg(windows)]
