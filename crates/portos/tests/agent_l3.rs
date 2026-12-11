@@ -468,17 +468,25 @@ fn until(
 }
 
 /// The droid's words so far in the call's events (GPT-Live's pieces, or
-/// the Realtime API's deltas).
+/// the Realtime API's deltas). Replies are kept apart: a reply cut off
+/// mid-word ("Stopping now") is not run into the next ("Four.").
 fn droid_words(log: &[Value]) -> String {
-    log.iter()
-        .filter(|e| {
-            matches!(
-                e["type"].as_str(),
-                Some("output_transcript.added" | "response.output_audio_transcript.delta" | "response.audio_transcript.delta")
-            )
-        })
-        .filter_map(|e| e["text"].as_str())
-        .collect()
+    let mut words = String::new();
+    let mut reply = None;
+    for e in log.iter().filter(|e| {
+        matches!(
+            e["type"].as_str(),
+            Some("output_transcript.added" | "response.output_audio_transcript.delta" | "response.audio_transcript.delta")
+        )
+    }) {
+        let Some(text) = e["text"].as_str() else { continue };
+        if reply.is_some_and(|r| r != &e["id"]) {
+            words.push(' ');
+        }
+        reply = Some(&e["id"]);
+        words.push_str(text);
+    }
+    words
 }
 
 fn has_number(text: &str, words: &[&str]) -> bool {
