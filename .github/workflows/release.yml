@@ -124,8 +124,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.9"
-      # The job is named `package` like ci.yml's main-only release build, so
-      # this restores its cache.
+      # The job is named `package` like release-cache.yml's, so this
+      # restores its cache.
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: false
