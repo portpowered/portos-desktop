@@ -40,6 +40,27 @@ pub struct CodexInfo {
     pub path: PathBuf,
     /// `codex --version`'s version, when it ran.
     pub version: Option<String>,
+    /// With `voice = "realtime"`: whether [`CODE_MODE_HOST`] is beside this
+    /// Codex. The patched Codex runs code mode, which the droid's brain
+    /// tools use, through it, and fails at run time without it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code_mode_host: Option<bool>,
+}
+
+/// The program the patched Codex (Echo's patch 0005) needs beside it for
+/// code mode, without the platform's executable suffix.
+pub const CODE_MODE_HOST: &str = "codex-code-mode-host";
+
+/// [`CODE_MODE_HOST`]'s file name on this platform
+/// (`codex-code-mode-host.exe` on Windows).
+#[must_use]
+pub fn code_mode_host_file() -> String {
+    format!("{CODE_MODE_HOST}{}", std::env::consts::EXE_SUFFIX)
+}
+
+/// Whether [`code_mode_host_file`] is a file in `codex`'s folder.
+fn has_code_mode_host(codex: &Path) -> bool {
+    codex.parent().is_some_and(|dir| dir.join(code_mode_host_file()).is_file())
 }
 
 /// Whether `voice = "realtime"` works with this Codex, from the droid's
@@ -146,13 +167,16 @@ fn on_path(names: &[&str]) -> Option<PathBuf> {
 }
 
 /// Runs the checks. Runs `codex --version`, nothing else: whether
-/// `voice = "realtime"` works comes from the droid's last call. A plugin
-/// release that may not load makes the droid not ready.
+/// `voice = "realtime"` works comes from the droid's last call, and with it
+/// whether [`CODE_MODE_HOST`] is beside Codex is checked (advice, like a
+/// refused realtime call, not a reason to be not ready). A plugin release
+/// that may not load makes the droid not ready.
 #[must_use]
 pub fn run(input: &DoctorInput) -> Doctor {
     let codex = find_codex(input.codex_path.as_deref(), input.beside.as_deref()).filter(|p| p.is_file()).map(|path| {
         let version = version_of(&path).as_deref().and_then(parse_version);
-        CodexInfo { path, version }
+        let code_mode_host = input.realtime.then(|| has_code_mode_host(&path));
+        CodexInfo { path, version, code_mode_host }
     });
     let realtime = input.realtime.then(|| realtime_check(input.data.as_deref(), codex.as_ref().map(|c| c.path.as_path())));
     let claude = on_path(if cfg!(windows) { &["claude.exe", "claude.cmd"] } else { &["claude"] });
@@ -171,6 +195,14 @@ pub fn run(input: &DoctorInput) -> Doctor {
     }
     if realtime.as_ref().is_some_and(|r| r.state == "refused") {
         advice.push("This Codex refused `voice = \"realtime\"`: set `voice = \"live\"`, or install Echo's patched Codex".to_owned());
+    }
+    if let Some(c) = codex.as_ref().filter(|c| c.code_mode_host == Some(false)) {
+        let dir = c.path.parent().map_or_else(|| c.path.display().to_string(), |d| d.display().to_string());
+        advice.push(format!(
+            "{} is not beside this Codex, and code mode (the droid's brain tools) fails without it: copy it from the same patched \
+             Codex build (Echo's patch 0005) into {dir}, or set `voice = \"live\"`",
+            code_mode_host_file()
+        ));
     }
     if !input.instance {
         advice.push("Run `portos agent setup` to add the droid".to_owned());
@@ -222,6 +254,43 @@ mod tests {
         assert!(!d.ready);
         assert_eq!(d.codex, None);
         assert_eq!(d.advice[0], INSTALL_CODEX);
+    }
+
+    #[test]
+    fn realtime_needs_the_code_mode_host_beside_codex() {
+        let dir = tempfile::tempdir().unwrap();
+        let codex = dir.path().join(format!("codex{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(&codex, "a codex").unwrap();
+        let input = |realtime| DoctorInput {
+            codex_path: Some(codex.clone()),
+            beside: None,
+            instance: true,
+            plugin: None,
+            realtime,
+            data: Some(dir.path().to_owned()),
+        };
+        let about_host = |d: &Doctor| d.advice.iter().any(|a| a.contains(CODE_MODE_HOST));
+
+        // Without it: reported, with advice, as a refused call is.
+        let d = run(&input(true));
+        assert_eq!(d.codex.as_ref().unwrap().code_mode_host, Some(false));
+        let advice = d.advice.iter().find(|a| a.contains(CODE_MODE_HOST)).unwrap();
+        assert!(advice.starts_with(&format!("{} is not beside this Codex", code_mode_host_file())), "{advice}");
+        assert!(advice.contains(&dir.path().display().to_string()) && advice.contains("voice = \"live\""), "{advice}");
+        let json = serde_json::to_value(&d).unwrap();
+        assert_eq!(json["codex"]["code_mode_host"], false, "{json}");
+
+        // `voice = "live"`: not checked, not reported.
+        let d = run(&input(false));
+        assert_eq!(d.codex.as_ref().unwrap().code_mode_host, None);
+        assert!(!about_host(&d), "{:?}", d.advice);
+        assert!(serde_json::to_value(&d).unwrap()["codex"].get("code_mode_host").is_none());
+
+        // With it beside Codex: no advice.
+        std::fs::write(dir.path().join(code_mode_host_file()), "a host").unwrap();
+        let d = run(&input(true));
+        assert_eq!(d.codex.as_ref().unwrap().code_mode_host, Some(true));
+        assert!(!about_host(&d), "{:?}", d.advice);
     }
 
     #[test]

@@ -158,6 +158,14 @@ fn print_doctor(d: &doctor::Doctor, out: Out) {
             _ => println!("Realtime: unknown until a realtime call is tried"),
         }
     }
+    if let Some(host) = d.codex.as_ref().and_then(|c| c.code_mode_host) {
+        let file = doctor::code_mode_host_file();
+        if host {
+            println!("Code mode: {file} beside Codex");
+        } else {
+            println!("Code mode: missing ({file} is not beside Codex; the droid's brain tools fail without it)");
+        }
+    }
     for a in &d.advice {
         println!("- {a}");
     }

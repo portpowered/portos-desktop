@@ -325,6 +325,9 @@ fn agent_setup_and_doctor() {
     assert_eq!(v["codex"]["version"], "0.0.0-portos");
     assert_eq!(v["instance"], true);
     assert!(v.get("realtime").is_none(), "{v}");
+    // On `live` the stock Codex has what it needs: no code mode host check.
+    assert!(v["codex"].get("code_mode_host").is_none(), "{v}");
+    assert!(!v["advice"].to_string().contains(portos_agent::doctor::CODE_MODE_HOST), "{v}");
 
     // With `voice = "realtime"`, whether it works is unknown until a call
     // with this Codex; a call it refused makes it `refused`, with advice.
@@ -353,15 +356,24 @@ voice = \"realtime\"
         assert!(o.status.success(), "{}", text(&o));
         serde_json::from_slice::<Value>(&o.stdout).unwrap()
     };
-    assert_eq!(doctor()["realtime"], json!({"state": "unknown"}));
+    let v = doctor();
+    assert_eq!(v["realtime"], json!({"state": "unknown"}));
+    // The fake Codex has no code mode host beside it: reported, with
+    // advice, and (like a refused call) not a failure.
+    assert_eq!(v["codex"]["code_mode_host"], false, "{v}");
+    assert_eq!(v["ready"], true, "{v}");
+    let host = portos_agent::doctor::code_mode_host_file();
+    assert!(v["advice"].to_string().contains(&format!("{host} is not beside this Codex")), "{v}");
     let data = th.home.instance_data_dir("agent");
     std::fs::create_dir_all(&data).unwrap();
     portos_agent::doctor::record_realtime(&data, &fake, Some("invalid request: AVAS realtime calls require realtime v1 or v3".into()));
     let v = doctor();
     assert_eq!(v["realtime"]["state"], "refused", "{v}");
-    assert!(v["advice"].to_string().contains("voice = \\\"live\\\""), "{v}");
+    assert!(v["advice"].to_string().contains("refused `voice = \\\"realtime\\\"`: set `voice = \\\"live\\\"`"), "{v}");
     let o = portos(h).args(["agent", "doctor"]).env("PATH", "").output().unwrap();
-    assert!(String::from_utf8_lossy(&o.stdout).contains("Realtime: refused by this Codex (invalid request: AVAS"), "{}", text(&o));
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    assert!(stdout.contains("Realtime: refused by this Codex (invalid request: AVAS"), "{}", text(&o));
+    assert!(stdout.contains(&format!("Code mode: missing ({host} is not beside Codex")), "{}", text(&o));
     portos_agent::doctor::record_realtime(&data, &fake, None);
     assert_eq!(doctor()["realtime"], json!({"state": "works"}));
 
