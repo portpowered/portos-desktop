@@ -1,0 +1,45 @@
+# Records a release job's gate results (scripts/release.py manifest reads
+# them) and uploads them, with the job's release files when it has some.
+name: release gates
+description: Write gates/<file>.json and upload it as the release-<file> artifact.
+inputs:
+  file:
+    description: The result file's name, without .json; also names the artifact.
+    required: true
+  target:
+    description: The release target, such as windows-x64.
+    required: true
+  gates:
+    description: 'JSON object of gate name to step outcome, such as {"package": "success"}.'
+    required: true
+  dist:
+    description: Also upload dist/, the job's release files.
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        FILE: ${{ inputs.file }}
+        TARGET: ${{ inputs.target }}
+        GATES: ${{ inputs.gates }}
+      run: |
+        mkdir -p gates
+        python - <<'PY'
+        import json, os
+        # A step that did not run (skipped or cancelled) is a skip, which
+        # the manifest treats as a failure.
+        status = {"success": "pass", "failure": "fail"}
+        gates = {name: status.get(outcome, "skip") for name, outcome in json.loads(os.environ["GATES"]).items()}
+        target = os.environ["TARGET"]
+        with open(f"gates/{os.environ['FILE']}.json", "w") as f:
+            json.dump({"target": target, "gates": gates}, f)
+        print(target, gates)
+        PY
+    - uses: actions/upload-artifact@v4
+      with:
+        name: release-${{ inputs.file }}
+        path: |
+          gates/
+          ${{ inputs.dist == 'true' && 'dist/' || '' }}
+        if-no-files-found: warn

@@ -11,6 +11,14 @@ name: release
 on:
   push:
     tags: ["v*"]
+  # A dry run of the whole workflow when it or the release scripts change:
+  # every step except the draft release, against the workspace version.
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - scripts/release.py
+      - scripts/package*.py
+      - scripts/sbom.py
 
 permissions:
   contents: read
@@ -19,21 +27,41 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
+# Budget: the run finishes in under 10 minutes. Each target's tests and its
+# release build run as two jobs side by side, and the tests reuse the
+# compiled dependencies that ci.yml saves on main (same cache key, same
+# flags, same environment).
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  RUST_BACKTRACE: 1
 
 jobs:
   check:
     name: tag and changelog
     runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
-      - run: python3 scripts/release.py check-tag "${{ github.ref_name }}"
+      - id: tag
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            tag="$GITHUB_REF_NAME"
+          else
+            tag="v$(python3 -c 'import sys; sys.path.insert(0, "scripts"); import release; print(release.workspace_version(release.REPO / "Cargo.toml"))')"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - run: python3 scripts/release.py check-tag "${{ steps.tag.outputs.tag }}"
 
-  build:
-    name: build (${{ matrix.os }})
+  # The rust-tests and python-tests gates: the same steps as ci.yml's test
+  # job, on the tagged commit. A failure is recorded, not hidden, and fails
+  # the manifest step in the draft job.
+  test:
+    name: test (${{ matrix.os }})
     needs: check
+    timeout-minutes: 12
     strategy:
       fail-fast: false
       matrix:
@@ -45,25 +73,62 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.9"
+      # The job is named `test` like ci.yml's, so this restores main's cache.
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
       - id: target
         shell: bash
         run: echo "name=$(python -c 'import sys; sys.path.insert(0, "scripts"); import package; print(package.host_platform())')" >> "$GITHUB_OUTPUT"
-      # Gates run on the tagged commit; a failure is recorded, not hidden,
-      # and fails the manifest step below.
-      - run: cargo build --workspace --locked
+      - run: cargo build --workspace --all-targets --locked
+        timeout-minutes: 9
       - id: rust
         continue-on-error: true
-        run: cargo test --workspace --locked
+        shell: bash
+        run: |
+          cargo nextest run --workspace --locked --no-fail-fast --profile ci
+          cargo test --workspace --locked --doc
+        timeout-minutes: 8
       - id: python
         continue-on-error: true
         shell: bash
         run: |
           python -m unittest discover -s sdk/python/tests -v
-          python -m unittest discover -s tests/python -v
+          python tests/python/parallel.py --timeout 240
+        timeout-minutes: 7
+      - if: always()
+        uses: ./.github/actions/gates
+        with:
+          file: ${{ steps.target.outputs.name }}-tests
+          target: ${{ steps.target.outputs.name }}
+          gates: '{"rust-tests": "${{ steps.rust.outcome }}", "python-tests": "${{ steps.python.outcome }}"}'
+
+  # The package gate and the release files, built side by side with the
+  # tests from the same commit.
+  package:
+    name: package (${{ matrix.os }})
+    needs: check
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.9"
+      - id: target
+        shell: bash
+        run: echo "name=$(python -c 'import sys; sys.path.insert(0, "scripts"); import package; print(package.host_platform())')" >> "$GITHUB_OUTPUT"
       - id: package
         continue-on-error: true
         shell: bash
+        timeout-minutes: 10
         env:
           # The .deb is stable-channel only (release plan §6) and needs a
           # real maintainer; set this repository variable to build it.
@@ -87,37 +152,18 @@ jobs:
           python scripts/sbom.py --out dist
           python scripts/package.py --verify dist
       - if: always()
-        shell: bash
-        env:
-          TARGET: ${{ steps.target.outputs.name }}
-          RUST: ${{ steps.rust.outcome }}
-          PYTHON: ${{ steps.python.outcome }}
-          PACKAGE: ${{ steps.package.outcome }}
-        run: |
-          mkdir -p gates
-          python - <<'EOF'
-          import json, os
-          status = {"success": "pass", "failure": "fail"}
-          gates = {name: status.get(os.environ[var], "skip") for name, var in
-                   [("rust-tests", "RUST"), ("python-tests", "PYTHON"), ("package", "PACKAGE")]}
-          target = os.environ["TARGET"]
-          with open(f"gates/{target}.json", "w") as f:
-              json.dump({"target": target, "gates": gates}, f)
-          print(target, gates)
-          EOF
-      - if: always()
-        uses: actions/upload-artifact@v4
+        uses: ./.github/actions/gates
         with:
-          name: release-${{ steps.target.outputs.name }}
-          path: |
-            dist/
-            gates/
-          if-no-files-found: warn
+          file: ${{ steps.target.outputs.name }}-package
+          target: ${{ steps.target.outputs.name }}
+          gates: '{"package": "${{ steps.package.outcome }}"}'
+          dist: true
 
   draft:
     name: evidence and draft release
-    needs: build
-    if: always() && needs.build.result != 'cancelled'
+    needs: [check, test, package]
+    if: always() && needs.check.result == 'success' && needs.test.result != 'cancelled' && needs.package.result != 'cancelled'
+    timeout-minutes: 5
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -130,14 +176,20 @@ jobs:
       - name: merge archives and gate results
         run: |
           mkdir -p gates
+          # upload-artifact drops the common folder: an artifact with only
+          # gates/ (a test job's) has its results at the top.
           cp in/*/gates/*.json gates/ 2>/dev/null || true
+          cp in/release-*-tests/*.json gates/ 2>/dev/null || true
           # A target without an archive is reported by the manifest step.
           sources=$(ls -d in/*/dist 2>/dev/null || true)
+          # shellcheck disable=SC2086 # one argument per directory
           if [ -n "$sources" ]; then python3 scripts/release.py collect dist $sources; fi
       # The versioned snapshot of the user docs (test plan DOC08), in
       # SHA256SUMS so the provenance covers it.
       - name: docs snapshot
-        run: python3 scripts/release.py docs-snapshot dist --version "${GITHUB_REF_NAME#v}"
+        env:
+          TAG: ${{ needs.check.outputs.tag }}
+        run: python3 scripts/release.py docs-snapshot dist --version "${TAG#v}"
       # Unsigned SLSA provenance for every file in SHA256SUMS; the manifest
       # checks that it matches them and this commit.
       - name: build provenance
@@ -159,7 +211,7 @@ jobs:
       - name: package-manager manifests
         continue-on-error: true
         env:
-          BASE: https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}
+          BASE: https://github.com/${{ github.repository }}/releases/download/${{ needs.check.outputs.tag }}
           WINGET_IDENTIFIER: ${{ vars.PORTOS_WINGET_IDENTIFIER }}
           WINGET_PUBLISHER: ${{ vars.PORTOS_WINGET_PUBLISHER }}
         run: |
@@ -180,7 +232,9 @@ jobs:
           name: evidence
           path: dist/evidence.json
           if-no-files-found: warn
+      # Only for a pushed tag: a pull request's dry run stops here.
       - name: draft pre-release
+        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
