@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use portos_jsonrpc::error_codes;
 use portos_testkit::workspace_bin;
+use serde_json::json;
 use tokio::sync::mpsc;
 
 use super::*;
@@ -73,21 +74,29 @@ async fn stopped_codex_is_reported() {
     brain.stop().await;
     let event = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.unwrap();
     assert!(matches!(event, Some(BrainEvent::Exited(_))), "{event:?}");
-    // The thread exists, so the turn is sent and may have acted.
+    // Nothing is sent to a Codex that has exited, so nothing was done.
     let e = brain.turn("hi").await.unwrap_err();
-    assert_eq!(e.code, error_codes::OUTCOME_UNKNOWN);
+    assert_eq!(reason(&e), Some("CODEX_EXITED"));
     // A new thread cannot start: nothing was sent.
     brain.new_thread().await;
     let e = brain.turn("hi").await.unwrap_err();
     assert_eq!(reason(&e), Some("CODEX_EXITED"));
 }
 
+fn note(raw: Value) -> Option<BrainEvent> {
+    brain_event(&codex_jsonrpc::decode_value::<codex_jsonrpc::Codex>(raw).unwrap())
+}
+
 #[test]
 fn transcript_and_login_notes_become_events() {
     assert_eq!(
-        brain_event("thread/realtime/transcript/done", &json!({"role": "user", "text": "hi"})),
+        note(json!({"method": "thread/realtime/transcript/done", "params": {"threadId": "t", "role": "user", "text": "hi"}})),
         Some(BrainEvent::Transcript { role: "user".into(), text: "hi".into() })
     );
-    assert_eq!(brain_event("account/login/completed", &json!({"success": false})), Some(BrainEvent::LoginCompleted { success: false }));
-    assert_eq!(brain_event("item/started", &json!({})), None);
+    assert_eq!(
+        note(json!({"method": "account/login/completed", "params": {"success": false}})),
+        Some(BrainEvent::LoginCompleted { success: false })
+    );
+    assert_eq!(note(json!({"method": "thread/realtime/closed", "params": {"threadId": "t"}})), Some(BrainEvent::CallClosed));
+    assert_eq!(note(json!({"method": "item/started", "params": {}})), None);
 }

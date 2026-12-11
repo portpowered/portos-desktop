@@ -2,28 +2,39 @@
 //! `CODEX_HOME` ([`home`]). Text turns run as Codex turns; a voice call is
 //! Codex's realtime call (GPT-Live), whose WebRTC media the avatar page
 //! holds, as Echo's bridge holds it on the Echo.
+//!
+//! The client is portos-rs's `portos-codex`, shared with Echo. Its IO is
+//! driven by its caller, so one task here owns it: it runs the droid's calls
+//! one at a time and, between them, passes Codex's notifications on as
+//! [`BrainEvent`]s and refuses Codex's requests (the droid registers no
+//! client-side tools and, unattended, gets no approval requests).
 
 pub mod home;
-mod rpc;
 
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
-use std::sync::Mutex;
 use std::time::Duration;
 
+use codex_jsonrpc::{Error, Limits, Message};
+use portos_codex::{
+    CallError, ChildLauncher, ClientError, ClientInfo, CodexChild, CodexEvent, CodexIo, EventKind, RealtimeStart, ThreadStart, TurnError,
+    client,
+};
 use portos_jsonrpc::{RpcError, error_codes};
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::{Child, Command};
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::time::Instant;
 
 use crate::settings::{Voice, typed};
-use rpc::Rpc;
 
-const START_TIMEOUT: Duration = Duration::from_secs(30);
-const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+/// Each request to Codex, and the voice call's answer, must come within this.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Agent turns can run tools for a long time (a build, a hand-off).
 const TURN_TIMEOUT: Duration = Duration::from_mins(15);
+/// The longest line read from Codex.
+const MAX_LINE: usize = 16 * 1024 * 1024;
+/// Notifications Codex may send while a request waits for its reply.
+const MAX_NOTIFICATIONS: usize = 1024;
 
 /// What Codex tells the droid between calls.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,14 +60,30 @@ pub struct Login {
 }
 
 pub struct CodexBrain {
-    rpc: Rpc,
-    child: Mutex<Option<Child>>,
-    thread: tokio::sync::Mutex<Option<String>>,
-    cwd: PathBuf,
+    cmds: mpsc::Sender<Cmd>,
+    /// Bumped by [`CodexBrain::new_thread`]: a turn still running on the old
+    /// thread is no longer waited for, so it does not hold up the next one.
+    reset: watch::Sender<u64>,
+    child: tokio::sync::Mutex<Option<CodexChild>>,
+}
+
+type Reply<T> = oneshot::Sender<Result<T, RpcError>>;
+
+enum Cmd {
+    SignedIn(Reply<bool>),
+    Login(Reply<Login>),
+    Turn(String, Reply<String>),
+    Call(String, Voice, Reply<String>),
+    EndCall(oneshot::Sender<()>),
+    NewThread,
 }
 
 fn not_found(program: &Path, why: &str) -> RpcError {
     typed(error_codes::UNAVAILABLE, "CODEX_NOT_FOUND", format!("cannot start Codex at {}: {why}", program.display()))
+}
+
+fn exited() -> RpcError {
+    typed(error_codes::UNAVAILABLE, "CODEX_EXITED", "codex app-server closed")
 }
 
 /// The user's home directory: where the droid's shell commands start.
@@ -71,24 +98,14 @@ impl CodexBrain {
         if !program.is_file() {
             return Err(not_found(program, "no such file"));
         }
-        let mut cmd = Command::new(program);
-        cmd.arg("app-server")
-            .env("CODEX_HOME", codex_home)
-            .current_dir(user_home())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        #[cfg(windows)]
-        {
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
-        let mut child = cmd.spawn().map_err(|e| not_found(program, &e.to_string()))?;
-        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-            return Err(not_found(program, "no stdio"));
-        };
-        if let Some(stderr) = child.stderr.take() {
+        let client = ClientInfo::new("portos_agent", "Port OS agent", env!("CARGO_PKG_VERSION"));
+        let launcher = ChildLauncher::new(program, client.clone()).pipe_stderr();
+        // portos-codex keeps the OS error to itself (payload-free diagnostics).
+        let mut child = launcher.spawn(codex_home, &user_home(), &[]).map_err(|_| not_found(program, "it did not start"))?;
+        let limits =
+            Limits { line_bytes: MAX_LINE, pending_requests: 128, notifications: MAX_NOTIFICATIONS, request_timeout: REQUEST_TIMEOUT };
+        let mut io = child.take_io(limits).map_err(|_| not_found(program, "no stdio"))?;
+        if let Some(stderr) = child.take_stderr() {
             tokio::spawn(async move {
                 let mut lines = BufReader::new(stderr).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
@@ -96,206 +113,268 @@ impl CodexBrain {
                 }
             });
         }
-        let (rpc, closed) = Rpc::spawn(stdout, stdin);
-        let mut notes = rpc.subscribe();
-        let tx = events.clone();
+        // Events reach the droid in order, through one task that may wait
+        // for room; the IO's owner never does.
+        let (forward, mut forwarded) = mpsc::unbounded_channel();
         tokio::spawn(async move {
-            loop {
-                match notes.recv().await {
-                    Ok((method, params)) => {
-                        // The call's lifecycle, for the daemon log; never
-                        // the params, which can name the account.
-                        if method.starts_with("thread/realtime/") && !method.contains("delta") {
-                            let role = params.get("role").and_then(Value::as_str).unwrap_or_default();
-                            eprintln!("codex note: {method} {role}");
-                        }
-                        if let Some(event) = brain_event(&method, &params) {
-                            let _ = tx.send(event).await;
-                        }
-                    }
-                    Err(broadcast::error::RecvError::Lagged(_)) => {}
-                    Err(broadcast::error::RecvError::Closed) => break,
+            while let Some(event) = forwarded.recv().await {
+                if events.send(event).await.is_err() {
+                    break;
                 }
             }
         });
-        tokio::spawn(async move {
-            let _ = closed.await;
-            let _ = events.send(BrainEvent::Exited("codex app-server closed its output".into())).await;
-        });
-        let brain = CodexBrain { rpc, child: Mutex::new(Some(child)), thread: tokio::sync::Mutex::new(None), cwd: user_home() };
-        let init = json!({
-            "clientInfo": {"name": "portos_agent", "title": "Port OS agent", "version": env!("CARGO_PKG_VERSION")},
-            "capabilities": {"experimentalApi": true}
-        });
-        brain.rpc.request("initialize", init, START_TIMEOUT).await?;
-        brain.rpc.notify("initialized", json!({})).await;
-        Ok(brain)
+        client::initialize(&mut io, &client).await.map_err(|e| client_error("initialize", e))?;
+        let (cmds, cmds_rx) = mpsc::channel(16);
+        let (reset, _) = watch::channel(0);
+        let owner = Owner { io, forward, reset: reset.clone(), thread: None, cwd: user_home(), alive: true };
+        tokio::spawn(owner.run(cmds_rx));
+        Ok(CodexBrain { cmds, reset, child: tokio::sync::Mutex::new(Some(child)) })
+    }
+
+    async fn ask<T>(&self, cmd: impl FnOnce(Reply<T>) -> Cmd) -> Result<T, RpcError> {
+        let (tx, rx) = oneshot::channel();
+        self.cmds.send(cmd(tx)).await.map_err(|_| exited())?;
+        rx.await.map_err(|_| exited())?
     }
 
     /// Whether Codex has a signed-in account.
     pub async fn signed_in(&self) -> Result<bool, RpcError> {
-        let r = self.rpc.request("account/read", json!({"refreshToken": false}), START_TIMEOUT).await?;
-        Ok(r.get("account").is_some_and(|a| !a.is_null()))
+        self.ask(Cmd::SignedIn).await
     }
 
     /// Starts a `ChatGPT` device-code sign-in; `LoginCompleted` follows.
     pub async fn login(&self) -> Result<Login, RpcError> {
-        let r = self.rpc.request("account/login/start", json!({"type": "chatgptDeviceCode"}), START_TIMEOUT).await?;
-        match (r.get("verificationUrl").and_then(Value::as_str), r.get("userCode").and_then(Value::as_str)) {
-            (Some(url), Some(code)) => Ok(Login { url: url.to_owned(), code: code.to_owned() }),
-            _ => Err(typed(error_codes::INTERNAL_ERROR, "CODEX_LOGIN_UNEXPECTED", format!("unexpected sign-in reply: {r}"))),
-        }
+        self.ask(Cmd::Login).await
     }
 
     /// Forgets the conversation: the next turn or call starts a new thread.
     pub async fn new_thread(&self) {
-        *self.thread.lock().await = None;
-    }
-
-    async fn thread(&self) -> Result<String, RpcError> {
-        let mut slot = self.thread.lock().await;
-        if let Some(id) = slot.as_ref() {
-            return Ok(id.clone());
-        }
-        let r = self.rpc.request("thread/start", json!({"ephemeral": true, "cwd": self.cwd}), START_TIMEOUT).await?;
-        let id = r
-            .pointer("/thread/id")
-            .and_then(Value::as_str)
-            .ok_or_else(|| typed(error_codes::INTERNAL_ERROR, "CODEX_THREAD_UNEXPECTED", format!("unexpected thread/start reply: {r}")))?
-            .to_owned();
-        *slot = Some(id.clone());
-        Ok(id)
+        self.reset.send_modify(|n| *n = n.wrapping_add(1));
+        let _ = self.cmds.send(Cmd::NewThread).await;
     }
 
     /// Runs one agent turn and returns its final message.
     pub async fn turn(&self, text: &str) -> Result<String, RpcError> {
-        let thread = self.thread().await?;
-        let mut notes = self.rpc.subscribe();
-        self.rpc
-            .request("turn/start", json!({"threadId": thread, "input": [{"type": "text", "text": text}]}), START_TIMEOUT)
-            .await
-            .map_err(outcome_unknown)?;
-        let wait = async {
-            let mut deltas = String::new();
-            let mut last: Option<String> = None;
-            loop {
-                let (method, params) = match notes.recv().await {
-                    Ok(note) => note,
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(broadcast::error::RecvError::Closed) => {
-                        return Err(outcome_unknown(RpcError::new(error_codes::UNAVAILABLE, "codex closed")));
-                    }
-                };
-                if params.get("threadId").and_then(Value::as_str) != Some(thread.as_str()) {
-                    continue;
-                }
-                match method.as_str() {
-                    "item/agentMessage/delta" => deltas.push_str(params.get("delta").and_then(Value::as_str).unwrap_or_default()),
-                    "item/completed" if params.pointer("/item/type").and_then(Value::as_str) == Some("agentMessage") => {
-                        last = params.pointer("/item/text").and_then(Value::as_str).map(str::to_owned);
-                    }
-                    "turn/completed" => {
-                        if params.pointer("/turn/status").and_then(Value::as_str) == Some("failed") {
-                            let why = params.pointer("/turn/error/message").and_then(Value::as_str).unwrap_or("the turn failed");
-                            return Err(typed(error_codes::OUTCOME_UNKNOWN, "TURN_FAILED", why));
-                        }
-                        return Ok(last.unwrap_or(deltas));
-                    }
-                    _ => {}
-                }
-            }
-        };
-        tokio::time::timeout(TURN_TIMEOUT, wait)
-            .await
-            .map_err(|_| typed(error_codes::OUTCOME_UNKNOWN, "TURN_TIMEOUT", "the agent turn did not finish in time"))?
+        self.ask(|tx| Cmd::Turn(text.to_owned(), tx)).await
     }
 
     /// Starts a realtime call with the page's SDP offer; returns the answer.
     pub async fn call(&self, offer: &str, voice: Voice) -> Result<String, RpcError> {
-        let thread = self.thread().await?;
-        let mut params = json!({
-            "threadId": thread,
-            "outputModality": "audio",
-            "transport": {"type": "webrtc", "sdp": offer},
-            "version": "v3",
-            "includeStartupContext": false,
-            "clientManagedHandoffs": false,
-        });
-        if voice == Voice::Realtime {
-            // The Realtime API on the Platform route: Echo's patch 0005.
-            params["version"] = json!("v2");
-            params["model"] = json!("gpt-realtime-2.1");
-            params["voice"] = json!("marin");
-            params["reasoningEffort"] = json!("low");
-        }
-        let mut notes = self.rpc.subscribe();
-        self.rpc.request("thread/realtime/start", params, CALL_TIMEOUT).await?;
-        let wait = async {
-            loop {
-                let (method, params) = match notes.recv().await {
-                    Ok(note) => note,
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(broadcast::error::RecvError::Closed) => return Err(RpcError::new(error_codes::UNAVAILABLE, "codex closed")),
-                };
-                if params.get("threadId").and_then(Value::as_str) != Some(thread.as_str()) {
-                    continue;
-                }
-                match method.as_str() {
-                    "thread/realtime/sdp" => {
-                        if let Some(sdp) = params.get("sdp").and_then(Value::as_str) {
-                            return Ok(sdp.to_owned());
-                        }
-                    }
-                    "thread/realtime/error" | "thread/realtime/closed" => {
-                        let why = params.get("message").and_then(Value::as_str).unwrap_or("the call was refused");
-                        return Err(typed(error_codes::UNAVAILABLE, "CALL_FAILED", why));
-                    }
-                    _ => {}
-                }
-            }
-        };
-        tokio::time::timeout(CALL_TIMEOUT, wait)
-            .await
-            .map_err(|_| typed(error_codes::TIMEOUT, "CALL_TIMEOUT", "Codex did not answer the call in time"))?
+        self.ask(|tx| Cmd::Call(offer.to_owned(), voice, tx)).await
     }
 
     /// Ends the voice call, if one is up.
     pub async fn end_call(&self) {
-        if let Some(thread) = self.thread.lock().await.clone() {
-            let _ = self.rpc.request("thread/realtime/stop", json!({"threadId": thread}), CALL_TIMEOUT).await;
+        let (tx, rx) = oneshot::channel();
+        if self.cmds.send(Cmd::EndCall(tx)).await.is_ok() {
+            let _ = rx.await;
         }
     }
 
     /// Stops Codex.
     pub async fn stop(&self) {
-        let child = self.child.lock().ok().and_then(|mut c| c.take());
+        let child = self.child.lock().await.take();
         if let Some(mut child) = child {
-            let _ = child.start_kill();
-            let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
+            let _ = child.shutdown(Duration::from_secs(5)).await;
         }
     }
 }
 
-/// A sent turn that failed may still have acted.
-fn outcome_unknown(e: RpcError) -> RpcError {
-    if e.code == error_codes::UNAVAILABLE || e.code == error_codes::TIMEOUT {
-        typed(error_codes::OUTCOME_UNKNOWN, "CODEX_LOST", format!("{}; the agent may or may not have acted", e.message))
-    } else {
-        e
+/// The task that owns Codex's IO.
+struct Owner {
+    io: CodexIo,
+    forward: mpsc::UnboundedSender<BrainEvent>,
+    reset: watch::Sender<u64>,
+    thread: Option<String>,
+    cwd: PathBuf,
+    /// Codex's output is still open.
+    alive: bool,
+}
+
+impl Owner {
+    async fn run(mut self, mut cmds: mpsc::Receiver<Cmd>) {
+        loop {
+            tokio::select! {
+                cmd = cmds.recv() => match cmd {
+                    Some(cmd) => self.command(cmd).await,
+                    None => break,
+                },
+                message = self.io.next_event(), if self.alive => {
+                    if let Ok(message) = message {
+                        aside(&self.forward, &mut self.io, message);
+                    } else {
+                        self.alive = false;
+                        let _ = self.forward.send(BrainEvent::Exited("codex app-server closed its output".into()));
+                    }
+                }
+            }
+        }
+    }
+
+    async fn command(&mut self, cmd: Cmd) {
+        match cmd {
+            Cmd::SignedIn(reply) => {
+                let r = client::signed_in(&mut self.io).await.map_err(|e| client_error("account/read", e));
+                let _ = reply.send(r);
+            }
+            Cmd::Login(reply) => {
+                let r = client::start_device_login(&mut self.io).await;
+                let _ = reply.send(match r {
+                    Ok(login) => Ok(Login { url: login.url, code: login.code.expose().clone() }),
+                    Err(ClientError::Unexpected) => {
+                        Err(typed(error_codes::INTERNAL_ERROR, "CODEX_LOGIN_UNEXPECTED", "unexpected sign-in reply"))
+                    }
+                    Err(e) => Err(client_error("account/login/start", e)),
+                });
+            }
+            Cmd::Turn(text, reply) => {
+                let r = match self.thread().await {
+                    Ok(thread) => self.turn(&thread, &text).await,
+                    Err(e) => Err(e),
+                };
+                let _ = reply.send(r);
+            }
+            Cmd::Call(offer, voice, reply) => {
+                let r = match self.thread().await {
+                    Ok(thread) => self.call(&thread, &offer, voice).await,
+                    Err(e) => Err(e),
+                };
+                let _ = reply.send(r);
+            }
+            Cmd::EndCall(reply) => {
+                if let Some(thread) = &self.thread {
+                    let _ = client::stop_call(&mut self.io, thread).await;
+                }
+                let _ = reply.send(());
+            }
+            Cmd::NewThread => self.thread = None,
+        }
+    }
+
+    async fn thread(&mut self) -> Result<String, RpcError> {
+        if let Some(id) = &self.thread {
+            return Ok(id.clone());
+        }
+        let id = match client::start_thread(&mut self.io, &ThreadStart::ephemeral().in_dir(&self.cwd)).await {
+            Ok(started) => started.thread.id,
+            Err(ClientError::Unexpected) => {
+                return Err(typed(error_codes::INTERNAL_ERROR, "CODEX_THREAD_UNEXPECTED", "unexpected thread/start reply"));
+            }
+            Err(e) => return Err(client_error("thread/start", e)),
+        };
+        self.thread = Some(id.clone());
+        Ok(id)
+    }
+
+    async fn turn(&mut self, thread: &str, text: &str) -> Result<String, RpcError> {
+        let mut reset = self.reset.subscribe();
+        let started = Instant::now();
+        let forward = self.forward.clone();
+        let turn = client::run_turn(&mut self.io, thread, text, TURN_TIMEOUT, |io, message| aside(&forward, io, message));
+        tokio::select! {
+            r = turn => r.map_err(|e| turn_error(e, started.elapsed())),
+            // The conversation was reset: Codex finishes the turn on its own,
+            // as it did when each call had its own task, and nobody waits for
+            // it, so the next turn or call is not held up. (Should this
+            // happen before `turn/start` is answered, its id stays admitted.)
+            _ = reset.changed() => Err(typed(
+                error_codes::OUTCOME_UNKNOWN,
+                "CODEX_LOST",
+                "the conversation was reset during the turn; the agent may or may not have acted",
+            )),
+        }
+    }
+
+    async fn call(&mut self, thread: &str, offer: &str, voice: Voice) -> Result<String, RpcError> {
+        let start = if voice == Voice::Realtime {
+            // The Realtime API on the Platform route: Echo's patch 0005.
+            RealtimeStart::realtime(thread, offer, "gpt-realtime-2.1", "marin", "low")
+        } else {
+            RealtimeStart::new(thread, offer)
+        };
+        let forward = self.forward.clone();
+        let r = client::start_call(&mut self.io, &start, REQUEST_TIMEOUT, |io, message| aside(&forward, io, message)).await;
+        if r.is_ok() {
+            eprintln!("codex note: thread/realtime/sdp");
+        }
+        r.map_err(call_error)
     }
 }
 
-fn brain_event(method: &str, params: &Value) -> Option<BrainEvent> {
-    match method {
-        "thread/realtime/transcript/done" => Some(BrainEvent::Transcript {
-            role: params.get("role").and_then(Value::as_str).unwrap_or("assistant").to_owned(),
-            text: params.get("text").and_then(Value::as_str).unwrap_or_default().to_owned(),
-        }),
-        "thread/realtime/closed" => Some(BrainEvent::CallClosed),
-        "account/login/completed" => {
-            Some(BrainEvent::LoginCompleted { success: params.get("success").and_then(Value::as_bool) == Some(true) })
+/// A message no call is waiting for: a request is refused, a notification
+/// the droid acts on is passed on.
+fn aside(forward: &mpsc::UnboundedSender<BrainEvent>, io: &mut CodexIo, message: Message) {
+    if let Message::Notification { method, params, .. } = &message {
+        // The call's lifecycle, for the daemon log; never the params, which
+        // can name the account.
+        if method.starts_with("thread/realtime/") && !method.contains("delta") {
+            let role = params.get("role").and_then(Value::as_str).unwrap_or_default();
+            eprintln!("codex note: {method} {role}");
         }
-        _ => None,
+        if let Some(event) = brain_event(&message) {
+            let _ = forward.send(event);
+        }
+    }
+    client::refuse_requests(io, message);
+}
+
+fn brain_event(message: &Message) -> Option<BrainEvent> {
+    Some(match CodexEvent::from_message(message)?.kind {
+        EventKind::TranscriptDone { role, text, .. } => BrainEvent::Transcript { role, text },
+        EventKind::CallClosed { .. } => BrainEvent::CallClosed,
+        EventKind::LoginCompleted { success, .. } => BrainEvent::LoginCompleted { success },
+    })
+}
+
+/// A request that failed; nothing it asked for was done.
+fn rpc_error(method: &str, e: Error) -> RpcError {
+    match e {
+        Error::Disconnected => exited(),
+        Error::Deadline => typed(error_codes::TIMEOUT, "CODEX_TIMEOUT", format!("codex did not answer {method} in time")),
+        // portos-jsonrpc keeps only the code of Codex's error, not its message.
+        Error::Remote(code) | Error::RemoteTransient(code) => RpcError::new(code, format!("codex refused {method} (error {code})")),
+        // Each of these closes the connection.
+        Error::Malformed | Error::LineTooLong | Error::EventsFull => {
+            typed(error_codes::UNAVAILABLE, "CODEX_EXITED", format!("codex app-server connection closed: {e}"))
+        }
+        _ => RpcError::new(error_codes::INTERNAL_ERROR, format!("codex {method}: {e}")),
+    }
+}
+
+fn client_error(method: &str, e: ClientError) -> RpcError {
+    match e {
+        ClientError::Rpc(e) => rpc_error(method, e),
+        ClientError::Unexpected => RpcError::new(error_codes::INTERNAL_ERROR, format!("unexpected {method} reply")),
+    }
+}
+
+/// A turn that may have been sent may have acted.
+fn turn_error(e: TurnError, elapsed: Duration) -> RpcError {
+    match e {
+        TurnError::NotSent(e) | TurnError::Refused(e) => rpc_error("turn/start", e),
+        TurnError::OutcomeUnknown(Error::Deadline) if elapsed >= TURN_TIMEOUT => {
+            typed(error_codes::OUTCOME_UNKNOWN, "TURN_TIMEOUT", "the agent turn did not finish in time")
+        }
+        TurnError::OutcomeUnknown(e) => typed(
+            error_codes::OUTCOME_UNKNOWN,
+            "CODEX_LOST",
+            format!("{}; the agent may or may not have acted", rpc_error("turn/start", e).message),
+        ),
+        TurnError::Failed(why) => {
+            typed(error_codes::OUTCOME_UNKNOWN, "TURN_FAILED", why.as_ref().map_or("the turn failed", |why| why.text()))
+        }
+        TurnError::Interrupted => typed(error_codes::OUTCOME_UNKNOWN, "TURN_FAILED", "the agent turn was interrupted"),
+    }
+}
+
+fn call_error(e: CallError) -> RpcError {
+    let failed = |why: &str| typed(error_codes::UNAVAILABLE, "CALL_FAILED", if why.is_empty() { "the call was refused" } else { why });
+    match e {
+        CallError::Rpc(Error::Deadline) => typed(error_codes::TIMEOUT, "CALL_TIMEOUT", "Codex did not answer the call in time"),
+        CallError::Rpc(Error::Remote(code) | Error::RemoteTransient(code)) => failed(&format!("Codex refused the call (error {code})")),
+        CallError::Rpc(e) => rpc_error("thread/realtime/start", e),
+        CallError::Failed(why) => failed(why.text()),
+        CallError::Closed(why) => failed(why.as_ref().map_or("", |why| why.text())),
     }
 }
 

@@ -6,6 +6,10 @@ Each release also calls out every change to permissions, data retention, network
 
 ## [Unreleased]
 
+### Changed
+
+- **The droid's Codex client now comes from the shared portos-rs `portos-codex` crate.** The agent plugin starts `codex app-server` and makes its calls (sign-in, threads, turns, voice calls) through the same client as Echo, instead of a copy of its own. It is a git dependency pinned to a portos-rs commit.
+
 ## [0.2.0] - 2026-12-10
 
 ### Added
