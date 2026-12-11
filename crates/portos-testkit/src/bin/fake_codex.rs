@@ -14,7 +14,12 @@
 //!   `turn/interrupt`, which completes it as `interrupted` and appends
 //!   `interrupted <turn id>` to `CODEX_HOME/turns.log`. Any other text is
 //!   echoed. Each turn's text is appended to `CODEX_HOME/turns.log`.
-//! - A realtime start is answered with the SDP `v=0 fake-answer`.
+//! - A realtime start with a real SDP offer (the droid's page) is answered
+//!   by a fake realtime peer on loopback ([`portos_testkit::realtime`]): it
+//!   plays the barge-in script on the `oai-events` data channel and appends
+//!   what the page sends to `CODEX_HOME/realtime-received.jsonl`. Any other
+//!   offer is answered with the SDP `v=0 fake-answer`. `thread/realtime/stop`
+//!   hangs the peer up.
 //!
 //! Run as `portos-fake-codex app-server`; `--version` prints a patched
 //! (`-portos`) version.
@@ -23,6 +28,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use portos_testkit::realtime::{self, FakePeer};
 use serde_json::{Value, json};
 
 fn send(out: &mut impl Write, v: &Value) {
@@ -99,6 +105,18 @@ fn reply_to(home: &Path, text: &str) -> String {
     format!("You said: {}", text.trim())
 }
 
+/// The SDP answer to a realtime start, and the fake peer when the offer was
+/// a real one.
+fn answer_call(home: &Path, params: &Value) -> (String, Option<FakePeer>) {
+    let offer = params.pointer("/transport/sdp").and_then(Value::as_str).unwrap_or_default();
+    // GPT-Live (`v3`) or the Realtime API (`v2`): each has its own events.
+    let script = if params["version"] == "v2" { realtime::barge_in_script() } else { realtime::live_script() };
+    match FakePeer::answer(offer, script, &home.join(realtime::RECEIVED_FILE)) {
+        Ok((answer, call)) => (answer, Some(call)),
+        Err(_) => ("v=0 fake-answer".to_owned(), None),
+    }
+}
+
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("--version") {
         println!("codex-cli 0.0.0-portos");
@@ -115,6 +133,8 @@ fn main() {
     let mut turns = 0u32;
     // A "hold" turn waiting for `turn/interrupt`: its thread and id.
     let mut held: Option<(Value, String)> = None;
+    // The voice call's fake realtime peer, held until it is hung up (dropped).
+    let mut _peer: Option<FakePeer> = None;
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
         let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
@@ -187,9 +207,14 @@ fn main() {
             }
             "thread/realtime/start" => {
                 send(&mut out, &json!({"id": id, "result": {}}));
-                send(&mut out, &json!({"method": "thread/realtime/sdp", "params": {"threadId": thread, "sdp": "v=0 fake-answer"}}));
+                // One call at a time: a new one hangs the last up.
+                _peer = None;
+                let (sdp, call) = answer_call(&home, &params);
+                _peer = call;
+                send(&mut out, &json!({"method": "thread/realtime/sdp", "params": {"threadId": thread, "sdp": sdp}}));
             }
             "thread/realtime/stop" => {
+                _peer = None;
                 send(&mut out, &json!({"id": id, "result": {}}));
                 send(&mut out, &json!({"method": "thread/realtime/closed", "params": {"threadId": thread}}));
             }

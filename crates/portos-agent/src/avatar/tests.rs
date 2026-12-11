@@ -80,7 +80,9 @@ async fn serves_page_with_token() {
     for (path, kind, body) in [
         ("/", "text/html; charset=utf-8", PAGE),
         ("/avatar.js", "text/javascript; charset=utf-8", SCRIPT),
+        ("/captions.js", "text/javascript; charset=utf-8", CAPTIONS),
         ("/avatar.css", "text/css; charset=utf-8", STYLE),
+        ("/subtitles.css", "text/css; charset=utf-8", SUBTITLES),
         ("/vrm.js", "text/javascript; charset=utf-8", VRM_RUNTIME),
         ("/tokens.css", "text/css; charset=utf-8", TOKENS),
         ("/manrope.woff2", "font/woff2", FONT),
@@ -252,8 +254,10 @@ async fn events_stream_latest_frame() {
     server.publish(Frame {
         state: "setup".into(),
         caption: Some("Sign in\nplease".into()),
+        caption_spoken: false,
         login: Some(crate::codex::Login { url: "https://example.test/device".into(), code: "AB-12".into() }),
         voice: false,
+        camera: false,
         session: None,
         say: None,
         show: None,
@@ -262,12 +266,14 @@ async fn events_stream_latest_frame() {
     let first = events.frame().await;
     assert_eq!(first["state"], "setup");
     assert_eq!(first["caption"], "Sign in\nplease");
+    assert_eq!(first["caption_spoken"], false);
     assert_eq!(first["login"]["code"], "AB-12");
 
-    server.publish(Frame { state: "listening".into(), voice: true, session: Some("s1".into()), ..Frame::default() });
+    server.publish(Frame { state: "listening".into(), voice: true, camera: true, session: Some("s1".into()), ..Frame::default() });
     let next = events.frame().await;
     assert_eq!(next["state"], "listening");
     assert_eq!(next["voice"], true);
+    assert_eq!(next["camera"], true);
     assert_eq!(next["session"], "s1");
 
     // A second stream starts with the latest.

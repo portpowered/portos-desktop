@@ -7,10 +7,14 @@
 //! - [`workspace_bin`]: locates workspace binaries built by `cargo build`.
 //! - [`FakeTokenService`]: the Port OS token service over HTTP on loopback.
 //! - [`FakeGateway`]: the Port OS device gateway over WebSocket on loopback.
+//! - [`realtime`]: a fake `OpenAI` realtime WebRTC peer for the droid's page.
+//! - [`browser`]: headless Chrome or Edge, driven over the `DevTools` protocol.
 
+pub mod browser;
 mod gateway;
 mod home;
 mod mock_light;
+pub mod realtime;
 mod spawner;
 mod token_service;
 

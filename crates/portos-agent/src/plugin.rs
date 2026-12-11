@@ -95,6 +95,8 @@ struct Window {
     url: String,
     /// Whether the droid opens a window at all.
     wanted: bool,
+    /// The window may open the camera (the `camera` setting).
+    camera: bool,
     child: Option<std::process::Child>,
 }
 
@@ -116,7 +118,7 @@ impl Window {
         if !self.wanted || self.running() {
             return Ok(());
         }
-        let child = spawn_window(&self.program, &self.url).map_err(|e| {
+        let child = spawn_window(&self.program, &self.url, self.camera).map_err(|e| {
             typed(
                 error_codes::UNAVAILABLE,
                 "AVATAR_WINDOW_FAILED",
@@ -161,8 +163,13 @@ impl Droid {
             .await
             .map_err(|e| typed(error_codes::UNAVAILABLE, "AVATAR_SERVER_FAILED", format!("cannot start the avatar server: {e}")))?;
         let url = avatar.url();
-        let mut window =
-            Window { program: paths.avatar_window.clone(), url: url.clone(), wanted: settings.avatar == AvatarMode::Window, child: None };
+        let mut window = Window {
+            program: paths.avatar_window.clone(),
+            url: url.clone(),
+            wanted: settings.avatar == AvatarMode::Window,
+            camera: settings.sees(),
+            child: None,
+        };
         // A window that does not open leaves the droid running: the tray's
         // `show-avatar` tries again.
         if let Err(e) = window.open() {
@@ -252,8 +259,14 @@ fn machine_error(e: MachineError) -> RpcError {
     }
 }
 
-fn spawn_window(program: &Path, url: &str) -> std::io::Result<std::process::Child> {
-    std::process::Command::new(program).arg(url).stdin(std::process::Stdio::null()).spawn()
+/// Starts the droid's window; `camera` lets its webview open the camera.
+fn spawn_window(program: &Path, url: &str, camera: bool) -> std::io::Result<std::process::Child> {
+    let mut command = std::process::Command::new(program);
+    command.arg(url).stdin(std::process::Stdio::null());
+    if camera {
+        command.arg("--camera");
+    }
+    command.spawn()
 }
 
 enum Done {
@@ -383,6 +396,7 @@ impl Actor {
             BrainEvent::Transcript { role, text } => {
                 if role == "assistant" && !text.trim().is_empty() {
                     self.frame.caption = Some(text);
+                    self.frame.caption_spoken = true;
                 }
                 self.handle(Event::Activity);
             }
@@ -508,24 +522,28 @@ impl Actor {
                 Effect::Show(state) => {
                     if matches!(state, State::Idle | State::Thinking) {
                         self.frame.caption = None;
+                        self.frame.caption_spoken = false;
                     }
                     state.as_str().clone_into(&mut self.frame.state);
                 }
-                Effect::Caption(text) => self.frame.caption = Some(text),
-                Effect::RunTurn { session, text } => match (self.brain.clone(), done) {
-                    (Some(brain), Some(done)) => {
+                Effect::Caption(text) => {
+                    self.frame.caption = Some(text);
+                    self.frame.caption_spoken = false;
+                }
+                Effect::RunTurn { session, text } => {
+                    if let (Some(brain), Some(done)) = (self.brain.clone(), done) {
                         let done = done.clone();
                         tokio::spawn(async move {
                             let result = brain.turn(&text).await;
                             let _ = done.send(Done::Turn { session, result }).await;
                         });
-                    }
-                    _ => {
+                    } else {
                         // Not reachable: a turn needs a ready machine, and
                         // the machine is ready only with a brain.
                         self.frame.caption = Some("Codex is not available".into());
+                        self.frame.caption_spoken = false;
                     }
-                },
+                }
                 Effect::EndCall => {
                     self.end_call();
                     if let Some(brain) = self.brain.clone() {
@@ -543,6 +561,7 @@ impl Actor {
         self.frame.session = self.machine.session().map(str::to_owned);
         self.frame.login = self.login.clone();
         self.frame.voice = self.settings.voice != Voice::Off && self.brain.is_some();
+        self.frame.camera = self.settings.sees();
         self.avatar.publish(self.frame.clone());
         let _ = self.paused.send(self.machine.session().is_some() || !matches!(state, State::Idle | State::Error(_)));
         let status = Status {
@@ -641,7 +660,11 @@ impl AgentPlugin {
             model: settings.model.clone(),
             unattended: settings.unattended,
             name: settings.name.clone(),
+            camera: settings.sees(),
         };
+        if settings.camera && !settings.sees() {
+            eprintln!("agent: the camera needs voice = \"realtime\" (GPT-Live takes no images); it stays off");
+        }
         home::write(&codex_home, &spec)
             .map_err(|e| typed(error_codes::INTERNAL_ERROR, "CODEX_HOME_FAILED", format!("cannot write {}: {e}", codex_home.display())))?;
         let codex = find_codex(settings.codex_path.as_deref(), worker_dir.as_deref()).unwrap_or_else(|| PathBuf::from(exe("codex")));

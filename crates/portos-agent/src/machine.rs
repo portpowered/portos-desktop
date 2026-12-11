@@ -98,6 +98,11 @@ struct Session {
     since: Instant,
 }
 
+/// The longest the voice may be reported speaking with no news from the
+/// call (a flag, a transcript): a page that went away mid-reply cannot leave
+/// the droid in `speaking`.
+pub const VOICE_STALE: Duration = Duration::from_mins(2);
+
 /// How long a reply that is only shown stays in `speaking`.
 #[must_use]
 pub fn caption_hold(reply: &str) -> Duration {
@@ -111,13 +116,15 @@ pub struct Machine {
     idle_after: Duration,
     hold: Duration,
     next: u64,
-    voice_driven: bool,
+    /// The page last said the droid's voice is audible: `speaking` then
+    /// waits for the voice to stop rather than for the caption hold.
+    voice_on: bool,
 }
 
 impl Machine {
     #[must_use]
     pub fn new(idle_after: Duration) -> Self {
-        Self { state: State::Idle, session: None, idle_after, hold: Duration::ZERO, next: 0, voice_driven: false }
+        Self { state: State::Idle, session: None, idle_after, hold: Duration::ZERO, next: 0, voice_on: false }
     }
 
     #[must_use]
@@ -146,7 +153,7 @@ impl Machine {
         self.next += 1;
         let id = format!("s-{}", self.next);
         self.session = Some(Session { id: id.clone(), origin, since: now });
-        self.voice_driven = false;
+        self.voice_on = false;
         id
     }
 
@@ -223,9 +230,15 @@ impl Machine {
             }
             Event::Speaking(on) => {
                 if self.session.is_some() {
-                    self.voice_driven = true;
+                    self.voice_on = on;
                     self.touch(now);
-                    self.go(if on { State::Speaking } else { State::Listening }, &mut out);
+                    if on {
+                        self.go(State::Speaking, &mut out);
+                    } else if self.state == State::Speaking {
+                        // The voice stopped (or the user cut it off): back to
+                        // listening. A turn still running stays `thinking`.
+                        self.go(State::Listening, &mut out);
+                    }
                 }
             }
             Event::Activity => self.touch(now),
@@ -245,7 +258,10 @@ impl Machine {
             Event::Tick => {
                 let since = self.session.as_ref().map(|s| now.saturating_duration_since(s.since));
                 match (&self.state, since) {
-                    (State::Speaking, Some(t)) if !self.voice_driven && t >= self.hold => {
+                    // A shown reply holds for its caption; a spoken one until
+                    // the voice stops, or goes quiet for too long.
+                    (State::Speaking, Some(t)) if (!self.voice_on && t >= self.hold) || t >= VOICE_STALE => {
+                        self.voice_on = false;
                         self.touch(now);
                         self.go(State::Listening, &mut out);
                     }
@@ -353,5 +369,67 @@ mod tests {
         assert_eq!(m.handle(Event::Tick, t + Duration::from_secs(20)).unwrap(), []);
         assert_eq!(m.handle(Event::Speaking(false), t).unwrap(), [Effect::Show(State::Listening)]);
         assert_eq!(m.handle(Event::CallEnded, t).unwrap(), [Effect::Show(State::Idle)]);
+    }
+
+    #[test]
+    fn a_barge_in_leaves_speaking_at_once() {
+        let (mut m, t) = m();
+        m.handle(Event::Wake(Origin::User), t).unwrap();
+        m.handle(Event::Speaking(true), t).unwrap();
+        // The user talks over the droid: the page reports the voice stopped.
+        assert_eq!(m.handle(Event::Speaking(false), t + Duration::from_millis(300)).unwrap(), [Effect::Show(State::Listening)]);
+        assert_eq!(m.state(), &State::Listening);
+        // The next reply speaks again.
+        assert_eq!(m.handle(Event::Speaking(true), t + Duration::from_secs(2)).unwrap(), [Effect::Show(State::Speaking)]);
+    }
+
+    #[test]
+    fn a_shown_reply_in_a_voice_session_is_not_stuck_in_speaking() {
+        let (mut m, t) = m();
+        m.handle(Event::Wake(Origin::User), t).unwrap();
+        m.handle(Event::Speaking(true), t).unwrap();
+        m.handle(Event::Speaking(false), t).unwrap();
+        // A text turn in the same session: its reply is shown, not spoken,
+        // so it holds for the caption and then listens again.
+        m.handle(Event::StartSession { text: Some("hi".into()), origin: Origin::PortOs }, t).unwrap();
+        assert_eq!(
+            m.handle(Event::TurnFinished("Done.".into()), t).unwrap(),
+            [Effect::Caption("Done.".into()), Effect::Show(State::Speaking)]
+        );
+        assert_eq!(m.handle(Event::Tick, t + caption_hold("Done.")).unwrap(), [Effect::Show(State::Listening)]);
+    }
+
+    #[test]
+    fn a_voice_that_never_reports_stopping_times_out() {
+        let (mut m, t) = m();
+        m.handle(Event::Wake(Origin::User), t).unwrap();
+        m.handle(Event::Speaking(true), t).unwrap();
+        assert_eq!(m.handle(Event::Tick, t + VOICE_STALE.checked_sub(Duration::from_secs(1)).unwrap()).unwrap(), []);
+        assert_eq!(m.handle(Event::Tick, t + VOICE_STALE).unwrap(), [Effect::Show(State::Listening)]);
+    }
+
+    #[test]
+    fn a_reply_longer_than_the_stale_limit_speaks_while_the_page_says_so() {
+        // The page sends the flag again every 30 s while the voice plays.
+        let (mut m, t) = m();
+        m.handle(Event::Wake(Origin::User), t).unwrap();
+        m.handle(Event::Speaking(true), t).unwrap();
+        let mut at = t;
+        for _ in 0..8 {
+            at += Duration::from_secs(30);
+            m.handle(Event::Speaking(true), at).unwrap();
+            assert_eq!(m.handle(Event::Tick, at).unwrap(), []);
+        }
+        assert!(at - t > VOICE_STALE);
+        assert_eq!(m.state(), &State::Speaking);
+        assert_eq!(m.handle(Event::Tick, at + VOICE_STALE).unwrap(), [Effect::Show(State::Listening)]);
+    }
+
+    #[test]
+    fn a_stray_stop_does_not_end_thinking() {
+        let (mut m, t) = m();
+        m.handle(Event::StartSession { text: Some("x".into()), origin: Origin::User }, t).unwrap();
+        assert_eq!(m.handle(Event::Speaking(false), t).unwrap(), []);
+        assert_eq!(m.state(), &State::Thinking);
     }
 }

@@ -3354,6 +3354,7 @@ dependencies = [
  "portos-plugin-host",
  "portos-plugin-sdk",
  "serde_json",
+ "str0m",
  "tempfile",
  "tokio",
  "tokio-tungstenite",
