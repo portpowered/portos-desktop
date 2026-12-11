@@ -6,6 +6,8 @@ Each release also calls out every change to permissions, data retention, network
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-11
+
 ### Added
 
 - **The tray launcher, `portos-tray`, on Windows and macOS.** An icon in the notification area (the menu bar on macOS) that starts Port OS: it starts the daemon if none is running (on Windows with no console window), sets up the droid if there is none, and opens the droid when you click it. Its menu has Open droid, Setup…, Start at sign-in and Quit; Quit closes the tray and the droid's window and leaves the daemon running. A first-run setup window checks that Codex is installed and signed in and has a switch for the droid's camera, off by default. `--check`, `--setup`, `--quit` and `--start-at-sign-in on|off` are for scripts and the installer. See [the tray launcher](docs/guides/cli.md#the-tray-launcher-portos-tray).
