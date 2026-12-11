@@ -12,6 +12,9 @@ inputs:
   gates:
     description: 'JSON object of gate name to step outcome, such as {"package": "success"}.'
     required: true
+  evidence:
+    description: 'JSON object of gate name to what its result rests on, such as the ci.yml run and job URLs; the manifest records it.'
+    default: "{}"
   dist:
     description: Also upload dist/, the job's release files.
     default: "false"
@@ -23,6 +26,7 @@ runs:
         FILE: ${{ inputs.file }}
         TARGET: ${{ inputs.target }}
         GATES: ${{ inputs.gates }}
+        EVIDENCE: ${{ inputs.evidence }}
       run: |
         mkdir -p gates
         python - <<'PY'
@@ -32,9 +36,13 @@ runs:
         status = {"success": "pass", "failure": "fail"}
         gates = {name: status.get(outcome, "skip") for name, outcome in json.loads(os.environ["GATES"]).items()}
         target = os.environ["TARGET"]
+        result = {"target": target, "gates": gates}
+        evidence = json.loads(os.environ["EVIDENCE"] or "{}")
+        if evidence:
+            result["evidence"] = evidence
         with open(f"gates/{os.environ['FILE']}.json", "w") as f:
-            json.dump({"target": target, "gates": gates}, f)
-        print(target, gates)
+            json.dump(result, f)
+        print(json.dumps(result))
         PY
     - uses: actions/upload-artifact@v4
       with:

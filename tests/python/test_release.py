@@ -323,6 +323,19 @@ class CollectAndManifest(unittest.TestCase):
         evidence = json.loads((self.dist / "evidence.json").read_text(encoding="utf-8"))
         self.assertFalse(evidence["passed"])
 
+    def test_gate_evidence_is_recorded_per_target_and_gate(self):
+        release.collect(self.dist, self.sources)
+        self.finish()
+        # As release.yml writes them: the test gates (from ci.yml) and the package gate in separate files.
+        ci = {"workflow": "ci.yml", "run": "https://ci/run/1", "job": "https://ci/job/2", "conclusion": "success"}
+        for target in self.targets:
+            tests = {"target": target, "gates": {"rust-tests": "pass", "python-tests": "pass"}, "evidence": {"rust-tests": ci, "python-tests": ci}}
+            (self.gates / f"{target}-tests.json").write_text(json.dumps(tests), encoding="utf-8")
+            (self.gates / f"{target}-package.json").write_text(json.dumps({"target": target, "gates": {"package": "pass"}}), encoding="utf-8")
+        evidence = self.manifest()
+        self.assertTrue(evidence["passed"], evidence["problems"])
+        self.assertEqual(evidence["gateEvidence"], {t: {"rust-tests": ci, "python-tests": ci} for t in self.targets})
+
 
     def test_the_docs_snapshot_is_the_user_docs_and_reproducible(self):
         (self.checkout / "docs" / "test-plan.md").write_text("internal", encoding="utf-8")
@@ -375,6 +388,139 @@ class CollectAndManifest(unittest.TestCase):
             self.assertIn(doc, inventory["required"])
             self.assertFalse((REPO / doc).exists(), f"{doc} exists; remove it from notWritten")
             self.assertTrue(reason.strip())
+
+
+class FakeActions:
+    """The GitHub Actions REST API as ci_tests reads it, on a fake clock:
+    each poll's sleep advances the clock, and `script` changes the state
+    at a given time."""
+
+    RUNS = "repos/o/r/actions/workflows/ci.yml/runs?"
+
+    def __init__(self):
+        self.now = 0.0
+        self.runs = []
+        self.jobs = {}
+        self.calls = []
+        self.script = {}
+        self.fail = False
+
+    def clock(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+        for at in sorted(self.script):
+            if at <= self.now:
+                self.script.pop(at)(self)
+
+    def api(self, path):
+        self.calls.append(path)
+        if self.fail:
+            raise release.Failed(f"gh api {path}: HTTP 502")
+        if path.startswith(self.RUNS):
+            return {"workflow_runs": self.runs}
+        run_id = int(path.split("/runs/")[1].split("/")[0])
+        return {"jobs": self.jobs.get(run_id, [])}
+
+    def add_run(self, run_id, created="2026-12-11T08:00:00Z"):
+        self.runs.append({"id": run_id, "created_at": created, "html_url": f"https://ci/runs/{run_id}"})
+        self.jobs[run_id] = [
+            {"name": name, "status": "queued", "conclusion": None, "html_url": f"https://ci/runs/{run_id}/job/{i}", "run_attempt": 1}
+            for i, name in enumerate(release.CI_TEST_JOBS.values())
+        ]
+
+    def finish(self, run_id, conclusion="success", only=None):
+        for job in self.jobs[run_id]:
+            if only is None or job["name"] == only:
+                job.update(status="completed", conclusion=conclusion)
+
+    def gates(self, event="pull_request", **kwargs):
+        targets = list(release.CI_TEST_JOBS)
+        return release.ci_tests(
+            self.api, "o/r", COMMIT, event, targets, clock=self.clock, sleep=self.sleep, log=lambda _: None, **kwargs
+        )
+
+
+class CiTests(unittest.TestCase):
+    """The rust-tests and python-tests gates come from ci.yml's test jobs
+    for the commit (release.py ci-tests)."""
+
+    def test_every_release_target_has_a_ci_test_job(self):
+        targets = json.loads(release.GATES_FILE.read_text(encoding="utf-8"))["targets"]
+        self.assertEqual(sorted(release.CI_TEST_JOBS), sorted(targets))
+        ci = (REPO / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        for name in release.CI_TEST_JOBS.values():
+            os_name = name.removeprefix("test (").removesuffix(")")
+            self.assertIn(os_name, ci)
+
+    def test_waits_for_the_jobs_and_passes_on_success_with_their_urls(self):
+        fake = FakeActions()
+        fake.add_run(7)
+        fake.script[60] = lambda f: f.finish(7)
+        results = fake.gates()
+        self.assertEqual({r["outcome"] for r in results.values()}, {"success"})
+        evidence = results["windows-x64"]["evidence"]
+        self.assertEqual(evidence["run"], "https://ci/runs/7")
+        self.assertEqual(evidence["job"], "https://ci/runs/7/job/1")
+        self.assertEqual((evidence["commit"], evidence["event"], evidence["conclusion"]), (COMMIT, "pull_request", "success"))
+        self.assertIn(f"head_sha={COMMIT}&event=pull_request", fake.calls[0])
+        self.assertGreaterEqual(fake.now, 60)
+
+    def test_a_tag_uses_mains_push_run_and_the_newest_run(self):
+        fake = FakeActions()
+        fake.add_run(1, created="2026-12-11T08:00:00Z")
+        fake.add_run(2, created="2026-12-11T09:00:00Z")
+        fake.finish(1, "failure")
+        fake.finish(2)
+        results = fake.gates(event="push")
+        self.assertIn("event=push&per_page=20&branch=main", fake.calls[0])
+        self.assertEqual(results["linux-amd64"]["evidence"]["run"], "https://ci/runs/2")
+        self.assertEqual(results["linux-amd64"]["outcome"], "success")
+
+    def test_a_failed_or_cancelled_job_fails_only_its_target(self):
+        fake = FakeActions()
+        fake.add_run(7)
+        fake.finish(7)
+        fake.finish(7, "failure", only="test (windows-latest)")
+        fake.finish(7, "cancelled", only="test (macos-latest)")
+        results = fake.gates()
+        self.assertEqual({t: r["outcome"] for t, r in results.items()}, {"linux-amd64": "success", "windows-x64": "failure", "macos-arm64": "failure"})
+        self.assertEqual(results["macos-arm64"]["evidence"]["conclusion"], "cancelled")
+
+    def test_no_run_for_the_commit_fails_every_target(self):
+        fake = FakeActions()
+        results = fake.gates(appear_s=180, interval_s=20)
+        self.assertEqual({r["outcome"] for r in results.values()}, {"failure"})
+        self.assertIn(f"no ci.yml pull_request run for {COMMIT}", results["linux-amd64"]["evidence"]["error"])
+        self.assertLess(fake.now, 240)
+        # A deadline shorter than the wait for the run ends the wait.
+        fake = FakeActions()
+        self.assertEqual({r["outcome"] for r in fake.gates(deadline_s=30).values()}, {"failure"})
+        self.assertLess(fake.now, 60)
+
+    def test_jobs_unfinished_at_the_deadline_fail(self):
+        fake = FakeActions()
+        fake.add_run(7)
+        fake.finish(7, only="test (ubuntu-24.04)")
+        results = fake.gates(deadline_s=120, interval_s=20)
+        self.assertEqual(results["linux-amd64"]["outcome"], "success")
+        self.assertEqual(results["windows-x64"]["outcome"], "failure")
+        self.assertIn("did not finish within 2 minutes", results["windows-x64"]["evidence"]["error"])
+        self.assertLess(fake.now, 160)
+
+    def test_api_errors_are_retried_then_fail(self):
+        fake = FakeActions()
+        fake.add_run(7)
+        fake.finish(7)
+        fake.fail = True
+        fake.script[40] = lambda f: setattr(f, "fail", False)
+        self.assertEqual({r["outcome"] for r in fake.gates().values()}, {"success"})
+
+        fake = FakeActions()
+        fake.fail = True
+        results = fake.gates(appear_s=60)
+        self.assertIn("HTTP 502", results["windows-x64"]["evidence"]["error"])
 
 
 if __name__ == "__main__":

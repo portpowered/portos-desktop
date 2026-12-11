@@ -36,6 +36,17 @@ runs them; each also runs locally.
         docs snapshot, or a document of the docs inventory that is neither
         present nor listed as not written yet.
 
+    python scripts/release.py ci-tests --repository OWNER/NAME --sha SHA --event EVENT [--output FILE]
+        The rust-tests and python-tests gates from ci.yml's test jobs for
+        the commit, instead of running the tests again: EVENT is
+        pull_request (the run for a pull request's head commit) or push
+        (main's run). Waits up to --deadline-minutes for the jobs to finish,
+        polling the GitHub API through `gh api`. A target passes only when
+        its ci.yml test job concluded success; no run, a failed, cancelled
+        or unfinished job, or an API error fails it. Writes each target's
+        <target>-gates and <target>-evidence (the run and job URLs) to
+        FILE, as GitHub step outputs, and fails when any target failed.
+
     python scripts/release.py metadata DIR [--version V] [--expires-days N]
         Writes DIR/release.json from DIR/SHA256SUMS: the update metadata
         `portos update --from` verifies (release plan §3, test plan I19).
@@ -45,8 +56,10 @@ runs them; each also runs locally.
         never sees a key.
 
 A gate result file is {"target": "windows-x64", "gates": {"rust-tests":
-"pass", ...}}, written by each target's job. Results are "pass", "fail"
-or "skip"; only "pass" passes.
+"pass", ...}}, written by each target's job, with an optional "evidence"
+object of gate name to what the result rests on (for the test gates, the
+ci.yml run and job); the manifest records it under gateEvidence. Results
+are "pass", "fail" or "skip"; only "pass" passes.
 
 Exit codes: 0 done, 1 a check failed, 2 usage.
 """
@@ -58,6 +71,7 @@ import os
 import re
 import time
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -284,10 +298,12 @@ def manifest(out: Path, gates_dir: Path, commit: str, version: str, config_file:
             kind = INSTALLER_KINDS.get(Path(name).suffix, "archive")
             target = next((t for t in config["targets"] if f"-{t}." in name), None)
         artifacts.append({"name": name, "kind": kind, "sha256": digest, "target": target, "signed": False})
-    results = {}
+    results, gate_evidence = {}, {}
     for file in sorted(gates_dir.glob("*.json")):
         data = json.loads(file.read_text(encoding="utf-8"))
         results.setdefault(data["target"], {}).update(data["gates"])
+        if data.get("evidence"):
+            gate_evidence.setdefault(data["target"], {}).update(data["evidence"])
     gates = {}
     for target in config["targets"]:
         if not any(a["target"] == target and a["kind"] == "archive" for a in artifacts):
@@ -310,6 +326,7 @@ def manifest(out: Path, gates_dir: Path, commit: str, version: str, config_file:
         "commit": commit,
         "artifacts": artifacts,
         "gates": gates,
+        "gateEvidence": gate_evidence,
         "gateDescriptions": config["gates"],
         "notShipped": config["notShipped"],
         "sbom": {t: next((a["name"] for a in artifacts if a["target"] == t and a["kind"] == "sbom"), None) for t in config["targets"]},
@@ -325,6 +342,88 @@ def manifest(out: Path, gates_dir: Path, commit: str, version: str, config_file:
     }
     (out / "evidence.json").write_bytes((json.dumps(evidence, indent=2) + "\n").encode("utf-8"))
     return evidence
+
+
+CI_WORKFLOW = "ci.yml"
+# ci.yml's test job for each release target. It runs what the rust-tests and
+# python-tests gates stand for: cargo build --all-targets, nextest with the
+# ci profile, the doctests, the SDK tests and tests/python/parallel.py.
+CI_TEST_JOBS = {"linux-amd64": "test (ubuntu-24.04)", "windows-x64": "test (windows-latest)", "macos-arm64": "test (macos-latest)"}
+CI_TEST_GATES = ("rust-tests", "python-tests")
+
+
+def gh_api(path: str) -> dict:
+    """GET a GitHub REST API path through `gh api` (GH_TOKEN authenticates it)."""
+    try:
+        done = subprocess.run(["gh", "api", path], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise Failed(f"gh api {path}: {e}")
+    if done.returncode != 0:
+        raise Failed(f"gh api {path}: {done.stderr.strip() or f'exit {done.returncode}'}")
+    return json.loads(done.stdout)
+
+
+def ci_tests(
+    api,
+    repository: str,
+    sha: str,
+    event: str,
+    targets: list,
+    deadline_s: float = 720,
+    appear_s: float = 180,
+    interval_s: float = 20,
+    clock=time.monotonic,
+    sleep=time.sleep,
+    log=print,
+) -> dict:
+    """Each target's test gate outcome ("success" or "failure") and its
+    evidence, from ci.yml's test job for `sha`. A pull request's run is the
+    pull_request run for its head commit; a tag's is main's push run. Waits
+    for the jobs (and up to `appear_s` for the run to exist), polling every
+    `interval_s`, until `deadline_s`."""
+    query = f"repos/{repository}/actions/workflows/{CI_WORKFLOW}/runs?head_sha={sha}&event={event}&per_page=20"
+    if event == "push":
+        query += "&branch=main"
+    base = {"workflow": CI_WORKFLOW, "commit": sha, "event": event}
+    start = clock()
+    run, jobs, error = None, {}, None
+    while True:
+        try:
+            if run is None:
+                runs = api(query)["workflow_runs"]
+                if runs:
+                    # The newest run for the commit, as GitHub shows it.
+                    run = max(runs, key=lambda r: (r["created_at"], r["id"]))
+                    log(f"release: {CI_WORKFLOW} run {run['html_url']}")
+            if run is not None:
+                listed = api(f"repos/{repository}/actions/runs/{run['id']}/jobs?per_page=100")["jobs"]
+                jobs = {j["name"]: j for j in listed}
+            error = None
+        except (Failed, KeyError, ValueError) as e:
+            error = str(e)
+            log(f"release: {error}")
+        waiting = [t for t in targets if jobs.get(CI_TEST_JOBS[t], {}).get("status") != "completed"]
+        if run is not None and not waiting:
+            break
+        elapsed = clock() - start
+        if run is None and elapsed >= min(appear_s, deadline_s):
+            reason = error or f"no {CI_WORKFLOW} {event} run for {sha}"
+            return {t: {"outcome": "failure", "evidence": dict(base, error=reason)} for t in targets}
+        if elapsed >= deadline_s:
+            break
+        log(f"release: waiting for {', '.join(CI_TEST_JOBS[t] for t in waiting) if run else f'the {CI_WORKFLOW} run'}")
+        sleep(interval_s)
+    results = {}
+    for target in targets:
+        job = jobs.get(CI_TEST_JOBS[target])
+        evidence = dict(base, run=run["html_url"])
+        if job is None or job.get("status") != "completed":
+            evidence["error"] = error or f"{CI_TEST_JOBS[target]} did not finish within {deadline_s / 60:g} minutes"
+            results[target] = {"outcome": "failure", "evidence": evidence}
+            continue
+        evidence.update(job=job["html_url"], attempt=job.get("run_attempt"), conclusion=job["conclusion"])
+        results[target] = {"outcome": "success" if job["conclusion"] == "success" else "failure", "evidence": evidence}
+    return results
 
 
 def release_metadata(out: Path, version: str, expires_days: int, now: float = None) -> dict:
@@ -380,6 +479,12 @@ def main(argv=None) -> int:
     p.add_argument("--commit", required=True)
     p.add_argument("--version")
     p.add_argument("--root", type=Path, default=REPO, help="the source checkout whose docs are checked (default: this one)")
+    p = sub.add_parser("ci-tests", help="the test gates from ci.yml's test jobs for a commit")
+    p.add_argument("--repository", required=True, help="OWNER/NAME")
+    p.add_argument("--sha", required=True, help="the commit ci.yml tested (a pull request's head commit)")
+    p.add_argument("--event", required=True, choices=["pull_request", "push"])
+    p.add_argument("--output", type=Path, help="append <target>-gates and <target>-evidence to this file (GITHUB_OUTPUT)")
+    p.add_argument("--deadline-minutes", type=float, default=12)
     p = sub.add_parser("metadata", help="write release.json, the update metadata to sign")
     p.add_argument("out", type=Path)
     p.add_argument("--version")
@@ -411,6 +516,20 @@ def main(argv=None) -> int:
             if not evidence["passed"]:
                 return 1
             print(f"release: every required gate passed; wrote {args.out / 'evidence.json'}")
+        elif args.command == "ci-tests":
+            targets = json.loads(GATES_FILE.read_text(encoding="utf-8"))["targets"]
+            results = ci_tests(gh_api, args.repository, args.sha, args.event, targets, deadline_s=args.deadline_minutes * 60)
+            lines = []
+            for target, result in results.items():
+                gates = {gate: result["outcome"] for gate in CI_TEST_GATES}
+                evidence = {gate: result["evidence"] for gate in CI_TEST_GATES}
+                lines += [f"{target}-gates={json.dumps(gates)}", f"{target}-evidence={json.dumps(evidence)}"]
+                print(f"release: {target}: {result['outcome']} {json.dumps(result['evidence'])}")
+            if args.output:
+                with args.output.open("a", encoding="utf-8") as f:
+                    f.write("".join(line + "\n" for line in lines))
+            if any(r["outcome"] != "success" for r in results.values()):
+                return 1
         elif args.command == "metadata":
             version = args.version or workspace_version(REPO / "Cargo.toml")
             metadata = release_metadata(args.out, version, args.expires_days)
