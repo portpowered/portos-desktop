@@ -13,6 +13,7 @@ Each release also calls out every change to permissions, data retention, network
 ### Fixed
 
 - **The daemon answers while it applies a configuration change.** Loading the configuration checks a bundled plugin by hashing all its files, and it did that on the daemon's async threads, as did the second check before a worker starts and the worker's process start. On a busy machine that took longer than 10 seconds, and the daemon answered nothing meanwhile: after an upgrade, the tray's `portos agent setup` could fail with `DROID_SETUP_FAILED` ("daemon did not answer: request timed out") while the daemon set the new droid plugin up. These steps now run off the async threads.
+- **Google Cast: `play-uri` keeps playing.** The command answered `completed` and the Default Media Receiver started, but about a second later nothing played and the device showed no app. When the plugin disconnected, it closed its virtual connection to the receiver app with a `CLOSE`, and the receiver quits when its last sender leaves that way. Reading the device's state (`portos devices show`, and each poll) did the same, so it also stopped anything playing in the receiver. The plugin now closes only its connection to the device itself and leaves an app's to end with the socket, as other Cast senders do. `stop` on the Default Media Receiver now closes it explicitly; on other apps it is unchanged.
 
 ## [0.5.0] - 2026-12-11
 
