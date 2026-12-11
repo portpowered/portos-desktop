@@ -31,8 +31,8 @@ use std::time::Duration;
 use base64::Engine as _;
 use codex_jsonrpc::{Error, Limits, Message, RemoteError, RequestId};
 use portos_codex::{
-    CallError, ChildLauncher, ClientError, ClientInfo, CodexChild, CodexEvent, CodexIo, EventKind, ProcessError, RealtimeStart,
-    ThreadStart, TurnError, client,
+    ChildLauncher, ClientError, ClientInfo, CodexChild, CodexEvent, CodexIo, EventKind, ProcessError, RealtimeStart, ThreadStart,
+    TurnError, client,
 };
 use portos_jsonrpc::{RpcError, error_codes};
 use serde_json::{Value, json};
@@ -234,12 +234,16 @@ struct Tools {
 /// The `camera` tool's name.
 pub const CAMERA_TOOL: &str = "camera";
 
-/// The `camera` tool as `thread/start`'s `dynamicTools` declares it.
+/// The `camera` tool as `thread/start`'s `dynamicTools` declares it. Codex
+/// may run the brain's tools from JavaScript (its code mode), where a tool's
+/// answer is one string and a picture is seen only once passed to `image()`:
+/// the answer is the picture alone, so that string is its `data:` URL.
 fn camera_tool() -> Value {
     json!({
         "name": CAMERA_TOOL,
-        "description": "Look through this computer's camera during a voice call: returns the picture it sees now. \
-            Call it whenever the person asks what you see or shows you something.",
+        "description": "Look through this computer's camera during a voice call. Returns the picture it sees now, as an image \
+            (from JavaScript, a `data:` URL string: look at it with `image(await tools.camera({}))`). \
+            Call it once whenever the person asks what you see or shows you something.",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
     })
 }
@@ -351,15 +355,13 @@ struct ThreadParams<'a> {
     dynamic_tools: Vec<Value>,
 }
 
-/// The `camera` tool's answer: the picture, or the typed error as text.
+/// The `camera` tool's answer: the picture alone (see [`camera_tool`]), or
+/// the typed error as text.
 fn camera_answer(picture: Result<Vec<u8>, RpcError>) -> Value {
     match picture {
         Ok(jpeg) => {
             let url = format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(jpeg));
-            json!({"contentItems": [
-                {"type": "inputText", "text": "What the camera sees now:"},
-                {"type": "inputImage", "imageUrl": url},
-            ], "success": true})
+            json!({"contentItems": [{"type": "inputImage", "imageUrl": url}], "success": true})
         }
         Err(e) => {
             let text = serde_json::to_string(&e).unwrap_or_else(|_| e.message.clone());
@@ -485,26 +487,117 @@ impl Owner {
     }
 
     async fn call(&mut self, thread: &str, offer: &str, voice: Voice, speaker: Option<&str>) -> Result<String, RpcError> {
+        let start = if voice == Voice::Realtime {
+            // The Realtime API on the Platform route: Echo's patch 0005.
+            let speaker = speaker.filter(|s| REALTIME_VOICES.contains(s)).unwrap_or("marin");
+            RealtimeStart::realtime(thread, offer, "gpt-realtime-2.1", speaker, "low")
+        } else {
+            RealtimeStart::new(thread, offer)
+        };
+        let params = call_params(&start, voice, speaker, self.tools.camera.is_some(), self.tools.gestures.is_some());
         let forward = self.forward.clone();
         let tools = &self.tools;
-        let aside = |io: &mut CodexIo, message| aside(&forward, tools, true, io, message);
-        let r = match (voice, speaker) {
-            (Voice::Realtime, _) => {
-                // The Realtime API on the Platform route: Echo's patch 0005.
-                let speaker = speaker.filter(|s| REALTIME_VOICES.contains(s)).unwrap_or("marin");
-                let start = RealtimeStart::realtime(thread, offer, "gpt-realtime-2.1", speaker, "low");
-                client::start_call(&mut self.io, &start, REQUEST_TIMEOUT, aside).await.map_err(call_error)
-            }
-            (_, Some(speaker)) => start_call_in(&mut self.io, &RealtimeStart::new(thread, offer), thread, speaker, aside).await,
-            (_, None) => {
-                client::start_call(&mut self.io, &RealtimeStart::new(thread, offer), REQUEST_TIMEOUT, aside).await.map_err(call_error)
-            }
-        };
+        let r = start_call(&mut self.io, &params, thread, REQUEST_TIMEOUT, |io, message| aside(&forward, tools, true, io, message)).await;
         if r.is_ok() {
             eprintln!("codex note: thread/realtime/sdp");
         }
         r
     }
+}
+
+/// What GPT-Live is told when the droid has the camera. GPT-Live cannot
+/// take images and, untold, answers what it "sees" itself; Codex's own
+/// prompt for it calls the brain "the backend".
+pub const LIVE_CAMERA_RULE: &str = "This computer's camera is on, but you have no vision: you cannot see the camera or anything \
+else. The backend can: it has a camera tool that shows it what the camera sees now. So every question about what is visible \
+(what you see, what colour or what thing is in front of the user, what they hold or show) is a task for the backend, like any \
+other: delegate it to the backend in that same response, every time, even when you answered a similar question before. Saying \
+that you are looking does not look; only delegating does. Never name a colour, a thing or any detail the backend has not told \
+you.";
+
+/// What GPT-Live is told when the brain has the `gesture` tool. GPT-Live
+/// cannot move the character and, untold, waves in words.
+pub const LIVE_GESTURE_RULE: &str = "You have a character on this computer's screen. You cannot move it yourself, but the backend \
+can: it has a gesture tool that plays wave, nod, shake_head, thumbs_up, happy, sad, surprised or thinking on it. Whenever the \
+user asks you to wave, nod, shake your head, give a thumbs up or make any other gesture or face, delegate the request to the \
+backend at once; saying hello is not waving. Then say a few words, and never say you cannot move.";
+
+/// `thread/realtime/start`'s params. On GPT-Live, `speaker` names the
+/// voice (`RealtimeStart` has no setter for it on `v3` yet; portos-rs
+/// should get one), and the call starts with GPT-Live's rules as
+/// developer items: [`LIVE_GESTURE_RULE`] with the `gesture` tool,
+/// [`LIVE_CAMERA_RULE`] with the camera. Told as the call starts, they are
+/// instructions; appended once it is up, GPT-Live may answer them aloud.
+/// With the camera, the brain's messages also reach GPT-Live as quiet
+/// commentary, so it does not voice a progress note as if it were the
+/// answer; the brain's final answer still comes back as the hand-off's
+/// result.
+fn call_params(start: &RealtimeStart<'_>, voice: Voice, speaker: Option<&str>, camera: bool, gestures: bool) -> Value {
+    let mut params = serde_json::to_value(start).unwrap_or_default();
+    if voice != Voice::Live {
+        return params;
+    }
+    if let Some(speaker) = speaker {
+        params["voice"] = json!(speaker);
+    }
+    let rules: Vec<Value> = [(gestures, LIVE_GESTURE_RULE), (camera, LIVE_CAMERA_RULE)]
+        .into_iter()
+        .filter(|(on, _)| *on)
+        .map(|(_, text)| json!({"role": "developer", "text": text}))
+        .collect();
+    if !rules.is_empty() {
+        params["initialItems"] = Value::Array(rules);
+    }
+    if camera {
+        params["codexResponseHandoffMode"] = json!("commentary");
+    }
+    params
+}
+
+/// `thread/realtime/start` with [`call_params`], which `RealtimeStart`
+/// cannot carry: the SDP answer, or a typed `CALL_*` error. Messages that
+/// are not the call's go to `aside`.
+async fn start_call(
+    io: &mut CodexIo,
+    params: &Value,
+    thread: &str,
+    within: Duration,
+    mut aside: impl FnMut(&mut CodexIo, Message),
+) -> Result<String, RpcError> {
+    const METHOD: &str = "thread/realtime/start";
+    let failed = |why: &str| typed(error_codes::UNAVAILABLE, "CALL_FAILED", if why.is_empty() { "the call was refused" } else { why });
+    let id = io.begin_request(METHOD, params).map_err(|e| rpc_error(METHOD, e))?;
+    let driven = tokio::time::timeout(within, async {
+        io.wait_reply_detailed(&id).await.map_err(|e| match e.remote {
+            Some(remote) => failed(&remote.message),
+            None => rpc_error(METHOD, e.error),
+        })?;
+        let mut started = false;
+        loop {
+            let message = io.next_event().await.map_err(|e| rpc_error(METHOD, e))?;
+            if let Message::Notification { method, params, .. } = &message
+                && params.get("threadId").and_then(Value::as_str) == Some(thread)
+            {
+                let text = |key: &str| params.get(key).and_then(Value::as_str).unwrap_or_default();
+                match method.as_str() {
+                    "thread/realtime/started" if !started => {
+                        started = true;
+                        continue;
+                    }
+                    "thread/realtime/sdp" if params.get("sdp").and_then(Value::as_str).is_some() => return Ok(text("sdp").to_owned()),
+                    "thread/realtime/error" => return Err(failed(text("message"))),
+                    "thread/realtime/closed" if started => return Err(failed(text("reason"))),
+                    _ => {}
+                }
+            }
+            aside(io, message);
+        }
+    })
+    .await;
+    driven.unwrap_or_else(|_| {
+        io.cancel(&id);
+        Err(typed(error_codes::TIMEOUT, "CALL_TIMEOUT", "Codex did not answer the call in time"))
+    })
 }
 
 /// A message no call is waiting for: a surface, `camera` or `gesture` tool call is
@@ -651,65 +744,6 @@ fn turn_error(e: TurnError, elapsed: Duration) -> RpcError {
 /// The Realtime API's (`v2`) voices, from Codex's `RealtimeVoice` list.
 /// GPT-Live (`v3`) has others; `marin` is in both.
 pub const REALTIME_VOICES: &[&str] = &["alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse", "marin", "cedar"];
-
-/// `client::start_call` for a GPT-Live call that names its voice: the
-/// `thread/realtime/start` parameters with `voice` added, which
-/// `RealtimeStart` has no setter for on `v3` yet (portos-rs should get one;
-/// then this goes). It waits for the SDP answer as `start_call` does.
-async fn start_call_in(
-    io: &mut CodexIo,
-    start: &RealtimeStart<'_>,
-    thread: &str,
-    speaker: &str,
-    mut aside: impl FnMut(&mut CodexIo, Message),
-) -> Result<String, RpcError> {
-    let mut params = serde_json::to_value(start).map_err(|e| RpcError::new(error_codes::INTERNAL_ERROR, e.to_string()))?;
-    params["voice"] = json!(speaker);
-    let failed = |why: &str| typed(error_codes::UNAVAILABLE, "CALL_FAILED", if why.is_empty() { "the call was refused" } else { why });
-    let id = io.begin_request("thread/realtime/start", &params).map_err(|e| rpc_error("thread/realtime/start", e))?;
-    let driven = tokio::time::timeout(REQUEST_TIMEOUT, async {
-        io.wait_reply_detailed(&id).await.map_err(|e| match e.remote {
-            Some(remote) => failed(&remote.message),
-            None => rpc_error("thread/realtime/start", e.error),
-        })?;
-        let mut started = false;
-        loop {
-            let message = io.next_event().await.map_err(|e| rpc_error("thread/realtime/start", e))?;
-            let Message::Notification { method, params, .. } = &message else {
-                aside(io, message);
-                continue;
-            };
-            if params.get("threadId").and_then(Value::as_str) != Some(thread) {
-                aside(io, message);
-                continue;
-            }
-            let text = |key: &str| params.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
-            match method.as_str() {
-                "thread/realtime/started" if !started => started = true,
-                "thread/realtime/sdp" if params.get("sdp").and_then(Value::as_str).is_some() => return Ok(text("sdp")),
-                "thread/realtime/error" => return Err(failed(&text("message"))),
-                "thread/realtime/closed" if started => return Err(failed(&text("reason"))),
-                _ => aside(io, message),
-            }
-        }
-    })
-    .await;
-    driven.unwrap_or_else(|_| {
-        io.cancel(&id);
-        Err(typed(error_codes::TIMEOUT, "CALL_TIMEOUT", "Codex did not answer the call in time"))
-    })
-}
-
-fn call_error(e: CallError) -> RpcError {
-    let failed = |why: &str| typed(error_codes::UNAVAILABLE, "CALL_FAILED", if why.is_empty() { "the call was refused" } else { why });
-    match e {
-        CallError::Rpc(Error::Deadline) => typed(error_codes::TIMEOUT, "CALL_TIMEOUT", "Codex did not answer the call in time"),
-        CallError::Refused(e) => failed(&e.message),
-        CallError::Rpc(e) => rpc_error("thread/realtime/start", e),
-        CallError::Failed(why) => failed(why.text()),
-        CallError::Closed(why) => failed(why.as_ref().map_or("", |why| why.text())),
-    }
-}
 
 #[cfg(test)]
 mod tests;

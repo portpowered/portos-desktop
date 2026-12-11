@@ -438,6 +438,13 @@ fn main() {
             "thread/realtime/start" => {
                 let voice = params["voice"].as_str().unwrap_or("none");
                 append(&home, "calls.log", &format!("{} voice: {voice}", params["version"].as_str().unwrap_or("?")));
+                // What the call starts GPT-Live with (not the SDP).
+                let start = json!({
+                    "version": params["version"],
+                    "initialItems": params["initialItems"],
+                    "codexResponseHandoffMode": params["codexResponseHandoffMode"],
+                });
+                append(&home, "realtime.jsonl", &start.to_string());
                 send(&mut out, &json!({"id": id, "result": {}}));
                 // One call at a time: a new one hangs the last up.
                 _peer = None;

@@ -242,22 +242,6 @@
   // long a camera that has just opened may take to show its first frame.
   const PICTURE_MAX = 65536;
   const LOOK_WAIT_MS = 3000;
-  // GPT-Live answers what it cannot see itself unless told that its agent
-  // can look: then it hands such questions over, and the agent's `camera`
-  // tool takes the picture.
-  const LIVE_CAMERA_NOTE =
-    "This computer's camera is on. You cannot see it yourself, but your agent can: it has a camera tool that shows it " +
-    "what the camera sees now. Whenever the person asks what you see, what colour or what thing is in front of you, or " +
-    "shows you something, hand the question to your agent at once. Until its answer comes, say only that you are " +
-    "looking: never name a colour or a thing it has not told you, and never say you cannot see.";
-  // Likewise its gestures: GPT-Live waves "hello" in words unless told that
-  // its agent can move the character.
-  const LIVE_GESTURE_NOTE =
-    "Background, not a request; do not answer it. You have a character on this computer's screen. You cannot move " +
-    "it yourself, but your agent can: it has a " +
-    "gesture tool that plays wave, nod, shake_head, thumbs_up, happy, sad, surprised or thinking on it. Whenever the " +
-    "person asks you to wave, nod, shake your head, give a thumbs up or make any other gesture or face, hand the " +
-    "request to your agent at once; saying hello is not waving. Then say a few words, and never say you cannot move.";
   let frameCount = 0; // item ids stay unique across calls
   let replyCount = 0;
 
@@ -378,14 +362,8 @@
       for (const track of c.mic.getAudioTracks()) pc.addTrack(track, c.mic);
       c.channel = pc.createDataChannel("oai-events");
       c.channel.onmessage = (e) => realtimeEvent(c, e.data);
-      c.channel.onopen = () => {
-        // GPT-Live (no stills): only text context. The gestures always, the
-        // camera only with a camera.
-        if (c.stills || c.closed) return;
-        const note = (text) => c.channel.send(JSON.stringify({ type: "session.context.append", content: [{ type: "input_text", text }] }));
-        note(LIVE_GESTURE_NOTE);
-        if (c.video) note(LIVE_CAMERA_NOTE);
-      };
+      // GPT-Live's rules, for the gestures and the camera, come with the
+      // call's start (the worker's `thread/realtime/start`), not from here.
       await pc.setLocalDescription(await pc.createOffer());
       await iceGathered(pc, 2000);
       if (c.closed) return;
