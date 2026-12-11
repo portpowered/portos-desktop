@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use portos_config::Home;
+use portos_config::{ConfigIssues, DesiredState, Home};
 use portos_domain::validate_name;
 use portos_jsonrpc::{RpcError, error_codes};
 use portos_plugin_host::{HostServices, MediaHost, ProcessSpawner, SecretResolver, Spawner};
@@ -64,6 +64,11 @@ impl SecretResolver for FileSecrets {
     }
 }
 
+/// Loads a home's configuration: [`portos_config::load_snapshot`] in
+/// production. It reads and hashes every file of a bundled plugin, which can
+/// take seconds, so the runtime calls it on the blocking pool.
+pub type ConfigLoader = Arc<dyn Fn(&Home) -> Result<DesiredState, ConfigIssues> + Send + Sync>;
+
 /// Side-effect boundaries the runtime depends on. Production code builds
 /// [`RuntimeDeps::production`]; tests substitute in-memory workers, fixed
 /// IDs and fake secrets while running the same runtime.
@@ -75,6 +80,8 @@ pub struct RuntimeDeps {
     /// The media store workers write images into (`media/create`); `None`
     /// offers workers no media.
     pub media: Option<Arc<portos_media::MediaStore>>,
+    /// How the home's configuration is loaded.
+    pub load: ConfigLoader,
 }
 
 impl RuntimeDeps {
@@ -87,7 +94,13 @@ impl RuntimeDeps {
                 None
             }
         };
-        Self { spawner: Arc::new(ProcessSpawner), secrets: Arc::new(FileSecrets::new(home)), ids: Arc::new(UuidIds), media }
+        Self {
+            spawner: Arc::new(ProcessSpawner),
+            secrets: Arc::new(FileSecrets::new(home)),
+            ids: Arc::new(UuidIds),
+            media,
+            load: Arc::new(portos_config::load_snapshot),
+        }
     }
 
     /// What a worker is offered.

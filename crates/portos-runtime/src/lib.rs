@@ -16,7 +16,7 @@ mod runtime;
 mod watch;
 
 pub use api::{LOCAL_API_VERSION, LocalApi};
-pub use deps::{FileSecrets, IdSource, RuntimeDeps, SequentialIds, UuidIds};
+pub use deps::{ConfigLoader, FileSecrets, IdSource, RuntimeDeps, SequentialIds, UuidIds};
 pub use lock::{HomeLock, LockError};
 pub use runtime::{
     DispatchReport, InstanceInfo, InstanceStatus, Origin, ReconcileReport, Runtime, RuntimeError, SharedAttributes, StepResult,

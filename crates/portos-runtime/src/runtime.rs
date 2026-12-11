@@ -4,11 +4,11 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
 use portos_config::model::{LifecycleMode, PortosConfig, RestartPolicy};
-use portos_config::{Action, ConfigIssues, DesiredInstance, DesiredState, Home, ObservedInstance, Plan, load_snapshot, plan};
+use portos_config::{Action, ConfigIssues, DesiredInstance, DesiredState, Home, ObservedInstance, Plan, plan};
 use portos_domain::protocol::{DispatchParams, HealthResult, HealthStatus, InstanceStartParams, Outcome};
 use portos_domain::{Availability, Message, MessageRef, Route, WorkerRoute, local_route_id};
 use portos_jsonrpc::{Limits, RpcError, error_codes};
-use portos_plugin_host::{Worker, WorkerEvent, WorkerSpec};
+use portos_plugin_host::{Worker, WorkerError, WorkerEvent, WorkerSpec};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex, RwLock, broadcast, mpsc};
@@ -259,6 +259,43 @@ fn revisions(desired: &DesiredState) -> BTreeMap<String, String> {
     desired.instances.iter().map(|(id, i)| (id.clone(), i.revision.clone())).collect()
 }
 
+/// Runs `f` on the blocking pool. Loading the configuration reads and
+/// hashes every file of a bundled plugin, which takes seconds on a busy
+/// machine. On an async thread that holds up every request the runtime
+/// serves, `initialize` included, however many threads are idle: the
+/// watcher is woken by a timer on the thread that polls for I/O, and while
+/// that thread blocks the idle ones sleep and nothing reads the socket.
+pub(crate) async fn off_thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    match tokio::task::spawn_blocking(f).await {
+        Ok(v) => v,
+        Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+        // Cancelled: only when the tokio runtime shuts down before the task
+        // started, and the caller goes with it.
+        Err(_) => std::future::pending().await,
+    }
+}
+
+/// How to start `desired`'s worker, with `data_dir` its data directory.
+fn worker_spec(desired: &DesiredInstance, data_dir: std::path::PathBuf) -> WorkerSpec {
+    let manifest = &desired.plugin.manifest;
+    WorkerSpec {
+        instance_id: desired.id().to_owned(),
+        plugin_id: manifest.plugin.id.clone(),
+        program: desired.launch.program.clone(),
+        args: desired.launch.args.clone(),
+        env: desired.launch.env.clone(),
+        data_dir,
+        limits: Limits {
+            max_outgoing_inflight: usize::try_from(manifest.execution.max_concurrent_requests.max(1)).unwrap_or(8),
+            cancel_method: Some(portos_domain::protocol::methods::REQUEST_CANCEL),
+            ..Limits::default()
+        },
+        startup_timeout: Duration::from_millis(manifest.execution.startup_timeout_ms),
+        shutdown_timeout: Duration::from_millis(manifest.execution.shutdown_timeout_ms),
+        allowed_secrets: manifest.permissions.secrets.clone(),
+    }
+}
+
 impl Runtime {
     /// Opens the runtime for a home. Does not start any instance; call
     /// [`Runtime::reconcile`]. The caller must hold the [`crate::HomeLock`].
@@ -459,13 +496,14 @@ impl Runtime {
     }
 
     /// Validates the current configuration without changing anything.
-    pub fn validate(&self) -> Result<DesiredState, ConfigIssues> {
-        load_snapshot(&self.home)
+    pub async fn validate(&self) -> Result<DesiredState, ConfigIssues> {
+        let (load, home) = (self.deps.load.clone(), self.home.clone());
+        off_thread(move || load(&home)).await
     }
 
     /// Computes what a reconcile would do, without applying it.
     pub async fn plan(&self) -> Result<Plan, ConfigIssues> {
-        let desired = load_snapshot(&self.home)?;
+        let desired = self.validate().await?;
         Ok(plan(&desired, &self.observed().await, None))
     }
 
@@ -518,14 +556,19 @@ impl Runtime {
     /// `only` limits which instances may be started (one-shot runs).
     pub async fn reconcile(&self, only: Option<&BTreeSet<String>>) -> Result<ReconcileReport, ConfigIssues> {
         let serial = self.reconcile_lock.lock().await;
-        let desired = load_snapshot(&self.home)?;
-        if only.is_none() {
-            match portos_config::save_last_known_good(&self.home, &desired) {
-                Ok(true) => {}
-                Ok(false) => tracing::debug!("the configuration changed while it was applied; the last known good copy is kept"),
-                Err(e) => tracing::warn!(error = %e, "cannot keep a copy of the accepted configuration"),
+        let (load, home, keep) = (self.deps.load.clone(), self.home.clone(), only.is_none());
+        let desired = off_thread(move || {
+            let desired = load(&home)?;
+            if keep {
+                match portos_config::save_last_known_good(&home, &desired) {
+                    Ok(true) => {}
+                    Ok(false) => tracing::debug!("the configuration changed while it was applied; the last known good copy is kept"),
+                    Err(e) => tracing::warn!(error = %e, "cannot keep a copy of the accepted configuration"),
+                }
             }
-        }
+            Ok(desired)
+        })
+        .await?;
         self.known_good.store(false, Ordering::SeqCst);
         let revisions = revisions(&desired);
         let report = self.apply(desired, only).await;
@@ -548,7 +591,8 @@ impl Runtime {
     /// back. `None` when the home has no copy.
     pub async fn reconcile_last_known_good(&self) -> Option<Result<ReconcileReport, ConfigIssues>> {
         let serial = self.reconcile_lock.lock().await;
-        let mut desired = match portos_config::load_last_known_good(&self.home)? {
+        let home = self.home.clone();
+        let mut desired = match off_thread(move || portos_config::load_last_known_good(&home)).await? {
             Ok(desired) => desired,
             Err(issues) => return Some(Err(issues)),
         };
@@ -730,33 +774,30 @@ impl Runtime {
                 },
             );
         }
-        let manifest = &desired.plugin.manifest;
         let data_dir = self.home.instance_data_dir(&id);
-        let ready = desired.plugin.reverify(&portos_config::Trust::of_home(&self.home)).and_then(|()| {
-            std::fs::create_dir_all(&data_dir).map_err(|e| format!("cannot create data directory {}: {e}", data_dir.display()))
-        });
-        if let Err(message) = ready {
-            if let Some(r) = self.records.write().await.get_mut(&id) {
-                r.status = InstanceStatus::Degraded;
-                r.last_error = Some(message.clone());
+        let spec = worker_spec(&desired, data_dir.clone());
+        // Off the async threads: checking a bundled release hashes all its
+        // files again, and starting a process can stall while a new
+        // executable is scanned.
+        let prepared = {
+            let (plugin, home, dir) = (desired.plugin.clone(), self.home.clone(), data_dir.clone());
+            let (spawner, spec) = (self.deps.spawner.clone(), spec.clone());
+            off_thread(move || {
+                plugin.reverify(&portos_config::Trust::of_home(&home))?;
+                std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create data directory {}: {e}", dir.display()))?;
+                Ok::<_, String>(spawner.spawn(&spec))
+            })
+            .await
+        };
+        let spawned = match prepared {
+            Ok(spawned) => spawned,
+            Err(message) => {
+                if let Some(r) = self.records.write().await.get_mut(&id) {
+                    r.status = InstanceStatus::Degraded;
+                    r.last_error = Some(message.clone());
+                }
+                return Err(message);
             }
-            return Err(message);
-        }
-        let spec = WorkerSpec {
-            instance_id: id.clone(),
-            plugin_id: manifest.plugin.id.clone(),
-            program: desired.launch.program.clone(),
-            args: desired.launch.args.clone(),
-            env: desired.launch.env.clone(),
-            data_dir: data_dir.clone(),
-            limits: Limits {
-                max_outgoing_inflight: usize::try_from(manifest.execution.max_concurrent_requests.max(1)).unwrap_or(8),
-                cancel_method: Some(portos_domain::protocol::methods::REQUEST_CANCEL),
-                ..Limits::default()
-            },
-            startup_timeout: Duration::from_millis(manifest.execution.startup_timeout_ms),
-            shutdown_timeout: Duration::from_millis(manifest.execution.shutdown_timeout_ms),
-            allowed_secrets: manifest.permissions.secrets.clone(),
         };
         let start = InstanceStartParams {
             instance_id: id.clone(),
@@ -764,8 +805,10 @@ impl Runtime {
             data_directory: data_dir.display().to_string(),
             config: desired.config.clone(),
         };
-        let started =
-            Worker::start(self.deps.spawner.as_ref(), spec, generation.clone(), start, self.events_tx.clone(), self.host_services()).await;
+        let started = match spawned {
+            Ok(io) => Worker::attach(io, spec, generation.clone(), start, self.events_tx.clone(), self.host_services()).await,
+            Err(e) => Err(WorkerError::Spawn(e)),
+        };
         let mut records = self.records.write().await;
         let Some(record) = records.get_mut(&id).filter(|r| r.generation.as_deref() == Some(generation.as_str())) else {
             // Superseded while starting (stopped or replaced): discard.

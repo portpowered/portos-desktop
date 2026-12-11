@@ -4,6 +4,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use portos_config::load_snapshot;
+use portos_plugin_host::{Spawner, WorkerIo};
 use portos_testkit::{InMemorySpawner, TestHome};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -28,6 +30,7 @@ fn env() -> Env {
         spawner: spawner.clone(),
         secrets: Arc::new(FileSecrets::new(&th.home)),
         ids: Arc::new(SequentialIds::default()),
+        load: Arc::new(load_snapshot),
     };
     let rt = Runtime::open(th.home.clone(), deps).unwrap();
     Env { th, spawner, rt }
@@ -461,6 +464,7 @@ async fn installation_id_is_stable() {
         spawner: Arc::new(InMemorySpawner::default()),
         secrets: Arc::new(FileSecrets::new(&th.home)),
         ids: Arc::new(UuidIds),
+        load: Arc::new(load_snapshot),
     };
     let a = Runtime::open(th.home.clone(), deps()).unwrap().installation_id().to_owned();
     let b = Runtime::open(th.home.clone(), deps()).unwrap().installation_id().to_owned();
@@ -477,6 +481,7 @@ async fn f29_a_corrupt_installation_id_is_an_error_not_a_new_identity() {
         spawner: Arc::new(InMemorySpawner::default()),
         secrets: Arc::new(FileSecrets::new(&th.home)),
         ids: Arc::new(UuidIds),
+        load: Arc::new(load_snapshot),
     };
     drop(Runtime::open(th.home.clone(), deps()).unwrap());
     let file = th.home.installation_file();
@@ -837,8 +842,13 @@ async fn f08_a_restart_keeps_identity_routes_and_state() {
     e.rt.shutdown().await;
 
     let spawner = Arc::new(InMemorySpawner::default());
-    let deps =
-        RuntimeDeps { media: None, spawner: spawner.clone(), secrets: Arc::new(FileSecrets::new(&e.th.home)), ids: Arc::new(UuidIds) };
+    let deps = RuntimeDeps {
+        media: None,
+        spawner: spawner.clone(),
+        secrets: Arc::new(FileSecrets::new(&e.th.home)),
+        ids: Arc::new(UuidIds),
+        load: Arc::new(load_snapshot),
+    };
     let rt = Runtime::open(e.th.home.clone(), deps).unwrap();
     assert!(rt.reconcile(None).await.unwrap().all_ok());
     assert_eq!((rt.installation_id().to_owned(), ids(rt.routes().await)), before);
@@ -1128,8 +1138,13 @@ async fn f32_a_tampered_plugin_never_runs_and_the_known_good_one_keeps_serving()
     e.rt.shutdown().await;
 
     let spawner = Arc::new(InMemorySpawner::default());
-    let deps =
-        RuntimeDeps { media: None, spawner: spawner.clone(), secrets: Arc::new(FileSecrets::new(&e.th.home)), ids: Arc::new(UuidIds) };
+    let deps = RuntimeDeps {
+        media: None,
+        spawner: spawner.clone(),
+        secrets: Arc::new(FileSecrets::new(&e.th.home)),
+        ids: Arc::new(UuidIds),
+        load: Arc::new(load_snapshot),
+    };
     let rt = Runtime::open(e.th.home.clone(), deps).unwrap();
     assert!(rt.reconcile(None).await.is_err());
     assert_eq!(spawner.spawns(), 0);
@@ -1251,6 +1266,7 @@ async fn a_bad_configuration_at_start_runs_the_last_known_good_one_unshared() {
         spawner: Arc::new(InMemorySpawner::default()),
         secrets: Arc::new(FileSecrets::new(&e.th.home)),
         ids: Arc::new(SequentialIds::default()),
+        load: Arc::new(load_snapshot),
     };
     let rt = Runtime::open(e.th.home.clone(), deps).unwrap();
     assert!(rt.reconcile(None).await.is_err());
@@ -1770,4 +1786,107 @@ fn routes_keep_each_hardware_mac_address_once_in_one_form() {
     assert_eq!(mac_addresses(&raw), ["00:0e:58:a0:b1:c2", "00:1a:11:00:00:71"]);
     let many: Vec<String> = (0..20).map(|i| format!("00:11:22:33:44:{i:02x}")).collect();
     assert_eq!(mac_addresses(&many).len(), MAX_MAC_ADDRESSES);
+}
+
+/// A step a test holds: it says when it is reached, then waits until the
+/// test drops its end of `release`.
+struct Hold {
+    reached: std::sync::mpsc::Sender<()>,
+    release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl Hold {
+    fn new() -> (Arc<Self>, std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (reached, reached_rx) = std::sync::mpsc::channel();
+        let (release_tx, release) = std::sync::mpsc::channel();
+        (Arc::new(Self { reached, release: std::sync::Mutex::new(release) }), reached_rx, release_tx)
+    }
+
+    fn wait(&self) {
+        let _ = self.reached.send(());
+        if let Ok(release) = self.release.lock() {
+            let _ = release.recv();
+        }
+    }
+}
+
+/// Spawns in-memory workers once the test lets it, as a process start does
+/// that waits while a new executable is scanned.
+struct HeldSpawner(Arc<Hold>, InMemorySpawner);
+
+impl Spawner for HeldSpawner {
+    fn spawn(&self, spec: &WorkerSpec) -> std::io::Result<WorkerIo> {
+        self.0.wait();
+        self.1.spawn(spec)
+    }
+}
+
+/// Whether the runtime answers `initialize` while a reconcile is held in a
+/// blocking step. Run on a runtime with one worker thread: in the daemon,
+/// the thread a timer wakes for the watcher is the one that polls for I/O,
+/// and while it blocks the idle ones sleep, so one thread is what the daemon
+/// has, however many it started. The answer is awaited on the test's own
+/// thread, which that worker does not drive.
+async fn answers_during_a_held_reconcile(
+    rt: Arc<Runtime>,
+    reached: &std::sync::mpsc::Receiver<()>,
+    release: std::sync::mpsc::Sender<()>,
+) -> bool {
+    let reconcile = tokio::spawn({
+        let rt = rt.clone();
+        async move { rt.reconcile(None).await }
+    });
+    reached.recv_timeout(Duration::from_secs(10)).expect("the reconcile reaches the held step");
+    let api = LocalApi::new(rt.clone(), CancellationToken::new());
+    let (tx, rx) = std::sync::mpsc::channel();
+    tokio::spawn(async move {
+        let _ = tx.send(api.call("initialize", json!({})).await.is_ok());
+    });
+    let answered = rx.recv_timeout(Duration::from_secs(5)).unwrap_or(false);
+    drop(release);
+    assert!(reconcile.await.unwrap().unwrap().all_ok());
+    rt.shutdown().await;
+    answered
+}
+
+/// Loading the configuration hashes every file of a bundled plugin, which
+/// took long enough on a loaded macOS runner that `portos agent setup`'s
+/// `initialize` timed out behind it. It runs off the async threads.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn a_slow_configuration_load_does_not_hold_up_requests() {
+    let th = TestHome::new();
+    th.install_mock_light(&std::env::current_exe().unwrap());
+    th.add_mock_instance("lights", "");
+    let (hold, reached, release) = Hold::new();
+    let deps = RuntimeDeps {
+        media: None,
+        spawner: Arc::new(InMemorySpawner::default()),
+        secrets: Arc::new(FileSecrets::new(&th.home)),
+        ids: Arc::new(SequentialIds::default()),
+        load: Arc::new(move |home| {
+            hold.wait();
+            load_snapshot(home)
+        }),
+    };
+    let rt = Runtime::open(th.home.clone(), deps).unwrap();
+    assert!(answers_during_a_held_reconcile(rt, &reached, release).await, "nothing was answered while the configuration loaded");
+}
+
+/// Starting a worker process (and checking its release again first) runs
+/// off the async threads too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn a_slow_worker_start_does_not_hold_up_requests() {
+    let th = TestHome::new();
+    th.install_mock_light(&std::env::current_exe().unwrap());
+    th.add_mock_instance("lights", "");
+    let (hold, reached, release) = Hold::new();
+    let deps = RuntimeDeps {
+        media: None,
+        spawner: Arc::new(HeldSpawner(hold, InMemorySpawner::default())),
+        secrets: Arc::new(FileSecrets::new(&th.home)),
+        ids: Arc::new(SequentialIds::default()),
+        load: Arc::new(load_snapshot),
+    };
+    let rt = Runtime::open(th.home.clone(), deps).unwrap();
+    assert!(answers_during_a_held_reconcile(rt, &reached, release).await, "nothing was answered while a worker started");
 }

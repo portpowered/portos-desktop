@@ -9,10 +9,11 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use portos_config::Home;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use crate::runtime::Runtime;
+use crate::runtime::{Runtime, off_thread};
 
 /// Path, size, modification time and, for configuration files, a hash of
 /// the content.
@@ -43,12 +44,12 @@ fn scan(dir: &Path, depth: usize, hash_content: bool, out: &mut Fingerprint) {
     }
 }
 
-fn fingerprint(rt: &Runtime) -> Fingerprint {
+fn fingerprint(home: &Home) -> Fingerprint {
     let mut fp = Vec::new();
-    scan(&rt.home().config_dir(), 2, true, &mut fp);
+    scan(&home.config_dir(), 2, true, &mut fp);
     // plugins/<id>/<version>/plugin.toml; plugin binaries can be large, so
     // only their size and time are compared.
-    scan(&rt.home().plugins_dir(), 2, false, &mut fp);
+    scan(&home.plugins_dir(), 2, false, &mut fp);
     fp.sort();
     fp
 }
@@ -58,7 +59,8 @@ fn fingerprint(rt: &Runtime) -> Fingerprint {
 /// accepted state.
 pub fn watch_config(rt: Arc<Runtime>, interval: Duration, stop: CancellationToken) -> JoinHandle<()> {
     // Taken before returning, so changes made right after are noticed.
-    let mut applied = fingerprint(&rt);
+    let home = rt.home().clone();
+    let mut applied = fingerprint(&home);
     tokio::spawn(async move {
         let mut pending: Option<Fingerprint> = None;
         loop {
@@ -66,7 +68,10 @@ pub fn watch_config(rt: Arc<Runtime>, interval: Duration, stop: CancellationToke
                 () = tokio::time::sleep(interval) => {}
                 () = stop.cancelled() => break,
             }
-            let now = fingerprint(&rt);
+            let now = {
+                let home = home.clone();
+                off_thread(move || fingerprint(&home)).await
+            };
             if now == applied {
                 pending = None;
                 continue;

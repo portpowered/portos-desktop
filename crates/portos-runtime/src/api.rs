@@ -154,7 +154,7 @@ impl LocalApi {
                 self.stop.cancel();
                 Ok(json!({}))
             }
-            "config/validate" => Ok(match rt.validate() {
+            "config/validate" => Ok(match rt.validate().await {
                 Ok(d) => json!({"valid": true, "instances": d.instances.keys().collect::<Vec<_>>()}),
                 Err(issues) => json!({"valid": false, "issues": issues_json(&issues)}),
             }),
@@ -166,7 +166,7 @@ impl LocalApi {
             "instances/enable" | "instances/disable" => {
                 let p: InstanceParams = parse(params)?;
                 let enabled = method == "instances/enable";
-                let desired = rt.validate().map_err(config_error)?;
+                let desired = rt.validate().await.map_err(config_error)?;
                 let instance = desired
                     .instances
                     .get(&p.instance)
@@ -407,7 +407,7 @@ impl LocalApi {
             }
             "cloud/publication/update" => {
                 let p: PublicationParams = parse(params)?;
-                let desired = rt.validate().map_err(config_error)?;
+                let desired = rt.validate().await.map_err(config_error)?;
                 let instance = desired
                     .instances
                     .get(&p.instance)
