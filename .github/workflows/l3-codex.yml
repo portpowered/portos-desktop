@@ -1,0 +1,89 @@
+# L3 real audio (crates/portos/tests/agent_l3.rs): the droid with the real
+# Codex. Headless Chrome's fake microphone says "turn off the kitchen light"
+# to Codex's realtime voice, and the mock light must go off.
+#
+# It needs a Codex sign-in, which only the repository owner can add: the
+# secret CODEX_AUTH_JSON holds the auth.json of a Codex home signed in for CI
+# (see docs/development/TESTING.md). Without it the job says so and passes.
+# It runs on main, by hand, and on pull requests that touch the droid, so
+# the account's realtime voice is not spent on every change.
+#
+# Budget: under 10 minutes, cold cache included.
+name: l3-codex
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - "crates/portos-agent/**"
+      - "crates/portos/tests/agent_l3.rs"
+      - ".github/workflows/l3-codex.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: l3-codex-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  RUST_BACKTRACE: 1
+  # The version the droid is tested with (docs/guides/agent-avatar.md).
+  CODEX_VERSION: "0.171.0"
+
+jobs:
+  real-audio:
+    name: L3 real audio (windows)
+    runs-on: windows-latest
+    timeout-minutes: 10
+    env:
+      HAS_AUTH: ${{ secrets.CODEX_AUTH_JSON != '' }}
+    steps:
+      - if: env.HAS_AUTH != 'true'
+        run: echo "::notice::CODEX_AUTH_JSON is not set; the real-audio test did not run."
+      - if: env.HAS_AUTH == 'true'
+        uses: actions/checkout@v4
+      - if: env.HAS_AUTH == 'true'
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: l3-codex
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Codex from npm; the test runs its native codex.exe directly.
+      - if: env.HAS_AUTH == 'true'
+        name: Install Codex
+        shell: pwsh
+        run: |
+          npm install --global --no-fund --no-audit "@openai/codex@$env:CODEX_VERSION"
+          $exe = Get-ChildItem (npm root --global) -Recurse -Filter codex.exe | Select-Object -First 1
+          if (-not $exe) { throw "no codex.exe in the npm package" }
+          & $exe.FullName --version
+          "PORTOS_L3_CODEX_PATH=$($exe.FullName)" >> $env:GITHUB_ENV
+      # The sign-in goes only into this job's own Codex home, which the test
+      # copies into the droid's. It is never printed.
+      - if: env.HAS_AUTH == 'true'
+        name: Codex sign-in
+        shell: pwsh
+        env:
+          CODEX_AUTH_JSON: ${{ secrets.CODEX_AUTH_JSON }}
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP codex-home
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          [IO.File]::WriteAllText((Join-Path $dir auth.json), $env:CODEX_AUTH_JSON)
+          "CODEX_HOME=$dir" >> $env:GITHUB_ENV
+      # The test starts the built portos, agent worker and mock light worker.
+      - if: env.HAS_AUTH == 'true'
+        run: cargo build --locked -p portos -p portos-agent -p portos-testkit --bins
+        timeout-minutes: 7
+      - if: env.HAS_AUTH == 'true'
+        run: cargo test --locked -p portos --test agent_l3 -- --nocapture
+        timeout-minutes: 4
+        env:
+          PORTOS_L3_CODEX: "1"
+      - if: always() && env.HAS_AUTH == 'true'
+        name: Remove the sign-in
+        shell: pwsh
+        run: Remove-Item -Recurse -Force (Join-Path $env:RUNNER_TEMP codex-home) -ErrorAction SilentlyContinue
