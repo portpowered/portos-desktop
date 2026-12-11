@@ -630,22 +630,32 @@ fn check_subtitles_and_barge_in(p: &Value, voice: Voice) {
         .collect();
     let lines: Vec<&str> = shown.iter().map(|(_, t)| *t).collect();
 
-    // When the droid's voice starts, is cut off and starts again, and how
-    // far apart its first two lines are heard: a Realtime API reply's lines
-    // 29 characters (1.94 s) of speech apart; GPT-Live's as they arrive.
-    // All on the page's clock, as the page read the events.
-    let (started, cut, next, expect) = match voice {
-        Voice::Realtime => (
-            event_at(p, "output_audio_buffer.started", 0),
-            event_at(p, "output_audio_buffer.cleared", 0),
-            event_at(p, "output_audio_buffer.started", 1),
-            29.0 * SAY_MS_PER_CHAR,
-        ),
+    // When the droid's voice starts, is cut off and starts again, and when
+    // its first two lines are due. All on the page's clock, as the page read
+    // the events, so a runner slow to deliver them moves the bounds too.
+    // - A Realtime API reply's first line is due when the page has both its
+    //   audio start and its words; the second 29 characters (1.94 s) of
+    //   speech later, on the page's own timer.
+    // - GPT-Live's lines are due as their pieces arrive: the first line ends
+    //   in the second piece, the second line is the third piece.
+    let (started, cut, next, first_due, second_due) = match voice {
+        Voice::Realtime => {
+            let started = event_at(p, "output_audio_buffer.started", 0);
+            let words = event_at(p, "response.output_audio_transcript.delta", 0);
+            (
+                started,
+                event_at(p, "output_audio_buffer.cleared", 0),
+                event_at(p, "output_audio_buffer.started", 1),
+                started.max(words),
+                started + 29.0 * SAY_MS_PER_CHAR,
+            )
+        }
         Voice::Live => (
             event_at(p, "output_transcript.added", 0),
             event_at(p, "turn.done", 0),
             event_at(p, "output_transcript.added", 3),
-            (script::LIVE_SECOND_MS - script::LIVE_FIRST_MS) as f64,
+            event_at(p, "output_transcript.added", 1),
+            event_at(p, "output_transcript.added", 2),
         ),
     };
     // The lines in order; the cut reply's words after the cut never. A line
@@ -664,10 +674,15 @@ fn check_subtitles_and_barge_in(p: &Value, voice: Voice) {
     assert_eq!(lines, want, "subtitles (cut read {:.0} ms into the reply): {p}", cut - started);
     assert!(!lines.contains(&script::AFTER_CUT), "words after the cut showed: {p}");
 
+    // A line shows when it is due, never before. A line the page's events
+    // make due shows as the page handles that event (the probe reads it in
+    // the same task), so 150 ms is plenty. A line the page's timer makes due
+    // may show late on a busy page, as a timer fires when the page is free.
     let (first, second) = (shown[0].0, shown[1].0);
-    assert!((started..started + 500.0).contains(&first), "first line at {first}, voice from {started}");
-    let gap = second - first;
-    assert!((expect - 300.0..expect + 600.0).contains(&gap), "second line {gap} ms after the first, expected about {expect}");
+    let late = |line: f64, due: f64, slack: f64| line < due - 50.0 || line > due + slack;
+    assert!(!late(first, first_due, 150.0), "first line at {first}, due at {first_due} (voice from {started})");
+    let slack = if voice == Voice::Realtime { 600.0 } else { 150.0 };
+    assert!(!late(second, second_due, slack), "second line at {second}, due at {second_due} (first at {first})");
 
     // The server's cut: the page says the voice stopped right away.
     let speaking = speaking(p);
