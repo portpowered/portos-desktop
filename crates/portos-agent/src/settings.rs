@@ -64,9 +64,10 @@ pub struct Settings {
     pub session_idle: Duration,
     /// Safeguards off: Codex runs with full access and no approvals.
     pub unattended: bool,
-    /// The voice call also opens the camera and shows the realtime model a
-    /// frame when the user starts speaking. Off by default. Only a Realtime
-    /// API call (`voice = "realtime"`) takes images: see [`Settings::sees`].
+    /// The voice call also opens the camera, and the brain gets the `camera`
+    /// tool, which returns what it sees now. On a Realtime API call
+    /// (`voice = "realtime"`) the page also shows the model a frame when the
+    /// user starts speaking. Off by default. See [`Settings::sees`].
     pub camera: bool,
 }
 
@@ -79,10 +80,18 @@ fn path(config: &Value, key: &str) -> Option<PathBuf> {
 }
 
 impl Settings {
-    /// The call shows the model the camera: `camera` on a Realtime API call.
-    /// GPT-Live (`voice = "live"`) takes no image items; one ends its call.
+    /// The call opens the camera and the brain has the `camera` tool:
+    /// `camera` with a voice.
     #[must_use]
     pub fn sees(&self) -> bool {
+        self.camera && self.voice != Voice::Off
+    }
+
+    /// The page also sends the realtime model camera stills when the user
+    /// starts speaking: `camera` on a Realtime API call. GPT-Live
+    /// (`voice = "live"`) takes no image items; one ends its call.
+    #[must_use]
+    pub fn stills(&self) -> bool {
         self.camera && self.voice == Voice::Realtime
     }
 
@@ -167,9 +176,12 @@ mod tests {
         assert!(s.unattended);
         assert!(!s.camera);
         let live = Settings::from_config(&json!({"wake_engine": "off", "camera": true})).unwrap();
-        assert!(live.camera && !live.sees(), "GPT-Live takes no images");
-        assert!(Settings::from_config(&json!({"wake_engine": "off", "camera": true, "voice": "realtime"})).unwrap().sees());
+        assert!(live.sees() && !live.stills(), "GPT-Live sees through the tool only");
+        let realtime = Settings::from_config(&json!({"wake_engine": "off", "camera": true, "voice": "realtime"})).unwrap();
+        assert!(realtime.sees() && realtime.stills());
         assert!(!Settings::from_config(&json!({"wake_engine": "off", "voice": "realtime"})).unwrap().sees());
+        let mute = Settings::from_config(&json!({"wake_engine": "off", "camera": true, "voice": "off"})).unwrap();
+        assert!(!mute.sees() && !mute.stills(), "no call, no camera");
         assert!((s.wake_threshold - 0.5).abs() < f32::EPSILON);
     }
 

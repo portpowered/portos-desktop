@@ -15,11 +15,14 @@
 //! - When the server cuts the droid off, the page says at once that the
 //!   voice stopped and the worker leaves `speaking` before the next reply.
 //!   The user merely starting to speak (a false trigger) cuts nothing.
-//! - `camera = true` on a Realtime API call: the peer gets one JPEG frame
-//!   (`input_image`) when the user starts speaking, at most 640 px and
-//!   within the data channel's default 64 KiB message. With
-//!   `camera = false`, or on GPT-Live (which takes no images), no video is
-//!   asked for and no frame is sent.
+//! - `camera = true`: the call opens the camera, and the brain's `camera`
+//!   tool (which the fake Codex calls once the call starts) gets a JPEG of
+//!   at most 640 px and 64 KiB from the page. With no camera on the
+//!   computer, the tool gets the typed error `NO_CAMERA`. On a Realtime API
+//!   call the peer also gets one JPEG frame (`input_image`) when the user
+//!   starts speaking, within the data channel's default 64 KiB message; on
+//!   GPT-Live (which takes no image items) none. With `camera = false` no
+//!   video is asked for, no frame is sent and the brain has no tool.
 //! - A text reply during the call (another agent's `start-session`) shows.
 //!
 //! With no browser, the tests fail in CI (`CI` set) and are skipped
@@ -105,6 +108,15 @@ const BUSY_AT_SPEECH: &str = r#"
     });
     return channel;
   };
+})();
+"#;
+
+/// A computer without a camera: asking for video fails as it does there.
+const NO_CAMERA: &str = r#"
+(() => {
+  const md = navigator.mediaDevices;
+  const gum = md.getUserMedia.bind(md);
+  md.getUserMedia = (c) => (c && c.video ? Promise.reject(new DOMException("no camera", "NotFoundError")) : gum(c));
 })();
 "#;
 
@@ -260,6 +272,10 @@ struct Seen {
     received: Vec<String>,
     /// The bubble after another agent's text reply during the call.
     text_reply: Option<String>,
+    /// What the brain's `camera` tool got (the fake Codex's `camera.jsonl`).
+    camera: Vec<Value>,
+    /// The tools of each thread the brain started (`threads.log`).
+    threads: String,
 }
 
 impl Seen {
@@ -271,6 +287,7 @@ impl Seen {
 /// Runs the scripted call against the droid's page, or `None` when there
 /// is no browser here (outside CI). With `text_reply`, another agent's text
 /// turn runs once the script ends, and the bubble that shows it is kept.
+/// With `camera`, it also waits for the `camera` tool's answer.
 fn voice_call(test: &str, voice: Voice, camera: bool, text_reply: bool, extra_js: &str) -> Option<Seen> {
     let exe = browser::find_or_skip(test)?;
     let th = home_with_droid(voice, camera);
@@ -304,14 +321,21 @@ fn voice_call(test: &str, voice: Voice, camera: bool, text_reply: bool, extra_js
         })
     });
 
-    let received = std::fs::read_to_string(th.home.instance_data_dir("agent").join("codex").join(realtime::RECEIVED_FILE))
-        .unwrap_or_default()
-        .lines()
-        .map(str::to_owned)
-        .collect();
+    let codex = th.home.instance_data_dir("agent").join("codex");
+    let camera_answers = || -> Vec<Value> {
+        let text = std::fs::read_to_string(codex.join("camera.jsonl")).unwrap_or_default();
+        text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
+    };
+    let camera = if camera {
+        wait_for(Duration::from_secs(15), "the camera tool's answer", || Some(camera_answers()).filter(|a| !a.is_empty()))
+    } else {
+        camera_answers()
+    };
+    let threads = std::fs::read_to_string(codex.join("threads.log")).unwrap_or_default();
+    let received = std::fs::read_to_string(codex.join(realtime::RECEIVED_FILE)).unwrap_or_default().lines().map(str::to_owned).collect();
     drop(page);
     drop(browser);
-    Some(Seen { probe, received, text_reply })
+    Some(Seen { probe, received, text_reply, camera, threads })
 }
 
 /// When the page received the `n`th event of `kind` (ms, page clock).
@@ -434,10 +458,38 @@ fn the_trays_camera_switch_is_saved() {
     assert_eq!(table["config"]["camera"].as_bool(), Some(true), "{table}");
 }
 
+/// The page's `session.context.append` notes (GPT-Live: the agent can look).
+fn camera_notes(messages: &[Value]) -> Vec<String> {
+    messages
+        .iter()
+        .filter(|m| m["type"] == "session.context.append")
+        .flat_map(|m| m["content"].as_array().cloned().unwrap_or_default())
+        .map(|c| c["text"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
 fn no_video(seen: &Seen) {
     let media = seen.probe["media"].as_array().unwrap();
     assert!(!media.is_empty() && media.iter().all(|c| c.get("video").is_none_or(|v| v == &json!(false))), "video asked for: {media:?}");
     assert!(images(&seen.messages()).is_empty(), "a frame was sent");
+    assert!(camera_notes(&seen.messages()).is_empty(), "a camera note was sent");
+    assert!(seen.camera.is_empty(), "the camera tool ran: {:?}", seen.camera);
+    assert!(!seen.threads.is_empty() && !seen.threads.contains("camera"), "threads: {}", seen.threads);
+}
+
+/// The call asked for the camera and the brain's `camera` tool got a JPEG
+/// of at most 640 px within the page's 64 KiB cap.
+fn the_tool_saw(seen: &Seen) {
+    let media = seen.probe["media"].as_array().unwrap();
+    assert!(media.first().is_some_and(|c| c["video"].is_object() && c["audio"].is_object()), "{media:?}");
+    assert!(seen.threads.lines().all(|l| l.ends_with("tools: camera")), "threads: {}", seen.threads);
+    let first = &seen.camera[0];
+    assert_eq!(first["success"], true, "{first}");
+    assert_eq!(first["image"]["mime"], "image/jpeg", "{first}");
+    assert_eq!(first["image"]["jpeg"], true, "{first}");
+    let bytes = first["image"]["bytes"].as_u64().unwrap();
+    assert!(bytes > 0 && bytes <= 64 * 1024, "{bytes} bytes");
+    eprintln!("camera tool: a JPEG of {bytes} bytes");
 }
 
 #[test]
@@ -445,10 +497,8 @@ fn realtime_subtitles_barge_in_and_a_camera_frame() {
     let Some(seen) = voice_call("realtime_subtitles_barge_in_and_a_camera_frame", Voice::Realtime, true, false, "") else { return };
     check_subtitles_and_barge_in(&seen.probe, Voice::Realtime);
     check_false_trigger(&seen.probe);
-
-    // The camera was asked for, with the microphone.
-    let media = seen.probe["media"].as_array().unwrap();
-    assert!(media.first().is_some_and(|c| c["video"].is_object() && c["audio"].is_object()), "{media:?}");
+    // The camera was asked for, with the microphone, and the tool saw.
+    the_tool_saw(&seen);
 
     // One frame, when the user started speaking: a JPEG of at most 640 px,
     // in one message within the data channel's default limit.
@@ -456,6 +506,7 @@ fn realtime_subtitles_barge_in_and_a_camera_frame() {
     assert!(seen.received.iter().all(|m| m.len() <= limit), "a message over {limit} bytes");
     let frames = images(&seen.messages());
     assert_eq!(frames.len(), 1, "frames sent: {}", frames.len());
+    assert!(camera_notes(&seen.messages()).is_empty(), "a camera note was sent on the Realtime API");
     let data = frames[0].strip_prefix("data:image/jpeg;base64,").expect("a JPEG data URL");
     let jpeg = base64::engine::general_purpose::STANDARD.decode(data).unwrap();
     assert_eq!(&jpeg[..3], [0xFF, 0xD8, 0xFF], "not a JPEG");
@@ -486,13 +537,28 @@ fn realtime_a_cut_read_late() {
 }
 
 #[test]
-fn live_subtitles_barge_in_and_a_text_reply() {
-    // `camera = true`, but GPT-Live takes no images: the camera stays off.
-    let Some(seen) = voice_call("live_subtitles_barge_in_and_a_text_reply", Voice::Live, true, true, "") else { return };
+fn live_subtitles_barge_in_the_camera_tool_and_a_text_reply() {
+    let Some(seen) = voice_call("live_subtitles_barge_in_the_camera_tool_and_a_text_reply", Voice::Live, true, true, "") else { return };
     check_subtitles_and_barge_in(&seen.probe, Voice::Live);
-    no_video(&seen);
+    // GPT-Live sees through the brain's tool; it takes no image items.
+    the_tool_saw(&seen);
+    assert!(images(&seen.messages()).is_empty(), "a frame was sent to GPT-Live");
+    // GPT-Live is told, as text only, that its agent can look.
+    let notes = camera_notes(&seen.messages());
+    assert!(notes.len() == 1 && notes[0].contains("camera tool"), "camera notes: {notes:?}");
     // Another agent's text reply during the call shows in the bubble.
     assert_eq!(seen.text_reply.as_deref(), Some("You said: Your build passed"));
+}
+
+/// `camera = true` on a computer with no camera: the call goes on with the
+/// voice only, and the brain's `camera` tool gets the typed error.
+#[test]
+fn live_the_camera_tool_without_a_camera() {
+    let Some(seen) = voice_call("live_the_camera_tool_without_a_camera", Voice::Live, true, false, NO_CAMERA) else { return };
+    check_subtitles_and_barge_in(&seen.probe, Voice::Live);
+    assert!(seen.threads.lines().all(|l| l.ends_with("tools: camera")), "threads: {}", seen.threads);
+    assert_eq!(seen.camera[0], json!({"success": false, "image": null, "reason": "NO_CAMERA"}));
+    assert!(camera_notes(&seen.messages()).is_empty(), "a camera note was sent with no camera");
 }
 
 /// The width and height in a JPEG's first start-of-frame segment.

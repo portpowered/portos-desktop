@@ -13,6 +13,10 @@
 //!   and once the droid is counting, talks over it with a question. The
 //!   server must cut the reply, the page must stop its voice and subtitles
 //!   there, and the droid must answer the question.
+//! - `l3_real_codex_sees_the_colour`: the camera on, the browser's fake
+//!   camera showing solid blue. Asked "what colour do you see?", the droid
+//!   must call its `camera` tool (stock Codex: GPT-Live hands the question
+//!   to the Codex brain, whose tool gets the page's picture) and say blue.
 //!
 //! Needs: `codex` on `PATH` (or `PORTOS_L3_CODEX_PATH`), signed in
 //! (`~/.codex/auth.json`, copied into the test's own Codex home only), and
@@ -291,7 +295,7 @@ fn l3_real_codex_hears_and_turns_off_the_light() {
         return;
     }
     let started = Instant::now();
-    // `PORTOS_L3_CAMERA=1`: the browser's fake camera too (on `realtime` only; GPT-Live takes no images).
+    // `PORTOS_L3_CAMERA=1`: the browser's fake camera too (and the brain's `camera` tool).
     let droid = droid(voice(), std::env::var("PORTOS_L3_CAMERA").as_deref() == Ok("1"));
     let h = droid.path();
     let url = droid.url();
@@ -589,6 +593,153 @@ fn l3_real_codex_is_cut_off_and_answers_again() {
     let answer = droid_words(&log.iter().filter(|e| at(e) > cut).cloned().collect::<Vec<_>>());
     eprintln!("the droid answered {answer:?}");
     eprintln!("subtitles: {:?}", lines.iter().map(|l| l.1).filter(|t| !t.is_empty()).collect::<Vec<_>>());
+    eprintln!("passed in {:.1} s", started.elapsed().as_secs_f64());
+}
+
+const COLOUR_QUESTION: &str = "What colour do you see?";
+
+/// Added after [`MIC`]: the pictures the page gives the `camera` tool, as
+/// their time and mean colour only (`__looks`), and when GPT-Live handed
+/// the question to the brain and got its words back (`__delegation`, the
+/// event types only).
+const LOOKS: &str = r#"
+(() => {
+  window.__looks = [];
+  const fetch1 = window.fetch;
+  window.fetch = (u, o) => {
+    const path = String(u);
+    if (path.startsWith("/v1/look/")) {
+      const at = Math.round(performance.now());
+      if (!(o && o.body instanceof Blob)) window.__looks.push({ at, picture: null });
+      else createImageBitmap(o.body).then((b) => {
+        const c = new OffscreenCanvas(b.width, b.height);
+        const g = c.getContext("2d");
+        g.drawImage(b, 0, 0);
+        const d = g.getImageData(0, 0, b.width, b.height).data;
+        const sum = [0, 0, 0];
+        for (let i = 0; i < d.length; i += 4) { sum[0] += d[i]; sum[1] += d[i + 1]; sum[2] += d[i + 2]; }
+        const n = d.length / 4;
+        window.__looks.push({ at, picture: { width: b.width, height: b.height, bytes: o.body.size, rgb: sum.map((s) => Math.round(s / n)) } });
+      });
+    }
+    return fetch1(u, o);
+  };
+  window.__delegation = [];
+  const P = window.RTCPeerConnection.prototype;
+  const create = P.createDataChannel;
+  P.createDataChannel = function (...args) {
+    const dc = create.apply(this, args);
+    dc.addEventListener("message", (e) => {
+      let t;
+      try { t = String(JSON.parse(e.data).type); } catch { return; }
+      if (t.startsWith("delegation.")) window.__delegation.push([Math.round(performance.now()), t]);
+    });
+    return dc;
+  };
+})();
+"#;
+
+/// Two 640x480 frames of solid blue (YUV 4:2:0, BT.601), for the fake camera.
+fn blue_camera(dir: &Path) -> PathBuf {
+    let path = dir.join("blue.y4m");
+    let (w, h) = (640usize, 480usize);
+    let mut out = format!("YUV4MPEG2 W{w} H{h} F10:1 Ip A1:1 C420jpeg\n").into_bytes();
+    for _ in 0..2 {
+        out.extend_from_slice(b"FRAME\n");
+        out.extend(std::iter::repeat_n(29u8, w * h));
+        out.extend(std::iter::repeat_n(255u8, (w / 2) * (h / 2)));
+        out.extend(std::iter::repeat_n(107u8, (w / 2) * (h / 2)));
+    }
+    std::fs::write(&path, out).unwrap();
+    path
+}
+
+/// The `codex note: camera tool` lines in the daemon's log: one per call
+/// of the brain's `camera` tool.
+fn camera_calls(h: &Path) -> usize {
+    std::fs::read_to_string(h.join("daemon.log")).unwrap_or_default().lines().filter(|l| l.contains("codex note: camera tool")).count()
+}
+
+#[test]
+fn l3_real_codex_sees_the_colour() {
+    if !enabled() {
+        return;
+    }
+    let started = Instant::now();
+    let droid = droid(voice(), true);
+    let h = droid.path();
+    let question = clip(&synthesize(h, "colour", COLOUR_QUESTION));
+    let exe = browser::find().expect("no Chrome or Edge; set PORTOS_TEST_BROWSER");
+    let extra: Vec<OsString> = vec![format!("--use-file-for-fake-video-capture={}", blue_camera(h).display()).into()];
+    let browser = Browser::launch(&exe, &h.join("browser-profile"), &h.join("browser.log"), &extra);
+    let mut page = browser.page();
+    page.open_with(&[PROBE, MIC, LOOKS].join("\n"), &droid.url()).unwrap();
+
+    until(&mut page, h, Duration::from_secs(60), "the call's data channel", |p| {
+        p.eval("window.__events && window.__events['(open)'] ? true : null").ok().filter(|v| v == &json!(true))
+    });
+    let up = started.elapsed();
+    let spoke = page.eval(&format!("window.__say('{question}').then(() => window.__said[0].at)")).unwrap().as_f64().unwrap();
+    let asked = Instant::now();
+
+    // The droid looks, then says what it sees.
+    until(&mut page, h, Duration::from_secs(90), "the droid to call its camera tool", |_| (camera_calls(h) > 0).then_some(Value::Null));
+    let looked = asked.elapsed();
+    let said_blue = until(&mut page, h, Duration::from_secs(90), "the droid to say blue", |p| {
+        let log = p.eval("window.__log").ok()?;
+        let after: Vec<Value> = log.as_array()?.iter().filter(|e| e["at"].as_f64().unwrap_or(0.0) > spoke).cloned().collect();
+        let words = droid_words(&after);
+        words.to_lowercase().contains("blue").then(|| json!(after.last().map_or(spoke, |e| e["at"].as_f64().unwrap_or(spoke))))
+    })
+    .as_f64()
+    .unwrap();
+    until(&mut page, h, Duration::from_secs(30), "the answer to end", |p| {
+        let log = p.eval("window.__log").ok()?;
+        let ended = log.as_array()?.iter().any(|e| {
+            e["at"].as_f64().unwrap_or(0.0) >= said_blue
+                && (e["type"] == "output_audio_buffer.stopped" || (e["type"] == "turn.done" && e["role"] == "assistant"))
+        });
+        ended.then_some(Value::Null)
+    });
+    let log = page.eval("window.__log").unwrap();
+    let after: Vec<Value> = log.as_array().unwrap().iter().filter(|e| e["at"].as_f64().unwrap_or(0.0) > spoke).cloned().collect();
+    let first_word = after
+        .iter()
+        .find(|e| matches!(e["type"].as_str(), Some("output_transcript.added" | "response.output_audio_transcript.delta")))
+        .and_then(|e| e["at"].as_f64())
+        .unwrap_or(said_blue);
+    eprintln!("the droid said {:?}", droid_words(&after));
+    // When each of its words came, after the question started.
+    let timed: Vec<String> = after
+        .iter()
+        .filter(|e| matches!(e["type"].as_str(), Some("output_transcript.added" | "response.output_audio_transcript.delta")))
+        .map(|e| format!("{:.1}s{}", (e["at"].as_f64().unwrap_or(spoke) - spoke) / 1000.0, e["text"].as_str().unwrap_or_default()))
+        .collect();
+    eprintln!("its words: {}", timed.join(" "));
+    let looks = page.eval("window.__looks").unwrap();
+    let looks: Vec<String> = looks
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| format!("{:.1}s {}", (l["at"].as_f64().unwrap_or(spoke) - spoke) / 1000.0, l["picture"]))
+        .collect();
+    eprintln!("the pictures the tool got: {looks:?}");
+    let handed = page.eval("window.__delegation").unwrap();
+    let handed: Vec<String> = handed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| format!("{:.1}s {}", (e[0].as_f64().unwrap_or(spoke) - spoke) / 1000.0, e[1].as_str().unwrap_or_default()))
+        .collect();
+    eprintln!("GPT-Live and the brain: {handed:?}");
+    eprintln!(
+        "call up after {:.1} s; after the question started: first word {:.1} s, camera tool by {:.1} s, \"blue\" {:.1} s; camera calls {}",
+        up.as_secs_f64(),
+        (first_word - spoke) / 1000.0,
+        looked.as_secs_f64(),
+        (said_blue - spoke) / 1000.0,
+        camera_calls(h),
+    );
     eprintln!("passed in {:.1} s", started.elapsed().as_secs_f64());
 }
 

@@ -12,8 +12,17 @@
 //!   its `control` tool with `power/turn-off` on `<name>`, as the real agent
 //!   would. A turn whose text starts with "hold" does not finish until
 //!   `turn/interrupt`, which completes it as `interrupted` and appends
-//!   `interrupted <turn id>` to `CODEX_HOME/turns.log`. Any other text is
-//!   echoed. Each turn's text is appended to `CODEX_HOME/turns.log`.
+//!   `interrupted <turn id>` to `CODEX_HOME/turns.log`. A turn whose text
+//!   starts with "look" calls the client's `camera` tool and answers with
+//!   what came back. Any other text is echoed. Each turn's text is appended
+//!   to `CODEX_HOME/turns.log`.
+//! - `thread/start` appends `<thread id> tools: <names>` (the client's
+//!   `dynamicTools`, or `none`) to `CODEX_HOME/threads.log`. On a thread with
+//!   a `camera` tool, a realtime start also calls it once, as the agent
+//!   would when asked what it sees.
+//! - Each `camera` answer is appended to `CODEX_HOME/camera.jsonl` as
+//!   `{"success", "image": {"mime", "bytes", "jpeg"} | null, "reason"}`
+//!   (the failure's `data.reason`), never the picture itself.
 //! - A realtime start with a real SDP offer (the droid's page) is answered
 //!   by a fake realtime peer on loopback ([`portos_testkit::realtime`]): it
 //!   plays the barge-in script on the `oai-events` data channel and appends
@@ -24,10 +33,12 @@
 //! Run as `portos-fake-codex app-server`; `--version` prints a patched
 //! (`-portos`) version.
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use base64::Engine as _;
 use portos_testkit::realtime::{self, FakePeer};
 use serde_json::{Value, json};
 
@@ -117,6 +128,46 @@ fn answer_call(home: &Path, params: &Value) -> (String, Option<FakePeer>) {
     }
 }
 
+/// Appends one line to a file in the Codex home.
+fn append(home: &Path, file: &str, line: &str) {
+    if let Ok(mut log) = std::fs::OpenOptions::new().create(true).append(true).open(home.join(file)) {
+        let _ = writeln!(log, "{line}");
+    }
+}
+
+/// Asks the client's `camera` tool for a picture, as request `id`.
+fn call_camera(out: &mut impl Write, id: &str, thread: &Value, turn: &str) {
+    send(
+        out,
+        &json!({"id": id, "method": "item/tool/call", "params": {"threadId": thread, "turnId": turn, "callId": format!("call-{id}"),
+            "tool": "camera", "arguments": {}}}),
+    );
+}
+
+/// Records a `camera` answer in `camera.jsonl` and says what came back.
+fn camera_answered(home: &Path, msg: &Value) -> String {
+    let result = msg.get("result").cloned().unwrap_or(Value::Null);
+    let items = result.get("contentItems").and_then(Value::as_array).cloned().unwrap_or_default();
+    let image = items.iter().find_map(|i| i.get("imageUrl").and_then(Value::as_str)).and_then(|url| {
+        let (head, data) = url.strip_prefix("data:")?.split_once(";base64,")?;
+        let bytes = base64::engine::general_purpose::STANDARD.decode(data).ok()?;
+        Some(json!({"mime": head, "bytes": bytes.len(), "jpeg": bytes.starts_with(&[0xFF, 0xD8, 0xFF])}))
+    });
+    let reason = items
+        .iter()
+        .filter_map(|i| i.get("text").and_then(Value::as_str))
+        .find_map(|t| serde_json::from_str::<Value>(t).ok()?.pointer("/data/reason")?.as_str().map(str::to_owned));
+    let success = result.get("success").and_then(Value::as_bool).unwrap_or(false);
+    let record = json!({"success": success, "image": image, "reason": reason});
+    append(home, "camera.jsonl", &record.to_string());
+    match (&image, &reason) {
+        (Some(image), _) => format!("camera: a picture of {} bytes", image["bytes"]),
+        (None, Some(reason)) => format!("camera: {reason}"),
+        (None, None) => "camera: nothing".to_owned(),
+    }
+}
+
+#[allow(clippy::too_many_lines)] // one scripted Codex, read top to bottom
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("--version") {
         println!("codex-cli 0.0.0-portos");
@@ -135,9 +186,34 @@ fn main() {
     let mut held: Option<(Value, String)> = None;
     // The voice call's fake realtime peer, held until it is hung up (dropped).
     let mut _peer: Option<FakePeer> = None;
+    // Each thread's `dynamicTools` names.
+    let mut tools: HashMap<String, Vec<String>> = HashMap::new();
+    // `camera` calls waiting for the client: request id -> the "look" turn
+    // to finish with the answer (thread, turn), if any.
+    let mut looks: HashMap<String, Option<(Value, String)>> = HashMap::new();
+    let mut asked = 0u32;
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
         let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
+        // The client's answer to one of our requests.
+        if msg.get("method").is_none()
+            && let Some(id) = msg.get("id").and_then(Value::as_str)
+            && let Some(turn) = looks.remove(id)
+        {
+            let said = camera_answered(&home, &msg);
+            if let Some((thread, turn)) = turn {
+                send(
+                    &mut out,
+                    &json!({"method": "item/completed", "params": {"threadId": thread, "turnId": turn, "completedAtMs": 0,
+                    "item": {"type": "agentMessage", "id": "m1", "text": said}}}),
+                );
+                send(
+                    &mut out,
+                    &json!({"method": "turn/completed", "params": {"threadId": thread, "turn": {"id": turn, "status": "completed"}}}),
+                );
+            }
+            continue;
+        }
         let (Some(id), Some(method)) = (msg.get("id").cloned(), msg.get("method").and_then(Value::as_str)) else { continue };
         let params = msg.get("params").cloned().unwrap_or(Value::Null);
         let thread = params.get("threadId").cloned().unwrap_or(Value::Null);
@@ -163,7 +239,18 @@ fn main() {
             }
             "thread/start" => {
                 threads += 1;
-                send(&mut out, &json!({"id": id, "result": {"thread": {"id": format!("thread-{threads}")}}}));
+                let thread = format!("thread-{threads}");
+                let names: Vec<String> = params
+                    .get("dynamicTools")
+                    .and_then(Value::as_array)
+                    .map_or_else(Vec::new, |a| a.iter().filter_map(|t| t.get("name")?.as_str().map(str::to_owned)).collect());
+                append(
+                    &home,
+                    "threads.log",
+                    &format!("{thread} tools: {}", if names.is_empty() { "none".to_owned() } else { names.join(",") }),
+                );
+                tools.insert(thread.clone(), names);
+                send(&mut out, &json!({"id": id, "result": {"thread": {"id": thread}}}));
             }
             "turn/start" => {
                 turns += 1;
@@ -175,6 +262,13 @@ fn main() {
                 }
                 if text.starts_with("hold") {
                     held = Some((thread, turn));
+                    continue;
+                }
+                if text.starts_with("look") {
+                    asked += 1;
+                    let ask = format!("camera-{asked}");
+                    call_camera(&mut out, &ask, &thread, &turn);
+                    looks.insert(ask, Some((thread, turn)));
                     continue;
                 }
                 let reply = reply_to(&home, &text);
@@ -212,6 +306,14 @@ fn main() {
                 let (sdp, call) = answer_call(&home, &params);
                 _peer = call;
                 send(&mut out, &json!({"method": "thread/realtime/sdp", "params": {"threadId": thread, "sdp": sdp}}));
+                // Asked what it sees: the agent looks.
+                let sees = thread.as_str().and_then(|t| tools.get(t)).is_some_and(|names| names.iter().any(|n| n == "camera"));
+                if sees {
+                    asked += 1;
+                    let ask = format!("camera-{asked}");
+                    call_camera(&mut out, &ask, &thread, "turn-look");
+                    looks.insert(ask, None);
+                }
             }
             "thread/realtime/stop" => {
                 _peer = None;

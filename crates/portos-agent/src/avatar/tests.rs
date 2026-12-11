@@ -258,6 +258,7 @@ async fn events_stream_latest_frame() {
         login: Some(crate::codex::Login { url: "https://example.test/device".into(), code: "AB-12".into() }),
         voice: false,
         camera: false,
+        camera_stills: false,
         session: None,
         say: None,
         show: None,
@@ -407,4 +408,101 @@ async fn stop_closes_the_port() {
         }
     };
     timeout(WAIT, closed).await.unwrap();
+}
+
+impl Events {
+    /// The next `look` event's request id.
+    async fn look(&mut self) -> u64 {
+        loop {
+            let event = String::from_utf8(self.until(b"\n\n").await).unwrap();
+            if let Some(json) = event.strip_prefix("event: look\ndata: ") {
+                let v: serde_json::Value = serde_json::from_str(json.trim_end()).unwrap();
+                return v["id"].as_u64().unwrap();
+            }
+        }
+    }
+}
+
+const JPEG: &[u8] = &[0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 0xFF, 0xD9];
+
+fn reason(e: &RpcError) -> Option<&str> {
+    e.data.as_ref().and_then(|d| d.get("reason")).and_then(serde_json::Value::as_str)
+}
+
+#[tokio::test]
+async fn camera_without_a_page_is_typed() {
+    let (server, _rx) = plain_server().await;
+    let e = server.camera().look(WAIT).await.unwrap_err();
+    assert_eq!(e.code, error_codes::UNAVAILABLE);
+    assert_eq!(e.kind(), Some("UNAVAILABLE"));
+    assert_eq!(reason(&e), Some(NO_AVATAR_PAGE));
+}
+
+#[tokio::test]
+async fn the_page_answers_a_look_with_its_picture() {
+    let (server, _rx) = plain_server().await;
+    let mut page = Events::open(&server).await;
+    page.frame().await;
+    let camera = server.camera();
+    let look = tokio::spawn(async move { camera.look(WAIT).await });
+    let id = page.look().await;
+    // Only an id the worker issued, only with the token, only a JPEG, capped.
+    assert_eq!(request(&server, "POST", &format!("/v1/look/{}", id + 1), JPEG).await.status, 404);
+    assert_eq!(request(&server, "POST", "/v1/look/x", JPEG).await.status, 404);
+    assert_eq!(request(&server, "GET", &format!("/v1/look/{id}"), b"").await.status, 405);
+    assert_eq!(request(&server, "POST", &format!("/v1/look/{id}"), b"not a jpeg").await.status, 400);
+    let raw = format!("POST /v1/look/{id} HTTP/1.1\r\nHost: {}\r\nContent-Length: {}\r\n\r\n", host(&server), JPEG.len());
+    let mut forbidden = raw.into_bytes();
+    forbidden.extend_from_slice(JPEG);
+    assert_eq!(exchange(&server, &forbidden).await.status, 403);
+    let raw = format!(
+        "POST /v1/look/{id}?t={} HTTP/1.1\r\nHost: {}\r\nContent-Length: {}\r\n\r\n",
+        server.token(),
+        host(&server),
+        MAX_PICTURE + 1
+    );
+    assert_eq!(exchange(&server, raw.as_bytes()).await.status, 413);
+    assert_eq!(request(&server, "POST", &format!("/v1/look/{id}"), JPEG).await.status, 204);
+    assert_eq!(look.await.unwrap().unwrap(), JPEG);
+    // Answered: a second picture for it is refused.
+    assert_eq!(request(&server, "POST", &format!("/v1/look/{id}"), JPEG).await.status, 404);
+}
+
+#[tokio::test]
+async fn a_page_without_a_camera_says_so() {
+    let (server, _rx) = plain_server().await;
+    let mut first = Events::open(&server).await;
+    let mut second = Events::open(&server).await;
+    first.frame().await;
+    second.frame().await;
+    // One page has no camera, the other has: the picture wins.
+    let camera = server.camera();
+    let look = tokio::spawn(async move { camera.look(WAIT).await });
+    let id = first.look().await;
+    assert_eq!(second.look().await, id);
+    assert_eq!(request(&server, "POST", &format!("/v1/look/{id}/none"), b"").await.status, 204);
+    assert_eq!(request(&server, "POST", &format!("/v1/look/{id}"), JPEG).await.status, 204);
+    assert_eq!(look.await.unwrap().unwrap(), JPEG);
+    // Neither has one: no camera.
+    let camera = server.camera();
+    let look = tokio::spawn(async move { camera.look(WAIT).await });
+    let id = first.look().await;
+    for _ in 0..2 {
+        assert_eq!(request(&server, "POST", &format!("/v1/look/{id}/none"), b"").await.status, 204);
+    }
+    let e = look.await.unwrap().unwrap_err();
+    assert_eq!((e.code, reason(&e)), (error_codes::UNAVAILABLE, Some(NO_CAMERA)));
+    drop(second);
+}
+
+#[tokio::test]
+async fn a_page_that_does_not_answer_times_out() {
+    let (server, _rx) = plain_server().await;
+    let mut page = Events::open(&server).await;
+    page.frame().await;
+    let e = server.camera().look(Duration::from_millis(200)).await.unwrap_err();
+    assert_eq!((e.code, reason(&e)), (error_codes::TIMEOUT, Some(CAMERA_TIMEOUT)));
+    // The request is gone: a late picture is refused.
+    let id = page.look().await;
+    assert_eq!(request(&server, "POST", &format!("/v1/look/{id}"), JPEG).await.status, 404);
 }

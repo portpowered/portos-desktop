@@ -20,7 +20,7 @@ fn reason(e: &RpcError) -> Option<&str> {
 async fn start_without_codex_reports_error() {
     let home = tempfile::tempdir().unwrap();
     let (tx, _rx) = mpsc::channel(8);
-    let Err(e) = CodexBrain::start(&home.path().join("no-codex"), home.path(), tx).await else { panic!("started") };
+    let Err(e) = CodexBrain::start(&home.path().join("no-codex"), home.path(), tx, None).await else { panic!("started") };
     assert_eq!(e.code, error_codes::UNAVAILABLE);
     assert_eq!(reason(&e), Some("CODEX_NOT_FOUND"));
 }
@@ -29,7 +29,7 @@ async fn start_without_codex_reports_error() {
 async fn turn_returns_the_final_message() {
     let home = tempfile::tempdir().unwrap();
     let (tx, _rx) = mpsc::channel(8);
-    let brain = CodexBrain::start(&fake(), home.path(), tx).await.unwrap();
+    let brain = CodexBrain::start(&fake(), home.path(), tx, None).await.unwrap();
     assert!(brain.signed_in().await.unwrap());
     assert_eq!(brain.turn("hello there").await.unwrap(), "You said: hello there");
     assert_eq!(brain.turn("again").await.unwrap(), "You said: again");
@@ -43,7 +43,7 @@ async fn signed_out_codex_offers_a_device_code() {
     let home = tempfile::tempdir().unwrap();
     std::fs::write(home.path().join("fake-signed-out"), "").unwrap();
     let (tx, mut rx) = mpsc::channel(8);
-    let brain = CodexBrain::start(&fake(), home.path(), tx).await.unwrap();
+    let brain = CodexBrain::start(&fake(), home.path(), tx, None).await.unwrap();
     assert!(!brain.signed_in().await.unwrap());
     let login = brain.login().await.unwrap();
     assert_eq!(login, Login { url: "https://auth.example.test/device".into(), code: "FAKE-CODE".into() });
@@ -57,7 +57,7 @@ async fn signed_out_codex_offers_a_device_code() {
 async fn call_returns_the_sdp_answer_and_close_is_reported() {
     let home = tempfile::tempdir().unwrap();
     let (tx, mut rx) = mpsc::channel(8);
-    let brain = CodexBrain::start(&fake(), home.path(), tx).await.unwrap();
+    let brain = CodexBrain::start(&fake(), home.path(), tx, None).await.unwrap();
     assert_eq!(brain.call("v=0 offer", Voice::Live).await.unwrap(), "v=0 fake-answer");
     brain.end_call().await;
     let event = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.unwrap();
@@ -82,7 +82,7 @@ async fn logged(home: &Path, line: &str) {
 async fn hanging_up_stops_a_running_turn() {
     let home = tempfile::tempdir().unwrap();
     let (tx, mut rx) = mpsc::channel(8);
-    let brain = std::sync::Arc::new(CodexBrain::start(&fake(), home.path(), tx).await.unwrap());
+    let brain = std::sync::Arc::new(CodexBrain::start(&fake(), home.path(), tx, None).await.unwrap());
     assert_eq!(brain.call("v=0 offer", Voice::Live).await.unwrap(), "v=0 fake-answer");
     let turn = tokio::spawn({
         let brain = brain.clone();
@@ -106,7 +106,7 @@ async fn hanging_up_stops_a_running_turn() {
 async fn stopped_codex_is_reported() {
     let home = tempfile::tempdir().unwrap();
     let (tx, mut rx) = mpsc::channel(8);
-    let brain = CodexBrain::start(&fake(), home.path(), tx).await.unwrap();
+    let brain = CodexBrain::start(&fake(), home.path(), tx, None).await.unwrap();
     brain.turn("first").await.unwrap();
     brain.stop().await;
     let event = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.unwrap();
@@ -118,6 +118,73 @@ async fn stopped_codex_is_reported() {
     brain.new_thread().await;
     let e = brain.turn("hi").await.unwrap_err();
     assert_eq!(reason(&e), Some("CODEX_EXITED"));
+}
+
+/// The lines of `file` in `home` once it has `n`, or fails after 10 s.
+async fn lines(home: &Path, file: &str, n: usize) -> Vec<String> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let text = std::fs::read_to_string(home.join(file)).unwrap_or_default();
+        let lines: Vec<String> = text.lines().map(str::to_owned).collect();
+        if lines.len() >= n {
+            return lines;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "{file} has {} lines, not {n}: {text:?}", lines.len());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn avatar() -> crate::avatar::AvatarServer {
+    let (tx, _rx) = mpsc::channel(8);
+    crate::avatar::AvatarServer::start(0, None, None, tx).await.unwrap()
+}
+
+#[tokio::test]
+async fn the_camera_tool_comes_only_with_a_camera() {
+    let home = tempfile::tempdir().unwrap();
+    let (tx, _rx) = mpsc::channel(8);
+    let brain = CodexBrain::start(&fake(), home.path(), tx, None).await.unwrap();
+    brain.turn("hi").await.unwrap();
+    brain.stop().await;
+    assert_eq!(lines(home.path(), "threads.log", 1).await, ["thread-1 tools: none"]);
+
+    let home = tempfile::tempdir().unwrap();
+    let (tx, _rx) = mpsc::channel(8);
+    let server = avatar().await;
+    let brain = CodexBrain::start(&fake(), home.path(), tx, Some(server.camera())).await.unwrap();
+    brain.turn("hi").await.unwrap();
+    brain.stop().await;
+    assert_eq!(lines(home.path(), "threads.log", 1).await, ["thread-1 tools: camera"]);
+}
+
+#[tokio::test]
+async fn the_camera_answers_a_call_and_not_a_text_turn() {
+    let home = tempfile::tempdir().unwrap();
+    let (tx, _rx) = mpsc::channel(8);
+    let server = avatar().await;
+    let brain = CodexBrain::start(&fake(), home.path(), tx, Some(server.camera())).await.unwrap();
+    // A text turn holds Codex's IO until it ends: the tool says so at once.
+    assert_eq!(brain.turn("look").await.unwrap(), "camera: NO_CAMERA");
+    // In a call the page is asked; with no page open, the error is typed.
+    assert_eq!(brain.call("v=0 offer", Voice::Live).await.unwrap(), "v=0 fake-answer");
+    let answers = lines(home.path(), "camera.jsonl", 2).await;
+    let answers: Vec<Value> = answers.iter().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(answers[0], json!({"success": false, "image": null, "reason": "NO_CAMERA"}));
+    assert_eq!(answers[1], json!({"success": false, "image": null, "reason": "NO_AVATAR_PAGE"}));
+    // Codex is still answering.
+    assert_eq!(brain.turn("again").await.unwrap(), "You said: again");
+    brain.stop().await;
+}
+
+#[test]
+fn the_camera_answer_carries_the_picture_or_the_typed_error() {
+    let ok = camera_answer(Ok(vec![0xFF, 0xD8, 0xFF]));
+    assert_eq!(ok["success"], true);
+    assert_eq!(ok["contentItems"][1], json!({"type": "inputImage", "imageUrl": "data:image/jpeg;base64,/9j/"}));
+    let failed = camera_answer(Err(crate::avatar::no_camera("none")));
+    assert_eq!(failed["success"], false);
+    let error: Value = serde_json::from_str(failed["contentItems"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(error["data"], json!({"type": "UNAVAILABLE", "reason": "NO_CAMERA"}));
 }
 
 fn note(raw: Value) -> Option<BrainEvent> {

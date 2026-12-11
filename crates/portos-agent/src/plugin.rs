@@ -310,8 +310,9 @@ impl Actor {
         let (done_tx, mut done) = mpsc::channel::<Done>(16);
         let (events_tx, mut events) = mpsc::channel::<BrainEvent>(64);
         let start = done_tx.clone();
+        let camera = self.settings.sees().then(|| self.avatar.camera());
         tokio::spawn(async move {
-            let brain = CodexBrain::start(&paths.codex, &paths.codex_home, events_tx).await;
+            let brain = CodexBrain::start(&paths.codex, &paths.codex_home, events_tx, camera).await;
             let _ = start.send(Done::Brain(brain.map(Box::new))).await;
         });
         let mut tick = tokio::time::interval(TICK);
@@ -562,6 +563,7 @@ impl Actor {
         self.frame.login = self.login.clone();
         self.frame.voice = self.settings.voice != Voice::Off && self.brain.is_some();
         self.frame.camera = self.settings.sees();
+        self.frame.camera_stills = self.settings.stills();
         self.avatar.publish(self.frame.clone());
         let _ = self.paused.send(self.machine.session().is_some() || !matches!(state, State::Idle | State::Error(_)));
         let status = Status {
@@ -663,7 +665,7 @@ impl AgentPlugin {
             camera: settings.sees(),
         };
         if settings.camera && !settings.sees() {
-            eprintln!("agent: the camera needs voice = \"realtime\" (GPT-Live takes no images); it stays off");
+            eprintln!("agent: the camera needs a voice call (voice = \"off\"); it stays off");
         }
         home::write(&codex_home, &spec)
             .map_err(|e| typed(error_codes::INTERNAL_ERROR, "CODEX_HOME_FAILED", format!("cannot write {}: {e}", codex_home.display())))?;

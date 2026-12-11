@@ -3,6 +3,8 @@
 //! It serves the page (`assets/`), the VRM model and its emotes, streams the
 //! droid's state to the page as server-sent events, and passes the page's
 //! clicks, call offers and speaking flags to the worker as [`AvatarRequest`]s.
+//! The brain's `camera` tool asks the page for a picture through it
+//! ([`Camera`]): a `look` event out, the page's JPEG back.
 //!
 //! Every request must carry the server's random token (`?t=`) and a `Host`
 //! of `127.0.0.1:<port>` or `localhost:<port>` (against DNS rebinding);
@@ -12,8 +14,10 @@ mod http;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashMap;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -23,6 +27,9 @@ use tokio::sync::{Semaphore, broadcast, mpsc, oneshot, watch};
 use tokio::time::{Instant, interval_at, timeout};
 
 use http::{Head, ReadError};
+use portos_jsonrpc::{RpcError, error_codes};
+
+use crate::settings::typed;
 
 const PAGE: &[u8] = include_bytes!("../../assets/index.html");
 const SCRIPT: &[u8] = include_bytes!("../../assets/avatar.js");
@@ -58,9 +65,14 @@ const LINGER: Duration = Duration::from_secs(2);
 const MAX_CONNECTIONS: usize = 64;
 /// Frames an event stream may fall behind before it skips to the latest.
 const FRAME_BACKLOG: usize = 32;
+/// How long the `camera` tool waits for the page's picture.
+pub const LOOK_TIMEOUT: Duration = Duration::from_secs(5);
+/// The largest picture the page may send (its own cap is the same).
+pub const MAX_PICTURE: usize = 64 * 1024;
 
 /// What the page shows: the droid's state, caption, sign-in and call.
 #[derive(Debug, Clone, PartialEq, Default, serde::Serialize)]
+#[allow(clippy::struct_excessive_bools)] // the page's flags, sent as JSON
 pub struct Frame {
     /// "setup", "idle", "listening", "thinking", "speaking" or "error".
     pub state: String,
@@ -73,10 +85,13 @@ pub struct Frame {
     pub login: Option<crate::codex::Login>,
     /// The page starts a WebRTC call on a "listening" frame only when true.
     pub voice: bool,
-    /// The call also opens the camera and shows the model a frame when the
-    /// user starts speaking (the `camera` setting). The page never opens the
-    /// camera without it.
+    /// The call also opens the camera, so the brain's `camera` tool can ask
+    /// for a picture (the `camera` setting). The page never opens the camera
+    /// without it.
     pub camera: bool,
+    /// The call also shows the realtime model a frame when the user starts
+    /// speaking (`camera` on a Realtime API call).
+    pub camera_stills: bool,
     pub session: Option<String>,
     /// A reply to say now: the page brings the window forward and, when
     /// `aloud`, speaks it. Only in the frame that carries it.
@@ -126,7 +141,20 @@ struct Shared {
     requests: mpsc::Sender<AvatarRequest>,
     latest: Mutex<Frame>,
     frames: broadcast::Sender<Frame>,
+    /// Picture requests to the open pages (`event: look`).
+    looks: broadcast::Sender<u64>,
+    next_look: AtomicU64,
+    /// Picture requests waiting for a page's answer, by id.
+    pending: Mutex<HashMap<u64, Pending>>,
     stop: watch::Sender<bool>,
+}
+
+/// A picture request: the first JPEG answers it; it fails when every page
+/// asked says it has no camera.
+struct Pending {
+    reply: oneshot::Sender<Option<Vec<u8>>>,
+    /// Pages that have not answered yet.
+    waiting: usize,
 }
 
 impl AvatarServer {
@@ -145,8 +173,21 @@ impl AvatarServer {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
         let port = listener.local_addr()?.port();
         let (frames, _) = broadcast::channel(FRAME_BACKLOG);
+        let (looks, _) = broadcast::channel(FRAME_BACKLOG);
         let (stop, _) = watch::channel(false);
-        let shared = Arc::new(Shared { port, token, model, emotes, requests, latest: Mutex::new(Frame::default()), frames, stop });
+        let shared = Arc::new(Shared {
+            port,
+            token,
+            model,
+            emotes,
+            requests,
+            latest: Mutex::new(Frame::default()),
+            frames,
+            looks,
+            next_look: AtomicU64::new(0),
+            pending: Mutex::new(HashMap::new()),
+            stop,
+        });
         tokio::spawn(accept(listener, Arc::clone(&shared)));
         Ok(AvatarServer { shared })
     }
@@ -181,6 +222,70 @@ impl AvatarServer {
     pub fn stop(&self) {
         self.shared.stop.send_replace(true);
     }
+
+    /// A handle that asks the open pages for a camera picture.
+    #[must_use]
+    pub fn camera(&self) -> Camera {
+        Camera { shared: Arc::clone(&self.shared) }
+    }
+}
+
+/// Asks the avatar page for what its camera sees now: the brain's `camera`
+/// tool. The picture is held in memory only, for the one answer.
+#[derive(Clone)]
+pub struct Camera {
+    shared: Arc<Shared>,
+}
+
+impl std::fmt::Debug for Camera {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Camera")
+    }
+}
+
+/// No page is open to take the picture.
+pub const NO_AVATAR_PAGE: &str = "NO_AVATAR_PAGE";
+/// The page has no camera open: no voice call, the setting is off, or the
+/// camera is blocked or missing.
+pub const NO_CAMERA: &str = "NO_CAMERA";
+/// The page did not answer in time.
+pub const CAMERA_TIMEOUT: &str = "CAMERA_TIMEOUT";
+
+/// The `camera` tool's error when there is no camera picture to be had.
+#[must_use]
+pub fn no_camera(why: &str) -> RpcError {
+    typed(error_codes::UNAVAILABLE, NO_CAMERA, why)
+}
+
+impl Camera {
+    /// The page's current camera picture, a JPEG of at most [`MAX_PICTURE`]
+    /// bytes, within `within`.
+    ///
+    /// # Errors
+    /// [`NO_AVATAR_PAGE`], [`NO_CAMERA`] or [`CAMERA_TIMEOUT`].
+    pub async fn look(&self, within: Duration) -> Result<Vec<u8>, RpcError> {
+        let shared = &self.shared;
+        let id = shared.next_look.fetch_add(1, Ordering::Relaxed) + 1;
+        let (reply, answer) = oneshot::channel();
+        // Under the lock, so an answer cannot come before the request is known.
+        {
+            let mut pending = shared.pending();
+            let pages = shared.looks.receiver_count();
+            if pages == 0 || shared.looks.send(id).is_err() {
+                return Err(typed(error_codes::UNAVAILABLE, NO_AVATAR_PAGE, "no avatar page is open to take the picture"));
+            }
+            pending.insert(id, Pending { reply, waiting: pages });
+        }
+        let answer = timeout(within, answer).await;
+        shared.pending().remove(&id);
+        match answer {
+            Ok(Ok(Some(jpeg))) => Ok(jpeg),
+            Ok(Ok(None) | Err(_)) => {
+                Err(no_camera("the avatar page has no camera open (it opens one only during a voice call with the camera setting on)"))
+            }
+            Err(_) => Err(typed(error_codes::TIMEOUT, CAMERA_TIMEOUT, "the avatar page did not send the picture in time")),
+        }
+    }
 }
 
 impl Drop for AvatarServer {
@@ -192,6 +297,27 @@ impl Drop for AvatarServer {
 impl Shared {
     fn latest(&self) -> MutexGuard<'_, Frame> {
         self.latest.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn pending(&self) -> MutexGuard<'_, HashMap<u64, Pending>> {
+        self.pending.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A page's answer to picture request `id`: a JPEG, or none. False when
+    /// no such request waits (never asked, answered or given up).
+    fn answer(&self, id: u64, picture: Option<Vec<u8>>) -> bool {
+        let mut pending = self.pending();
+        let Some(p) = pending.get_mut(&id) else { return false };
+        if picture.is_none() {
+            p.waiting = p.waiting.saturating_sub(1);
+            if p.waiting > 0 {
+                return true;
+            }
+        }
+        if let Some(p) = pending.remove(&id) {
+            let _ = p.reply.send(picture);
+        }
+        true
     }
 
     /// A receiver for frames after the latest, and the latest itself.
@@ -323,11 +449,20 @@ async fn route(stream: &mut TcpStream, shared: &Shared, mut head: Head) -> Done 
         "/v1/events" => return events(stream, shared, head_only).await,
         "/v1/wake" | "/v1/speaking" | "/v1/ended" | "/v1/call" if !post => http::status(stream, 405).await,
         "/v1/wake" | "/v1/speaking" | "/v1/ended" | "/v1/call" => return command(stream, shared, &mut head).await,
-        _ => match path.strip_prefix("/v1/emotes/") {
-            Some(name) if get => emote(stream, shared, name, head_only).await,
-            Some(_) => http::status(stream, 405).await,
-            None => http::status(stream, 404).await,
-        },
+        _ => {
+            if let Some(look) = path.strip_prefix("/v1/look/") {
+                if !post {
+                    http::status(stream, 405).await;
+                    return Done::Respond;
+                }
+                return picture(stream, shared, look, &mut head).await;
+            }
+            match path.strip_prefix("/v1/emotes/") {
+                Some(name) if get => emote(stream, shared, name, head_only).await,
+                Some(_) => http::status(stream, 405).await,
+                None => http::status(stream, 404).await,
+            }
+        }
     }
     Done::Respond
 }
@@ -391,6 +526,7 @@ async fn events(stream: &mut TcpStream, shared: &Shared, head_only: bool) -> Don
         return Done::Respond;
     }
     let (mut frames, first) = shared.subscribe();
+    let mut looks = shared.looks.subscribe();
     let mut out = sse.as_bytes().to_vec();
     out.extend_from_slice(&data(&first));
     let mut keepalive = interval_at(Instant::now() + KEEPALIVE, KEEPALIVE);
@@ -424,9 +560,58 @@ async fn events(stream: &mut TcpStream, shared: &Shared, head_only: bool) -> Don
                 }
                 Err(broadcast::error::RecvError::Closed) => break,
             },
+            look = looks.recv() => match look {
+                Ok(id) => format!("event: look\ndata: {{\"id\":{id}}}\n\n").into_bytes(),
+                // A missed request times out on the worker's side.
+                Err(broadcast::error::RecvError::Lagged(_)) => Vec::new(),
+                Err(broadcast::error::RecvError::Closed) => break,
+            },
         };
     }
     Done::Close
+}
+
+/// `POST /v1/look/<id>` with a JPEG body: the page's picture for request
+/// `id`. `POST /v1/look/<id>/none`: the page has no camera open. 204 when
+/// a waiting request took it; 404 when no request with that id waits (only
+/// the worker issues ids); 400 for a body that is not a JPEG; 413 over
+/// [`MAX_PICTURE`]. The picture is never written anywhere.
+async fn picture(stream: &mut TcpStream, shared: &Shared, look: &str, head: &mut Head) -> Done {
+    let (id, none) = match look.strip_suffix("/none") {
+        Some(id) => (id, true),
+        None => (look, false),
+    };
+    let Ok(id) = id.parse::<u64>() else {
+        http::status(stream, 404).await;
+        return Done::Respond;
+    };
+    if head.content_length > MAX_PICTURE {
+        http::status(stream, 413).await;
+        return Done::Respond;
+    }
+    let body = match http::read_body(stream, head).await {
+        Ok(body) => body,
+        Err(ReadError::Gone) => return Done::Close,
+        Err(ReadError::Bad) => {
+            http::status(stream, 400).await;
+            return Done::Respond;
+        }
+        Err(ReadError::TooLarge) => {
+            http::status(stream, 413).await;
+            return Done::Respond;
+        }
+    };
+    let picture = if none {
+        None
+    } else if body.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some(body)
+    } else {
+        http::status(stream, 400).await;
+        return Done::Respond;
+    };
+    let status = if shared.answer(id, picture) { 204 } else { 404 };
+    http::status(stream, status).await;
+    Done::Respond
 }
 
 /// One SSE event carrying `frame` as JSON.
