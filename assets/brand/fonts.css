@@ -1,0 +1,12 @@
+/* Manrope, the Port OS UI face: variable weight 200 to 800, Latin subset.
+   manrope.woff2 is manrope-latin-wght-normal.woff2 from
+   @fontsource-variable/manrope 5.3.0, under the SIL Open Font License 1.1
+   (OFL.txt). The URL is relative to this stylesheet; a page that serves the
+   font elsewhere, or needs a query on it, declares its own @font-face. */
+@font-face {
+  font-family: Manrope;
+  font-style: normal;
+  font-display: swap;
+  font-weight: 200 800;
+  src: url("manrope.woff2") format("woff2");
+}

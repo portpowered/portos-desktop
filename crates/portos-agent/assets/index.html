@@ -23,14 +23,25 @@
 <div id="bubble" aria-live="polite"></div>
 <audio id="voice" autoplay></audio>
 <script>
-// Every request carries the page's token, so the stylesheet and the script
-// are added here with it rather than as static tags.
+// Every request carries the page's token, so the stylesheets, font, icon and
+// script are added here with it rather than as static tags.
 (function () {
   var q = "?t=" + encodeURIComponent(new URLSearchParams(location.search).get("t") || "");
-  var css = document.createElement("link");
-  css.rel = "stylesheet";
-  css.href = "/avatar.css" + q;
-  document.head.appendChild(css);
+  var icon = document.createElement("link");
+  icon.rel = "icon";
+  icon.href = "/favicon.ico" + q;
+  document.head.appendChild(icon);
+  // Manrope, the Port OS face (assets/brand/fonts.css, with the token).
+  var font = document.createElement("style");
+  font.textContent = '@font-face { font-family: Manrope; font-style: normal; font-display: swap; font-weight: 200 800; src: url("' +
+    "/manrope.woff2" + q + '") format("woff2"); }';
+  document.head.appendChild(font);
+  ["/tokens.css" + q, "/avatar.css" + q].forEach(function (href) {
+    var css = document.createElement("link");
+    css.rel = "stylesheet";
+    css.href = href;
+    document.head.appendChild(css);
+  });
   var js = document.createElement("script");
   js.src = "/avatar.js" + q;
   document.body.appendChild(js);
