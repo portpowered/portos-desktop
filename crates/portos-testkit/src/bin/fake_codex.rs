@@ -451,10 +451,12 @@ fn main() {
                 send(&mut out, &json!({"id": id, "result": {}}));
                 // One call at a time: a new one hangs the last up.
                 _peer = None;
-                let (sdp, call) = answer_call(&home, &params);
+                // A slow answer: before the peer exists, whose ICE would
+                // otherwise give up on a page that has not had its answer.
                 if let Some(ms) = std::fs::read_to_string(home.join("fake-call-delay-ms")).ok().and_then(|t| t.trim().parse().ok()) {
                     std::thread::sleep(std::time::Duration::from_millis(ms));
                 }
+                let (sdp, call) = answer_call(&home, &params);
                 // Asked to gesture: while the droid speaks, as the agent would.
                 if let (Some(peer), Ok(name)) = (&call, std::fs::read_to_string(home.join("fake-gesture-in-call"))) {
                     asked += 1;

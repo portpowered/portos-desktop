@@ -249,6 +249,8 @@ impl FakePeer {
                     out,
                     notes,
                     born: Instant::now(),
+                    received: 0,
+                    sent: 0,
                     opened: channel_opened,
                 };
                 call.run(&flag);
@@ -289,6 +291,10 @@ struct Call {
     /// [`PEER_LOG_FILE`], and when the call started (the notes' clock).
     notes: File,
     born: Instant,
+    /// Datagrams received and sent: a call whose ICE never connects says
+    /// which way its packets did not go.
+    received: u32,
+    sent: u32,
     opened: Arc<OnceLock<Instant>>,
 }
 
@@ -299,7 +305,8 @@ impl Call {
 
     fn run(&mut self, stop: &AtomicBool) {
         let why = self.pump(stop);
-        self.note(&format!("ended: {why}"));
+        let (received, sent) = (self.received, self.sent);
+        self.note(&format!("ended: {why} ({received} datagrams in, {sent} out)"));
         self.rtc.disconnect();
         while let Ok(Output::Transmit(t)) = self.rtc.poll_output() {
             let _ = self.socket.send_to(&t.contents, t.destination);
@@ -323,7 +330,12 @@ impl Call {
                     Err(e) => return format!("str0m output: {e}"),
                     Ok(Output::Timeout(t)) => break t,
                     Ok(Output::Transmit(t)) => {
-                        let _ = self.socket.send_to(&t.contents, t.destination);
+                        if let Err(e) = self.socket.send_to(&t.contents, t.destination) {
+                            self.note(&format!("send to {}: {e}", t.destination));
+                        } else if self.sent == 0 {
+                            self.note(&format!("first datagram out, to {}", t.destination));
+                        }
+                        self.sent += 1;
                     }
                     Ok(Output::Event(event)) => match event {
                         Event::ChannelOpen(id, label) if label == "oai-events" => {
@@ -358,6 +370,10 @@ impl Call {
             let input = match self.socket.recv_from(&mut buf) {
                 Ok((n, source)) => match buf[..n].try_into() {
                     Ok(contents) => {
+                        if self.received == 0 {
+                            self.note(&format!("first datagram in, from {source}"));
+                        }
+                        self.received += 1;
                         Input::Receive(Instant::now(), Receive { proto: Protocol::Udp, source, destination: self.local, contents })
                     }
                     Err(_) => continue,

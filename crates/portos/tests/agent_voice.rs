@@ -546,7 +546,22 @@ fn voice_call_with(
         std::thread::sleep(Duration::from_millis(100));
     };
     // Back to listening once the droid stops talking.
-    wait_for(Duration::from_secs(10), "the droid to listen again", || (state(h) == "listening").then_some(()));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut seen = Vec::new();
+    loop {
+        let now = state(h);
+        if now == "listening" {
+            break;
+        }
+        if seen.last() != Some(&now) {
+            seen.push(now);
+        }
+        if Instant::now() > deadline {
+            let p = page.eval("window.__probe || null").unwrap_or(Value::Null);
+            panic!("timed out waiting for the droid to listen again: its states {seen:?}; the page's speaking flags {}", p["speaking"]);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
     let probe = page.eval("window.__probe").unwrap_or(probe);
 
     let text_reply = text_reply.then(|| {
@@ -838,16 +853,16 @@ fn realtime_a_cut_read_late() {
 }
 
 /// A call Codex answers later than the session's idle time
-/// (`session_idle_seconds`, here 12 s, which leaves a loaded machine's
-/// page time to ask; the answer comes 14 s after it does):
+/// (`session_idle_seconds`, here 15 s, which leaves a loaded machine's
+/// page time to ask; the answer comes 17 s after it does):
 /// setting the call up is not the user being quiet, so the session stays
 /// open and the call goes ahead. Before, the session closed while the page
 /// waited for the answer, and the page hung up.
 #[test]
 fn realtime_a_call_slow_to_answer() {
     let test = "realtime_a_call_slow_to_answer";
-    let config = "session_idle_seconds = 12\n";
-    let Some(seen) = voice_call_with(test, Voice::Realtime, false, false, "", config, &[("fake-call-delay-ms", "14000")]) else { return };
+    let config = "session_idle_seconds = 15\n";
+    let Some(seen) = voice_call_with(test, Voice::Realtime, false, false, "", config, &[("fake-call-delay-ms", "17000")]) else { return };
     let states: Vec<&str> = seen.probe["frames"].as_array().unwrap().iter().filter_map(|f| f["state"].as_str()).collect();
     let up = states.iter().position(|s| *s == "listening").expect("the session never listened");
     assert!(!states[up..].contains(&"idle"), "the session closed during the call: {states:?}");
