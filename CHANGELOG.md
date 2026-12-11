@@ -6,6 +6,10 @@ Each release also calls out every change to permissions, data retention, network
 
 ## [Unreleased]
 
+### Added
+
+- **`portos agent doctor` checks for the code mode host.** With `voice = "realtime"`, the patched Codex needs `codex-code-mode-host` (`codex-code-mode-host.exe` on Windows) beside it for code mode, which the droid's brain tools use; without it they failed at run time and the doctor said nothing. The doctor now prints `Code mode: missing (...)` with a hint to copy it from the same patched build or set `voice = "live"` (`--json`: `codex.code_mode_host`, only with `voice = "realtime"`). Like a refused realtime call, it is advice and does not change the exit code. Not checked with `voice = "live"`, where the stock Codex has what it needs.
+
 ### Fixed
 
 - **The daemon answers while it applies a configuration change.** Loading the configuration checks a bundled plugin by hashing all its files, and it did that on the daemon's async threads, as did the second check before a worker starts and the worker's process start. On a busy machine that took longer than 10 seconds, and the daemon answered nothing meanwhile: after an upgrade, the tray's `portos agent setup` could fail with `DROID_SETUP_FAILED` ("daemon did not answer: request timed out") while the daemon set the new droid plugin up. These steps now run off the async threads.

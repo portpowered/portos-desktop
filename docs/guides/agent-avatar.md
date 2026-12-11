@@ -76,7 +76,7 @@ What you hear depends on `voice`:
 | `voice` | What it does |
 |---|---|
 | `live` (default) | A voice call with GPT-Live (Codex's realtime v3), in your ChatGPT account's voice. Works with the stock Codex. |
-| `realtime` | A voice call over the Realtime API (v2). Needs the patched Codex from Echo (patch 0005); `portos agent doctor` says whether it works once a call has been tried. With the stock Codex, a call fails with [`REALTIME_NEEDS_PATCHED_CODEX`](../reference/errors.md#realtime_needs_patched_codex), and the droid's status names the problem from then on. |
+| `realtime` | A voice call over the Realtime API (v2). Needs the patched Codex from Echo (patch 0005), with `codex-code-mode-host` (`.exe` on Windows) from the same build beside it, or code mode and the droid's brain tools fail; `portos agent doctor` says when it is missing, and whether the voice works once a call has been tried. With the stock Codex, a call fails with [`REALTIME_NEEDS_PATCHED_CODEX`](../reference/errors.md#realtime_needs_patched_codex), and the droid's status names the problem from then on. |
 | `off` | No voice call. The droid takes text from Port OS messages (below) and shows its replies as captions. |
 
 The call runs in the window (WebRTC in the webview).
