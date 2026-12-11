@@ -83,21 +83,3 @@ jobs:
       - run: python tests/python/parallel.py --timeout 240
         timeout-minutes: 6
 
-  # Main only: compiles the release build so release.yml's `package` job,
-  # which has the same job name, flags and environment, restores the
-  # compiled dependencies instead of building them cold (its 10-minute
-  # budget). Pull requests skip it.
-  package:
-    name: release build cache (${{ matrix.os }})
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    timeout-minutes: 12
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo build --workspace --release --locked
-        timeout-minutes: 10

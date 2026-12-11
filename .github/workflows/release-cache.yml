@@ -1,0 +1,48 @@
+# Keeps release.yml's release-build cache warm (its 10-minute budget).
+#
+# rust-cache saves compiled dependencies, not this workspace's crates, so
+# the cache only changes with the dependencies or the toolchain: build it
+# when those change on main, and weekly so the cache (evicted after 7 days
+# unused) is there for the next tag. release.yml's `package` job has the
+# same job name, command and environment, so it restores this cache. Kept
+# out of ci.yml so it never takes runners from the tests.
+name: release-cache
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - Cargo.lock
+      - "**/Cargo.toml"
+      - rust-toolchain.toml
+      - .github/workflows/release-cache.yml
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-cache
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  RUST_BACKTRACE: 1
+
+jobs:
+  package:
+    name: release build cache (${{ matrix.os }})
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --workspace --release --locked
+        timeout-minutes: 10
