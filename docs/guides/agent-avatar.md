@@ -67,7 +67,7 @@ The plugin rewrites `config.toml` and `AGENTS.md` in the droid's Codex home ever
 
 ## 2. Talk to it
 
-Say the wake word, or click the character. The droid starts a session and listens. While a session is open, the window owns the microphone and the wake word is not heard. The session ends after `session_idle_seconds` (30 by default) without speech or replies.
+Say the wake word, or click the character. The droid starts a session and listens. While a session is open, the window owns the microphone and the wake word is not heard. The session ends after `session_idle_seconds` (30 by default) without speech or replies. It does not run out while the window's voice call is being set up, and counts from when the call is up. A window that does not ask for its call within that time finds the session over: wake the droid again.
 
 The window is small, frameless and stays on top. Drag it by the thin strip at its top. Closing it does not stop the droid; `portos instances restart agent` opens it again.
 
@@ -166,7 +166,7 @@ The droid's instance is `config/instances.d/agent.toml`. Its `[config]` keys:
 | `avatar` | `"window"` or `"none"` | `"window"` | `none` opens no window; the avatar page is still served on loopback (tests, or another screen). |
 | `avatar_port` | integer, 0 to 65535 | `0` | The avatar page server's loopback port; 0 picks a free one. |
 | `vrm` | string | none (the eyes) | The character's `.vrm` file. `portos agent avatar` and the tray's Choose agent… set it. |
-| `session_idle_seconds` | integer, 5 to 3600 | `30` | How long a session waits without activity before it ends. |
+| `session_idle_seconds` | integer, 5 to 3600 | `30` | How long a session waits without activity before it ends. Setting up the voice call counts as activity. |
 | `unattended` | bool | `true` | Safeguards off: Codex runs with full access and never asks for approval. `false` keeps Codex's workspace sandbox and approvals. |
 
 For example, the droid with the wake word off and no voice, as an instance file:

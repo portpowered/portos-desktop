@@ -95,7 +95,7 @@ The droid; see [the droid guide](../guides/agent-avatar.md). `portos agent setup
 | `avatar` | `"window"` or `"none"` | `"window"` | `window` opens the avatar window. `none` serves the avatar page on loopback only (tests, or another screen). |
 | `avatar_port` | integer, 0 to 65535 | `0` | The loopback port of the avatar page server; `0` picks a free one. |
 | `vrm` | string | none | The character's VRM model (VRM 0.x or 1.0, at most 48 MiB). Without one, or if the file is missing, the droid is a pair of eyes. `portos agent avatar` sets it. |
-| `session_idle_seconds` | integer, 5 to 3600 | `30` | How long a session waits without speech or replies before it ends. |
+| `session_idle_seconds` | integer, 5 to 3600 | `30` | How long a session waits without speech or replies before it ends. It does not end while the window's voice call is being set up, and counts from when the call is up. |
 | `unattended` | bool | `true` | Safeguards off: the droid's Codex runs with `sandbox_mode = "danger-full-access"` and `approval_policy = "never"`. `false` uses `workspace-write` and `on-request`; the droid refuses approval requests, so commands that need one do not run. |
 
 ## `plugins/<id>/<version>/plugin.toml`

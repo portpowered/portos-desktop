@@ -37,6 +37,9 @@
 //!   realtime start with a real offer also calls the `gesture` tool with
 //!   that name [`realtime::script::GESTURE_MS`] into the call's script
 //!   (see [`FakePeer::opened`]): while the droid is speaking.
+//! - With `CODEX_HOME/fake-call-delay-ms` (holding a number), a realtime
+//!   start's SDP answer comes that many milliseconds late, as from a slow
+//!   network.
 //! - A realtime start with a real SDP offer (the droid's page) is answered
 //!   by a fake realtime peer on loopback ([`portos_testkit::realtime`]): it
 //!   plays the barge-in script on the `oai-events` data channel and appends
@@ -449,6 +452,9 @@ fn main() {
                 // One call at a time: a new one hangs the last up.
                 _peer = None;
                 let (sdp, call) = answer_call(&home, &params);
+                if let Some(ms) = std::fs::read_to_string(home.join("fake-call-delay-ms")).ok().and_then(|t| t.trim().parse().ok()) {
+                    std::thread::sleep(std::time::Duration::from_millis(ms));
+                }
                 // Asked to gesture: while the droid speaks, as the agent would.
                 if let (Some(peer), Ok(name)) = (&call, std::fs::read_to_string(home.join("fake-gesture-in-call"))) {
                     asked += 1;

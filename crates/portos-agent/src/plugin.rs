@@ -207,6 +207,7 @@ impl Droid {
             login: None,
             signed_in_early: false,
             call_up: false,
+            calls_pending: 0,
             said: 0,
             next_say: None,
             shown: 0,
@@ -277,7 +278,12 @@ fn spawn_window(program: &Path, url: &str, camera: bool) -> std::io::Result<std:
 enum Done {
     Brain(Result<Box<CodexBrain>, RpcError>),
     Signed(Result<Option<Login>, RpcError>),
-    Turn { session: String, result: Result<String, RpcError> },
+    Turn {
+        session: String,
+        result: Result<String, RpcError>,
+    },
+    /// Codex answered the page's call, or failed to.
+    CallSettled,
 }
 
 struct Actor {
@@ -291,6 +297,10 @@ struct Actor {
     /// device code (a fast sign-in races `account/login/start`'s reply).
     signed_in_early: bool,
     call_up: bool,
+    /// Calls the page asked for that Codex has not answered yet (each
+    /// bounded by the call's timeouts): the session does not idle out
+    /// meanwhile.
+    calls_pending: u32,
     /// Replies said to come forward so far: the next one's [`Say::id`].
     said: u64,
     /// The reply to say in the next frame.
@@ -335,6 +345,9 @@ impl Actor {
                 Some(event) = events.recv() => self.brain_event(event, &done_tx),
                 Some(d) = done.recv() => self.done(d, &done_tx),
                 _ = tick.tick() => {
+                    if self.calls_pending > 0 {
+                        self.handle(Event::Activity);
+                    }
                     let _ = self.try_handle(Event::Tick, &done_tx);
                 }
             }
@@ -394,13 +407,21 @@ impl Actor {
                     return;
                 };
                 self.call_up = true;
+                // Setting the call up is not the user being quiet: the
+                // session does not idle out while Codex answers, and its
+                // idle time counts from when they can talk. A slow window
+                // or a slow answer does not close it first.
+                self.calls_pending += 1;
+                self.handle(Event::Activity);
                 let (voice, speaker) = (self.settings.voice, self.settings.voice_name.clone());
                 eprintln!("agent: voice call requested");
+                let done = done.clone();
                 tokio::spawn(async move {
                     let answer = brain.call(&sdp, voice, speaker.as_deref()).await.map_err(|e| e.message);
                     if let Err(why) = &answer {
                         eprintln!("agent: voice call failed: {why}");
                     }
+                    let _ = done.send(Done::CallSettled).await;
                     let _ = reply.send(answer);
                 });
             }
@@ -441,6 +462,10 @@ impl Actor {
 
     fn done(&mut self, d: Done, done: &mpsc::Sender<Done>) {
         match d {
+            Done::CallSettled => {
+                self.calls_pending = self.calls_pending.saturating_sub(1);
+                self.handle(Event::Activity);
+            }
             Done::Brain(Ok(brain)) => {
                 self.brain = Some(Arc::from(brain));
                 self.signed_in_early = false;

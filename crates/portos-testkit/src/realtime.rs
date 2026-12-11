@@ -40,6 +40,10 @@ use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc, RtcConfig}
 /// messages to.
 pub const RECEIVED_FILE: &str = "realtime-received.jsonl";
 
+/// The file next to [`RECEIVED_FILE`] where the peer notes how its call
+/// went (opened, the script sent, why it ended), for a test that times out.
+pub const PEER_LOG_FILE: &str = "realtime-peer.log";
+
 /// The largest data-channel message when the SDP names none (RFC 8841):
 /// the most the peer takes.
 pub const DEFAULT_MESSAGE_MAX: u32 = 64 * 1024;
@@ -225,6 +229,8 @@ impl FakePeer {
         // for an answer that names none.
         let answer: String = answer.split_inclusive('\n').filter(|l| !l.starts_with("a=max-message-size:")).collect();
         let out = OpenOptions::new().create(true).append(true).open(record).map_err(|e| format!("{}: {e}", record.display()))?;
+        let notes = record.with_file_name(PEER_LOG_FILE);
+        let notes = OpenOptions::new().create(true).append(true).open(&notes).map_err(|e| format!("{}: {e}", notes.display()))?;
         let stop = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&stop);
         let opened = Arc::new(OnceLock::new());
@@ -232,7 +238,19 @@ impl FakePeer {
         let thread = std::thread::Builder::new()
             .name("fake-realtime".into())
             .spawn(move || {
-                let mut call = Call { rtc, socket, local, script, next: 0, channel: None, read: None, out, opened: channel_opened };
+                let mut call = Call {
+                    rtc,
+                    socket,
+                    local,
+                    script,
+                    next: 0,
+                    channel: None,
+                    read: None,
+                    out,
+                    notes,
+                    born: Instant::now(),
+                    opened: channel_opened,
+                };
                 call.run(&flag);
             })
             .map_err(|e| format!("start the call thread: {e}"))?;
@@ -268,24 +286,48 @@ struct Call {
     /// When the page said it read the first reply's start ([`READ_TYPE`]).
     read: Option<Instant>,
     out: File,
+    /// [`PEER_LOG_FILE`], and when the call started (the notes' clock).
+    notes: File,
+    born: Instant,
     opened: Arc<OnceLock<Instant>>,
 }
 
 impl Call {
+    fn note(&mut self, what: &str) {
+        let _ = writeln!(self.notes, "{} ms: {what}", self.born.elapsed().as_millis());
+    }
+
     fn run(&mut self, stop: &AtomicBool) {
+        let why = self.pump(stop);
+        self.note(&format!("ended: {why}"));
+        self.rtc.disconnect();
+        while let Ok(Output::Transmit(t)) = self.rtc.poll_output() {
+            let _ = self.socket.send_to(&t.contents, t.destination);
+        }
+    }
+
+    /// Runs the call until it ends; why it did.
+    fn pump(&mut self, stop: &AtomicBool) -> String {
         let started = Instant::now();
         let mut buf = vec![0u8; 2000];
-        while !stop.load(Ordering::Relaxed) && started.elapsed() < LIFETIME {
+        loop {
+            if stop.load(Ordering::Relaxed) {
+                return "hung up".to_owned();
+            }
+            if started.elapsed() >= LIFETIME {
+                return "its lifetime is over".to_owned();
+            }
             self.send_due();
             let timeout = loop {
                 match self.rtc.poll_output() {
-                    Err(_) => return,
+                    Err(e) => return format!("str0m output: {e}"),
                     Ok(Output::Timeout(t)) => break t,
                     Ok(Output::Transmit(t)) => {
                         let _ = self.socket.send_to(&t.contents, t.destination);
                     }
                     Ok(Output::Event(event)) => match event {
                         Event::ChannelOpen(id, label) if label == "oai-events" => {
+                            self.note("channel open");
                             let now = Instant::now();
                             self.channel = Some((id, now));
                             if !self.script.iter().any(Step::is_sync) {
@@ -302,14 +344,16 @@ impl Call {
                             let _ = self.out.write_all(&line);
                             let _ = self.out.flush();
                         }
-                        Event::IceConnectionStateChange(IceConnectionState::Disconnected) => return,
+                        Event::IceConnectionStateChange(IceConnectionState::Disconnected) => return "ICE disconnected".to_owned(),
+                        Event::IceConnectionStateChange(state) => self.note(&format!("ICE {state:?}")),
+                        Event::Connected => self.note("connected"),
                         _ => {}
                     },
                 }
             };
             let wait = timeout.saturating_duration_since(Instant::now()).clamp(Duration::from_millis(1), PUMP);
-            if self.socket.set_read_timeout(Some(wait)).is_err() {
-                return;
+            if let Err(e) = self.socket.set_read_timeout(Some(wait)) {
+                return format!("socket timeout: {e}");
             }
             let input = match self.socket.recv_from(&mut buf) {
                 Ok((n, source)) => match buf[..n].try_into() {
@@ -321,15 +365,11 @@ impl Call {
                 Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::ConnectionReset) => {
                     Input::Timeout(Instant::now())
                 }
-                Err(_) => return,
+                Err(e) => return format!("socket receive: {e} ({:?})", e.kind()),
             };
-            if self.rtc.handle_input(input).is_err() {
-                return;
+            if let Err(e) = self.rtc.handle_input(input) {
+                return format!("str0m input: {e}");
             }
-        }
-        self.rtc.disconnect();
-        while let Ok(Output::Transmit(t)) = self.rtc.poll_output() {
-            let _ = self.socket.send_to(&t.contents, t.destination);
         }
     }
 
@@ -350,11 +390,16 @@ impl Call {
                 self.channel = Some((id, zero));
                 let _ = self.opened.set(zero);
                 self.next += 1;
+                self.note(if self.read.is_some() { "synced: the page read the reply's start" } else { "synced: no word from the page" });
                 continue;
             }
             let Some(mut channel) = self.rtc.channel(id) else { return };
             match channel.write(false, step.event.to_string().as_bytes()) {
-                Ok(true) => self.next += 1,
+                Ok(true) => {
+                    let kind = step.event["type"].as_str().unwrap_or_default().to_owned();
+                    self.next += 1;
+                    self.note(&format!("sent {kind}"));
+                }
                 // The send buffer is full: try again on the next turn.
                 _ => return,
             }
