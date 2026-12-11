@@ -24,6 +24,12 @@ use tokio_tungstenite::tungstenite::{self, Message, WebSocket};
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long one `DevTools` call may take.
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long one request to the `DevTools` HTTP endpoints may take.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a page that was asked to open has before it is asked again.
+const OPEN_AGAIN: Duration = Duration::from_secs(2);
+/// How many lines of the browser's log a failure shows.
+const LOG_TAIL: usize = 30;
 /// How long a closed browser has to exit before it is killed.
 const EXIT_TIMEOUT: Duration = Duration::from_secs(10);
 /// How often a wait looks again.
@@ -78,6 +84,7 @@ pub fn find_or_skip(test: &str) -> Option<PathBuf> {
 pub struct Browser {
     child: Option<Child>,
     port: u16,
+    log: PathBuf,
 }
 
 impl Browser {
@@ -115,15 +122,15 @@ impl Browser {
             // namespaces for Chrome's sandbox.
             command.arg("--no-sandbox");
         }
-        let log = std::fs::File::create(log).unwrap_or_else(|e| panic!("{}: {e}", log.display()));
+        let stderr = std::fs::File::create(log).unwrap_or_else(|e| panic!("{}: {e}", log.display()));
         let child = command
             .arg("about:blank")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(log)
+            .stderr(stderr)
             .spawn()
             .unwrap_or_else(|e| panic!("cannot start {}: {e}", exe.display()));
-        let mut browser = Browser { child: Some(child), port: 0 };
+        let mut browser = Browser { child: Some(child), port: 0, log: log.to_owned() };
         let active = profile.join("DevToolsActivePort");
         let deadline = Instant::now() + START_TIMEOUT;
         loop {
@@ -134,9 +141,9 @@ impl Browser {
             if let Some(child) = browser.child.as_mut()
                 && let Ok(Some(status)) = child.try_wait()
             {
-                panic!("the browser exited at start ({status}); see its log");
+                panic!("the browser exited at start ({status}); {}", browser.log_tail());
             }
-            assert!(Instant::now() < deadline, "the browser did not open its debugging port in time");
+            assert!(Instant::now() < deadline, "the browser did not open its debugging port in time; {}", browser.log_tail());
             std::thread::sleep(POLL);
         }
         browser
@@ -144,29 +151,95 @@ impl Browser {
 
     /// A `DevTools` session on the browser itself.
     fn root(&self) -> Result<Cdp, String> {
-        let version = http_get(self.port, "/json/version")?;
+        let version = http(self.port, "GET", "/json/version")?;
         let url = version.get("webSocketDebuggerUrl").and_then(Value::as_str).ok_or("no browser debugger URL")?;
         Cdp::connect(url)
     }
 
-    /// A `DevTools` session on the browser's page.
+    /// The browser's targets, as `/json/list` lists them.
+    ///
+    /// # Errors
+    ///
+    /// When the browser does not answer in time or answers what is not JSON.
+    pub fn targets(&self) -> Result<Value, String> {
+        http(self.port, "GET", "/json/list")
+    }
+
+    /// A `DevTools` session on the browser's page. A page that refuses the
+    /// session or does not answer it (one closing, still listed) is passed
+    /// over; a browser with no page that takes one is asked to open one,
+    /// rather than waited on.
     ///
     /// # Panics
     ///
-    /// When the browser has no page or refuses the connection.
+    /// When the browser has no page that takes a session and cannot open one
+    /// in time. The message says what `/json/list` last answered, what
+    /// attaching and opening a page answered, and how the browser's log ends.
     #[must_use]
     pub fn page(&self) -> Cdp {
-        let deadline = Instant::now() + START_TIMEOUT;
+        let started = Instant::now();
+        let deadline = started + START_TIMEOUT;
+        let mut attached = String::from("not tried");
+        let mut opened = String::from("not tried");
+        let mut last_open: Option<Instant> = None;
         loop {
-            let found = http_get(self.port, "/json/list").ok().and_then(|list| {
-                list.as_array()?.iter().find(|t| t["type"] == "page").and_then(|t| t["webSocketDebuggerUrl"].as_str().map(str::to_owned))
-            });
-            if let Some(url) = found {
-                return Cdp::connect(&url).unwrap_or_else(|e| panic!("cannot attach to the page: {e}"));
-            }
-            assert!(Instant::now() < deadline, "the browser has no page");
+            let listed = match self.targets() {
+                Ok(list) => {
+                    let pages = list.as_array().into_iter().flatten().filter(|t| t["type"] == "page");
+                    for url in pages.filter_map(|t| t["webSocketDebuggerUrl"].as_str()) {
+                        match Cdp::attach(url) {
+                            Ok(cdp) => return cdp,
+                            Err(e) => attached = e,
+                        }
+                    }
+                    if last_open.is_none_or(|at| at.elapsed() >= OPEN_AGAIN) {
+                        last_open = Some(Instant::now());
+                        match self.open_page().and_then(|url| Cdp::attach(&url)) {
+                            Ok(cdp) => return cdp,
+                            Err(e) => opened = e,
+                        }
+                    }
+                    targets(&list)
+                }
+                Err(e) => e,
+            };
+            assert!(
+                Instant::now() < deadline,
+                "the browser has no page after {:.1} s: /json/list answered {}; attaching to a page answered {attached}; opening one answered {opened}; {}",
+                started.elapsed().as_secs_f64(),
+                clip(&listed),
+                self.log_tail()
+            );
             std::thread::sleep(POLL);
         }
+    }
+
+    /// Opens a blank page and returns its debugger URL: `PUT /json/new`, else
+    /// `Target.createTarget` on the browser's own session.
+    fn open_page(&self) -> Result<String, String> {
+        let by_http = match http(self.port, "PUT", "/json/new?about:blank") {
+            Ok(target) => match target["webSocketDebuggerUrl"].as_str() {
+                Some(url) => return Ok(url.to_owned()),
+                None => format!("no debugger URL in {}", clip(&target.to_string())),
+            },
+            Err(e) => e,
+        };
+        let by_cdp = self.root().and_then(|mut root| root.call("Target.createTarget", json!({"url": "about:blank"})));
+        match by_cdp {
+            Ok(result) => match result["targetId"].as_str() {
+                Some(id) => Ok(format!("ws://127.0.0.1:{}/devtools/page/{id}", self.port)),
+                None => Err(format!("{by_http}; Target.createTarget answered {result}")),
+            },
+            Err(e) => Err(format!("{by_http}; {e}")),
+        }
+    }
+
+    /// The last lines of the browser's log, for a failure message.
+    fn log_tail(&self) -> String {
+        let text = std::fs::read(&self.log).map_or_else(|_| String::new(), |b| String::from_utf8_lossy(&b).into_owned());
+        let lines: Vec<&str> = text.lines().collect();
+        let tail = lines[lines.len().saturating_sub(LOG_TAIL)..].join("\n");
+        format!("its log ({}) ends:\n{tail}", self.log.display())
     }
 }
 
@@ -188,12 +261,39 @@ impl Drop for Browser {
     }
 }
 
-/// A plain HTTP GET of a `DevTools` JSON endpoint on loopback.
-fn http_get(port: u16, path: &str) -> Result<Value, String> {
+/// The targets of a `/json/list` answer as `type url` pairs, for a failure
+/// message.
+fn targets(list: &Value) -> String {
+    match list.as_array() {
+        Some(targets) => {
+            let shown: Vec<String> =
+                targets.iter().map(|t| format!("{} {}", t["type"].as_str().unwrap_or("?"), t["url"].as_str().unwrap_or("?"))).collect();
+            format!("[{}]", shown.join(", "))
+        }
+        None => clip(&list.to_string()),
+    }
+}
+
+/// At most 2000 characters of `text`, for a failure message.
+fn clip(text: &str) -> String {
+    match text.char_indices().nth(2000) {
+        Some((at, _)) => format!("{}...", &text[..at]),
+        None => text.to_owned(),
+    }
+}
+
+/// A plain HTTP request for a `DevTools` JSON endpoint on loopback. A browser
+/// that does not answer in [`REQUEST_TIMEOUT`] is an error, so a wait asks
+/// again rather than spending its whole time on one request.
+fn http(port: u16, method: &str, path: &str) -> Result<Value, String> {
     use std::io::{Read, Write};
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).map_err(|e| e.to_string())?;
-    stream.set_read_timeout(Some(CALL_TIMEOUT)).map_err(|e| e.to_string())?;
-    write!(stream, "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n").map_err(|e| e.to_string())?;
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).map_err(|e| format!("{method} {path}: {e}"))?;
+    stream.set_read_timeout(Some(REQUEST_TIMEOUT)).map_err(|e| e.to_string())?;
+    write!(stream, "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        .map_err(|e| format!("{method} {path}: {e}"))?;
+    let parse = |head: &str, body: &str| {
+        serde_json::from_str(body).map_err(|e| format!("{method} {path}: {} {e}: {}", head.lines().next().unwrap_or(""), clip(body)))
+    };
     // Chrome keeps the connection open: read up to the body's length.
     let mut bytes = Vec::new();
     let mut chunk = [0u8; 4096];
@@ -206,13 +306,13 @@ fn http_get(port: u16, path: &str) -> Result<Value, String> {
                 .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
                 .and_then(|(_, v)| v.trim().parse().ok());
             if length.is_some_and(|n| body.len() >= n) {
-                return serde_json::from_str(body).map_err(|e| format!("{path}: {e}"));
+                return parse(head, body);
             }
         }
-        let n = stream.read(&mut chunk).map_err(|e| format!("{path}: {e}"))?;
+        let n = stream.read(&mut chunk).map_err(|e| format!("{method} {path}: {e}"))?;
         if n == 0 {
-            let body = text.split_once("\r\n\r\n").map_or("", |(_, b)| b);
-            return serde_json::from_str(body).map_err(|e| format!("{path}: {e}"));
+            let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+            return parse(head, body);
         }
         drop(text);
         bytes.extend_from_slice(&chunk[..n]);
@@ -228,10 +328,26 @@ pub struct Cdp {
 impl Cdp {
     fn connect(url: &str) -> Result<Cdp, String> {
         let (ws, _) = tungstenite::connect(url).map_err(|e| format!("{url}: {e}"))?;
-        if let MaybeTlsStream::Plain(stream) = ws.get_ref() {
-            stream.set_read_timeout(Some(CALL_TIMEOUT)).map_err(|e| e.to_string())?;
+        let mut cdp = Cdp { ws, next: 0 };
+        cdp.set_timeout(CALL_TIMEOUT)?;
+        Ok(cdp)
+    }
+
+    /// A session on a page that answers it: one closing can still be listed
+    /// and take the connection, then refuse or drop the first call.
+    fn attach(url: &str) -> Result<Cdp, String> {
+        let mut cdp = Cdp::connect(url)?;
+        cdp.set_timeout(REQUEST_TIMEOUT)?;
+        cdp.call("Runtime.evaluate", json!({"expression": "1"})).map_err(|e| format!("{url}: {e}"))?;
+        cdp.set_timeout(CALL_TIMEOUT)?;
+        Ok(cdp)
+    }
+
+    fn set_timeout(&mut self, timeout: Duration) -> Result<(), String> {
+        if let MaybeTlsStream::Plain(stream) = self.ws.get_ref() {
+            stream.set_read_timeout(Some(timeout)).map_err(|e| e.to_string())?;
         }
-        Ok(Cdp { ws, next: 0 })
+        Ok(())
     }
 
     /// Calls `method` and returns its result; events that arrive meanwhile

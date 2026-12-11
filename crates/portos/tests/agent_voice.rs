@@ -68,6 +68,29 @@ const PROBE: &str = r#"
   const now = () => performance.now();
   const starts = ["output_audio_buffer.started", "output_transcript.added"];
   let read = false;
+  // For a call that times out: the page's warnings, and how its call went.
+  const log = (window.__log = []);
+  for (const k of ["warn", "error"]) {
+    const f = console[k].bind(console);
+    console[k] = (...a) => { log.push({ at: now(), k, text: a.map(String).join(" ") }); f(...a); };
+  }
+  const fetchLog = window.fetch;
+  window.fetch = (u, o) => {
+    const r = fetchLog(u, o);
+    if (String(u).startsWith("/v1/call")) {
+      log.push({ at: now(), k: "call" });
+      r.then((res) => log.push({ at: now(), k: "call answered", text: String(res.status) }), (e) => log.push({ at: now(), k: "call failed", text: String(e) }));
+    }
+    return r;
+  };
+  const Pc = window.RTCPeerConnection;
+  const setRemote = Pc.prototype.setRemoteDescription;
+  Pc.prototype.setRemoteDescription = function (...a) {
+    log.push({ at: now(), k: "answer set" });
+    this.addEventListener("connectionstatechange", () => log.push({ at: now(), k: "pc", text: this.connectionState }));
+    this.addEventListener("iceconnectionstatechange", () => log.push({ at: now(), k: "ice", text: this.iceConnectionState }));
+    return setRemote.apply(this, a);
+  };
   const md = navigator.mediaDevices;
   const gum = md.getUserMedia.bind(md);
   md.getUserMedia = (c) => { p.media.push(JSON.parse(JSON.stringify(c))); return gum(c); };
@@ -79,6 +102,8 @@ const PROBE: &str = r#"
   const channel = RTCPeerConnection.prototype.createDataChannel;
   RTCPeerConnection.prototype.createDataChannel = function (...args) {
     const dc = channel.apply(this, args);
+    dc.addEventListener("open", () => log.push({ at: now(), k: "channel open" }));
+    dc.addEventListener("close", () => log.push({ at: now(), k: "channel closed" }));
     dc.addEventListener("message", (e) => {
       try {
         const type = JSON.parse(e.data).type;
@@ -97,6 +122,7 @@ const PROBE: &str = r#"
     s.addEventListener("message", (e) => {
       try { p.frames.push({ at: now(), state: JSON.parse(e.data).state }); } catch {}
     });
+    s.addEventListener("look", (e) => log.push({ at: now(), k: "look", text: e.data }));
     return s;
   };
   document.addEventListener("DOMContentLoaded", () => {
@@ -430,23 +456,65 @@ impl Seen {
     }
 }
 
+/// Fails a call that did not end in time, with what each side saw: the
+/// page (its states, events and call log), the fake Codex's calls, the
+/// fake peer's notes and the daemon log's tail.
+fn call_timed_out(probe: &Value, console: Value, home: &Path, codex: &Path) -> ! {
+    let tail = |path: PathBuf| {
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let lines: Vec<&str> = text.lines().collect();
+        lines[lines.len().saturating_sub(40)..].join("\n")
+    };
+    // The worker's frames come four times a second: their changes only.
+    let mut states: Vec<&Value> = Vec::new();
+    for f in probe["frames"].as_array().into_iter().flatten() {
+        if states.last().is_none_or(|s| s["state"] != f["state"]) {
+            states.push(f);
+        }
+    }
+    panic!(
+        "timed out waiting for the scripted call to end\nstates: {}\nevents: {}\nspeaking: {}\npage: {console}\ncalls: {}\npeer: {}\n\
+         daemon log:\n{}",
+        json!(states),
+        probe["events"],
+        probe["speaking"],
+        tail(codex.join("calls.log")),
+        tail(codex.join(realtime::PEER_LOG_FILE)),
+        tail(home.join("daemon.log"))
+    );
+}
+
 /// Runs the scripted call against the droid's page, or `None` when there
 /// is no browser here (outside CI). With `text_reply`, another agent's text
 /// turn runs once the script ends, and the bubble that shows it is kept.
 /// With `camera`, it also waits for the `camera` tool's answer. With
 /// `gesture`, the brain shows that gesture while the droid speaks.
 fn voice_call(test: &str, voice: Voice, camera: bool, text_reply: bool, extra_js: &str, gesture: Option<&str>) -> Option<Seen> {
+    let files: Vec<(&str, &str)> = gesture.map(|name| ("fake-gesture-in-call", name)).into_iter().collect();
+    voice_call_with(test, voice, camera, text_reply, extra_js, "", &files)
+}
+
+/// [`voice_call`] with more of the droid's `config` (TOML lines) and the
+/// fake Codex's `fake-*` files (name, contents).
+fn voice_call_with(
+    test: &str,
+    voice: Voice,
+    camera: bool,
+    text_reply: bool,
+    extra_js: &str,
+    config: &str,
+    fake_files: &[(&str, &str)],
+) -> Option<Seen> {
     let exe = browser::find_or_skip(test)?;
-    let th = home_with_droid(voice.setting(), camera, "");
+    let th = home_with_droid(voice.setting(), camera, config);
     let h = th.path();
     let _daemon = start_daemon(h);
     wait_for(Duration::from_secs(30), "the droid", || (state(h) == "idle").then_some(()));
     let codex = th.home.instance_data_dir("agent").join("codex");
-    if let Some(name) = gesture {
-        std::fs::create_dir_all(&codex).unwrap();
-        std::fs::write(codex.join("fake-gesture-in-call"), name).unwrap();
+    std::fs::create_dir_all(&codex).unwrap();
+    for (name, contents) in fake_files {
+        std::fs::write(codex.join(name), contents).unwrap();
     }
-    start_session(h, &json!({}));
 
     let url = std::fs::read_to_string(th.home.instance_data_dir("agent").join("avatar-url")).unwrap();
     let extra: Vec<OsString> = vec![
@@ -456,14 +524,44 @@ fn voice_call(test: &str, voice: Voice, camera: bool, text_reply: bool, extra_js
     let browser = Browser::launch(&exe, &h.join("browser-profile"), &h.join("browser.log"), &extra);
     let mut page = browser.page();
     page.open_with(&[PROBE, GESTURE_PROBE, extra_js].join("\n"), url.trim()).unwrap();
-
-    let probe = wait_for(Duration::from_secs(60), "the scripted call to end", || {
+    // The session starts once the page is up, as when someone wakes the
+    // droid with its window open: a session started first idles out
+    // (`session_idle_seconds`) if the browser is slow to start, and the
+    // page then never calls.
+    wait_for(Duration::from_secs(60), "the page", || {
         let p = page.eval("window.__probe || null").ok()?;
-        let ended = p["events"].as_array()?.iter().any(|e| e["type"] == voice.last_event());
-        ended.then_some(p)
+        p["frames"].as_array().is_some_and(|f| !f.is_empty()).then_some(())
     });
+    start_session(h, &json!({}));
+
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let probe = loop {
+        let p = page.eval("window.__probe || null").unwrap_or(Value::Null);
+        if p["events"].as_array().is_some_and(|e| e.iter().any(|e| e["type"] == voice.last_event())) {
+            break p;
+        }
+        if Instant::now() > deadline {
+            call_timed_out(&p, page.eval("window.__log || null").unwrap_or(Value::Null), h, &codex);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
     // Back to listening once the droid stops talking.
-    wait_for(Duration::from_secs(10), "the droid to listen again", || (state(h) == "listening").then_some(()));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut seen = Vec::new();
+    loop {
+        let now = state(h);
+        if now == "listening" {
+            break;
+        }
+        if seen.last() != Some(&now) {
+            seen.push(now);
+        }
+        if Instant::now() > deadline {
+            let p = page.eval("window.__probe || null").unwrap_or(Value::Null);
+            panic!("timed out waiting for the droid to listen again: its states {seen:?}; the page's speaking flags {}", p["speaking"]);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
     let probe = page.eval("window.__probe").unwrap_or(probe);
 
     let text_reply = text_reply.then(|| {
@@ -482,7 +580,7 @@ fn voice_call(test: &str, voice: Voice, camera: bool, text_reply: bool, extra_js
     } else {
         camera_answers()
     };
-    let gesture_answers = if gesture.is_some() {
+    let gesture_answers = if fake_files.iter().any(|(name, _)| *name == "fake-gesture-in-call") {
         wait_for(Duration::from_secs(15), "the gesture tool's answer", || Some(jsonl(&codex, "gesture.jsonl")).filter(|a| !a.is_empty()))
     } else {
         jsonl(&codex, "gesture.jsonl")
@@ -752,6 +850,23 @@ fn realtime_a_cut_read_late() {
     let next = event_at(p, "output_audio_buffer.started", 1);
     let shown = subtitles.iter().find(|s| s["text"] == script::NEXT).and_then(|s| s["at"].as_f64()).unwrap();
     assert!(shown - next < 300.0, "the next reply's line showed {} ms after its voice", shown - next);
+}
+
+/// A call Codex answers later than the session's idle time
+/// (`session_idle_seconds`, here 15 s, which leaves a loaded machine's
+/// page time to ask; the answer comes 17 s after it does):
+/// setting the call up is not the user being quiet, so the session stays
+/// open and the call goes ahead. Before, the session closed while the page
+/// waited for the answer, and the page hung up.
+#[test]
+fn realtime_a_call_slow_to_answer() {
+    let test = "realtime_a_call_slow_to_answer";
+    let config = "session_idle_seconds = 15\n";
+    let Some(seen) = voice_call_with(test, Voice::Realtime, false, false, "", config, &[("fake-call-delay-ms", "17000")]) else { return };
+    let states: Vec<&str> = seen.probe["frames"].as_array().unwrap().iter().filter_map(|f| f["state"].as_str()).collect();
+    let up = states.iter().position(|s| *s == "listening").expect("the session never listened");
+    assert!(!states[up..].contains(&"idle"), "the session closed during the call: {states:?}");
+    check_subtitles_and_barge_in(&seen.probe, Voice::Realtime);
 }
 
 #[test]
