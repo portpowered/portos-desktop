@@ -84,6 +84,8 @@ async fn serves_page_with_token() {
         ("/avatar.css", "text/css; charset=utf-8", STYLE),
         ("/subtitles.css", "text/css; charset=utf-8", SUBTITLES),
         ("/vrm.js", "text/javascript; charset=utf-8", VRM_RUNTIME),
+        ("/a2ui.js", "text/javascript; charset=utf-8", A2UI_SCRIPT),
+        ("/a2ui.css", "text/css; charset=utf-8", A2UI_STYLE),
         ("/tokens.css", "text/css; charset=utf-8", TOKENS),
         ("/manrope.woff2", "font/woff2", FONT),
         ("/favicon.ico", "image/x-icon", ICON),
@@ -142,7 +144,7 @@ async fn favicon_needs_the_token() {
 #[test]
 fn page_links_the_brand_assets_with_its_token() {
     let page = std::str::from_utf8(PAGE).unwrap();
-    for path in ["/tokens.css", "/manrope.woff2", "/favicon.ico", "/avatar.css", "/avatar.js"] {
+    for path in ["/tokens.css", "/manrope.woff2", "/favicon.ico", "/avatar.css", "/avatar.js", "/a2ui.css", "/a2ui.js"] {
         assert!(page.contains(&format!("\"{path}\" + q")), "{path}");
     }
     // The real Port OS tokens and font, not stand-ins.
@@ -209,8 +211,12 @@ struct Events {
 
 impl Events {
     async fn open(server: &AvatarServer) -> Events {
+        Events::at(server, "/v1/events").await
+    }
+
+    async fn at(server: &AvatarServer, path: &str) -> Events {
         let mut stream = TcpStream::connect(("127.0.0.1", server.port())).await.unwrap();
-        let raw = format!("GET /v1/events?t={} HTTP/1.1\r\nHost: {}\r\n\r\n", server.token(), host(server));
+        let raw = format!("GET {path}?t={} HTTP/1.1\r\nHost: {}\r\n\r\n", server.token(), host(server));
         stream.write_all(raw.as_bytes()).await.unwrap();
         let mut events = Events { stream, buf: Vec::new() };
         let head = events.until(b"\r\n\r\n").await;
@@ -569,4 +575,72 @@ async fn the_page_gets_a_gestures_definition_by_its_bare_name() {
     let (bare, _rx) = plain_server().await;
     assert_eq!(get(&bare, "/v1/emotes/nod").await.status, 200);
     assert_eq!(get(&bare, "/v1/emotes/bow").await.status, 404);
+}
+
+/// A surface with one button, as `generative-ui` `show-surface` carries it.
+fn card() -> serde_json::Value {
+    serde_json::json!({
+        "surfaceId": "kitchen",
+        "a2ui": [
+            {"version": "1.0", "createSurface": {"surfaceId": "kitchen", "catalogId": crate::surface::catalog::BASIC_CATALOG}},
+            {"version": "1.0", "updateComponents": {"surfaceId": "kitchen", "components": [
+                {"id": "root", "component": "Card", "child": "off"},
+                {"id": "off", "component": "Button", "child": "label", "action": {"event": {"name": "turn-off", "context": {"device": "kitchen"}}}},
+                {"id": "label", "component": "Text", "text": "Turn off"},
+            ]}},
+        ],
+    })
+}
+
+#[tokio::test]
+async fn surface_streams_and_its_button_becomes_a_turn() {
+    let (server, mut rx) = plain_server().await;
+    let mut events = Events::at(&server, "/v1/surface/events").await;
+    assert_eq!(events.frame().await, serde_json::Value::Null);
+
+    server.surfaces().show(&card()).unwrap();
+    let shown = events.frame().await;
+    assert_eq!(shown["surfaceId"], "kitchen");
+    assert_eq!(shown["visible"], true);
+    assert_eq!(shown["components"].as_array().unwrap().len(), 3);
+
+    let click = br#"{"surfaceId":"kitchen","componentId":"off"}"#;
+    let (asked, answered) = tokio::join!(request(&server, "POST", "/v1/surface/action", click), async {
+        let AvatarRequest::Action { text, reply } = next_request(&mut rx).await else { panic!("not an action") };
+        assert!(text.starts_with("Screen action turn-off on surface kitchen."), "{text}");
+        reply.send(Ok(())).unwrap();
+    });
+    let () = answered;
+    assert_eq!(asked.status, 204);
+
+    // Busy: 409. Not set up: 503.
+    for (answer, status) in [(MachineError::Busy, 409), (MachineError::NotReady, 503)] {
+        let (asked, ()) = tokio::join!(request(&server, "POST", "/v1/surface/action", click), async {
+            let AvatarRequest::Action { reply, .. } = next_request(&mut rx).await else { panic!("not an action") };
+            reply.send(Err(answer)).unwrap();
+        });
+        assert_eq!(asked.status, status);
+    }
+
+    // The page behind the droid: no turn.
+    let stale = request(&server, "POST", "/v1/surface/action", br#"{"surfaceId":"kitchen","componentId":"label"}"#).await;
+    assert_eq!(stale.status, 409);
+    let stale = request(&server, "POST", "/v1/surface/action", br#"{"surfaceId":"other","componentId":"off"}"#).await;
+    assert_eq!(stale.status, 409);
+    assert_eq!(request(&server, "POST", "/v1/surface/action", b"not json").await.status, 400);
+    assert_eq!(get(&server, "/v1/surface/action").await.status, 405);
+    assert!(rx.try_recv().is_err());
+
+    // Putting it away keeps the surface, hidden.
+    assert_eq!(request(&server, "POST", "/v1/surface/hide", br#"{"surfaceId":"kitchen"}"#).await.status, 204);
+    assert_eq!(events.frame().await["visible"], false);
+    assert_eq!(request(&server, "POST", "/v1/surface/hide", br#"{"surfaceId":"other"}"#).await.status, 409);
+
+    server.surfaces().close(&serde_json::json!({"surfaceId": "kitchen"})).unwrap();
+    assert_eq!(events.frame().await, serde_json::Value::Null);
+
+    // The worker gone: the page learns it.
+    server.surfaces().show(&card()).unwrap();
+    drop(rx);
+    assert_eq!(request(&server, "POST", "/v1/surface/action", click).await.status, 503);
 }

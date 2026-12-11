@@ -13,5 +13,6 @@ pub mod gestures;
 pub mod machine;
 pub mod plugin;
 pub mod settings;
+pub mod surface;
 pub mod vrm;
 pub mod wake;

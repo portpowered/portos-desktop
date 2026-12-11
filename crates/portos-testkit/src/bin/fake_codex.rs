@@ -16,8 +16,12 @@
 //!   starts with "look" calls the client's `camera` tool and answers with
 //!   what came back. A turn whose text is "gesture <name>" calls the
 //!   client's `gesture` tool with that name and answers with what came back.
-//!   Any other text is echoed. Each turn's text is appended to
-//!   `CODEX_HOME/turns.log`.
+//!   A turn whose text starts with "show" calls the client's `show_surface`
+//!   tool with a kitchen-light card ([`kitchen_card`]) and appends the answer
+//!   to `CODEX_HOME/surfaces.jsonl` as `{"success", "text"}`. A turn that
+//!   starts with "Screen action" (a click on the card's button) runs the
+//!   `control` call its context names (`{"device", "message"}`). Any other
+//!   text is echoed. Each turn's text is appended to `CODEX_HOME/turns.log`.
 //! - `thread/start` appends `<thread id> tools: <names>` (the client's
 //!   `dynamicTools`, or `none`) to `CODEX_HOME/threads.log`. On a thread with
 //!   a `camera` tool, a realtime start also calls it once, as the agent
@@ -145,6 +149,52 @@ fn append(home: &Path, file: &str, line: &str) {
     }
 }
 
+/// The card a "show" turn asks the client to draw: the kitchen light's
+/// status and a button that turns it off.
+fn kitchen_card() -> Value {
+    json!({"surfaceId": "kitchen", "a2ui": [
+        {"version": "1.0", "createSurface": {"surfaceId": "kitchen",
+            "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json"}},
+        {"version": "1.0", "updateComponents": {"surfaceId": "kitchen", "components": [
+            {"id": "root", "component": "Card", "child": "body"},
+            {"id": "body", "component": "Column", "children": ["title", "status", "off"]},
+            {"id": "title", "component": "Text", "text": "## Kitchen light"},
+            {"id": "status", "component": "Text", "text": {"@path": "/light/status"}},
+            {"id": "off", "component": "Button", "variant": "primary", "child": "off-label",
+                "action": {"event": {"name": "turn-off", "context": {"device": "kitchen", "message": "power/turn-off"}}}},
+            {"id": "off-label", "component": "Text", "text": "Turn off"},
+        ]}},
+        {"version": "1.0", "updateDataModel": {"surfaceId": "kitchen", "path": "/light", "value": {"status": "On"}}},
+    ]})
+}
+
+/// A click's turn, "Screen action <name> on surface <id>. Context: <json>.
+/// Screen data: <json>": runs the `control` call its context names.
+fn screen_action(home: &Path, text: &str) -> String {
+    let context = text
+        .split_once(" Context: ")
+        .and_then(|(_, rest)| rest.split_once(". Screen data:"))
+        .and_then(|(json, _)| serde_json::from_str::<Value>(json).ok());
+    let field = |key: &str| context.as_ref().and_then(|c| c.get(key)).and_then(Value::as_str).map(str::to_owned);
+    match (field("device"), field("message")) {
+        (Some(device), Some(message)) => match control(home, &device, &message) {
+            Ok(()) => format!("Done: {device} {message}."),
+            Err(e) => format!("Failed: {e}"),
+        },
+        _ => "Nothing to do.".to_owned(),
+    }
+}
+
+/// Records a `show_surface` answer in `surfaces.jsonl` and says what came
+/// back.
+fn surface_answered(home: &Path, msg: &Value) -> String {
+    let result = msg.get("result").cloned().unwrap_or(Value::Null);
+    let text = result.pointer("/contentItems/0/text").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let success = result.get("success").and_then(Value::as_bool).unwrap_or(false);
+    append(home, "surfaces.jsonl", &json!({"success": success, "text": text}).to_string());
+    format!("surface: {text}")
+}
+
 /// Asks the client's `camera` tool for a picture, as request `id`.
 fn call_camera(out: &mut impl Write, id: &str, thread: &Value, turn: &str) {
     send(
@@ -247,6 +297,9 @@ fn main() {
     // `gesture` calls waiting for the client: request id -> the name, and
     // the "gesture" turn to finish with the answer, if any.
     let mut gestures: HashMap<String, (String, Option<(Value, String)>)> = HashMap::new();
+    // `show_surface` calls waiting for the client: request id -> the "show"
+    // turn to finish with the answer (thread, turn).
+    let mut shows: HashMap<String, (Value, String)> = HashMap::new();
     let mut asked = 0u32;
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
@@ -260,7 +313,7 @@ fn main() {
             } else if let Some((name, turn)) = gestures.remove(id) {
                 Some((gesture_answered(&home, &name, &msg), turn))
             } else {
-                None
+                shows.remove(id).map(|turn| (surface_answered(&home, &msg), Some(turn)))
             }
         } else {
             None
@@ -343,7 +396,18 @@ fn main() {
                     gestures.insert(ask, (name.trim().to_owned(), Some((thread, turn))));
                     continue;
                 }
-                let reply = reply_to(&home, &text);
+                if text.starts_with("show") {
+                    asked += 1;
+                    let ask = format!("surface-{asked}");
+                    send(
+                        &mut out,
+                        &json!({"id": ask, "method": "item/tool/call", "params": {"threadId": thread, "turnId": turn,
+                            "callId": format!("call-{ask}"), "tool": "show_surface", "arguments": kitchen_card()}}),
+                    );
+                    shows.insert(ask, (thread, turn));
+                    continue;
+                }
+                let reply = if text.starts_with("Screen action ") { screen_action(&home, &text) } else { reply_to(&home, &text) };
                 send(
                     &mut out,
                     &json!({"method": "item/agentMessage/delta",
