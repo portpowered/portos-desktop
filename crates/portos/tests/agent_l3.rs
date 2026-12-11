@@ -15,8 +15,10 @@
 //!   there, and the droid must answer the question.
 //! - `l3_real_codex_sees_the_colour`: the camera on, the browser's fake
 //!   camera showing solid blue. Asked "what colour do you see?", the droid
-//!   must call its `camera` tool (stock Codex: GPT-Live hands the question
-//!   to the Codex brain, whose tool gets the page's picture) and say blue.
+//!   must say blue. On GPT-Live it must also call its `camera` tool
+//!   (GPT-Live hands the question to the Codex brain, whose tool gets the
+//!   page's picture); on the Realtime API a frame goes with the question,
+//!   so the tool is optional.
 //! - `l3_real_codex_waves_and_nods`: by text (`voice = "off"`), asked to
 //!   wave hello and then to nod, the droid's brain must call its `gesture`
 //!   tool and the page must play `wave`, then `nod`. With `PORTOS_L3_VRM`
@@ -696,7 +698,8 @@ fn l3_real_codex_sees_the_colour() {
         return;
     }
     let started = Instant::now();
-    let droid = droid(voice(), true);
+    let voice = voice();
+    let droid = droid(voice, true);
     let h = droid.path();
     let question = clip(&synthesize(h, "colour", COLOUR_QUESTION));
     let exe = browser::find().expect("no Chrome or Edge; set PORTOS_TEST_BROWSER");
@@ -728,8 +731,13 @@ fn l3_real_codex_sees_the_colour() {
             std::thread::sleep(Duration::from_millis(200));
         }
     };
-    wait(&mut page, 90, "the droid to call its camera tool", Box::new(|_| (camera_calls(h) > 0).then_some(Value::Null)));
-    let looked = asked.elapsed();
+    // On GPT-Live the droid sees only through its camera tool. On the
+    // Realtime API a frame also goes with the question, so the tool is
+    // optional there.
+    let looked = (voice != "realtime").then(|| {
+        wait(&mut page, 90, "the droid to call its camera tool", Box::new(|_| (camera_calls(h) > 0).then_some(Value::Null)));
+        asked.elapsed()
+    });
     let said_blue = wait(
         &mut page,
         90,
@@ -758,10 +766,10 @@ fn l3_real_codex_sees_the_colour() {
     );
     let first_word = colour_report(&mut page, h, spoke).unwrap_or(said_blue);
     eprintln!(
-        "call up after {:.1} s; after the question started: first word {:.1} s, camera tool by {:.1} s, \"blue\" {:.1} s; camera calls {}",
+        "call up after {:.1} s; after the question started: first word {:.1} s, camera tool by {}, \"blue\" {:.1} s; camera calls {}",
         up.as_secs_f64(),
         (first_word - spoke) / 1000.0,
-        looked.as_secs_f64(),
+        looked.map_or_else(|| "-".to_owned(), |l| format!("{:.1} s", l.as_secs_f64())),
         (said_blue - spoke) / 1000.0,
         camera_calls(h),
     );
