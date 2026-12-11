@@ -91,7 +91,12 @@ Talk over the droid to interrupt it. When the realtime model cuts its reply off,
 
 ### The camera
 
-With `camera = true` and `voice = "realtime"`, the droid can see you during a call. GPT-Live (`voice = "live"`, the default) takes no images, so with it the camera stays off and the droid logs that the camera needs `realtime`. Each time you start speaking (at most once every 3 seconds) the window takes one still frame from the camera, a JPEG of at most 640 px (smaller if needed to fit one message of the call's data channel), and sends it to the realtime model with your turn, labelled as context, not a request. Only the two newest frames stay in the conversation; older ones are deleted from it. Frames are not stored, on this computer or by the droid, and nothing is recorded between turns. The camera light is on while a call is open. With `camera = false` (the default) the camera is never opened. If you deny the camera, the call goes on with voice only and the window shows "Camera blocked". To turn it on, add `camera = true` under `[config]` in the droid's instance ([settings](#5-settings)); the next call uses it.
+With `camera = true`, the droid can see you during a voice call (`voice = "live"` or `"realtime"`; with `voice = "off"` the camera stays off and the droid logs why). The camera light is on while a call is open. With `camera = false` (the default) the camera is never opened. If you deny the camera, or the computer has none, the call goes on with voice only and the window shows "Camera blocked".
+
+- **Ask it what it sees.** During a call the droid's Codex brain has a `camera` tool. Ask "what colour is this?" or "what am I holding?" and the voice hands the question to the brain, which calls the tool: the window takes one still frame, a JPEG of at most 640 px and 64 KiB, and gives it to that turn. This works with the stock Codex on GPT-Live (`live`), which cannot take images itself; the window tells GPT-Live that its agent can look. It takes a few seconds, and GPT-Live may say something before the brain's answer comes. With no window open, or no camera, the tool answers with a typed error ([`NO_AVATAR_PAGE`](../reference/errors.md#no_avatar_page), [`NO_CAMERA`](../reference/errors.md#no_camera), [`CAMERA_TIMEOUT`](../reference/errors.md#camera_timeout)) and the droid says it cannot see. The tool is there only for the call's turns, not for text requests.
+- **On the Realtime API (`realtime`)** the realtime model also gets a frame each time you start speaking (at most once every 3 seconds), a JPEG that fits one message of the call's data channel, labelled as context, not a request. Only the two newest frames stay in the conversation; older ones are deleted from it.
+
+Frames are kept in memory only: they are not stored or logged, on this computer or by the droid, and nothing is recorded between turns. To turn the camera on, use the setup window's switch or add `camera = true` under `[config]` in the droid's instance ([settings](#5-settings)); the next call uses it.
 
 ## 3. Use your own character
 
@@ -135,7 +140,7 @@ The droid's instance is `config/instances.d/agent.toml`. Its `[config]` keys:
 | `portos_path` | string | beside the worker, then `PATH` | The `portos` the droid's Codex starts as its MCP server. `setup` sets it. |
 | `model` | string | Codex's default | The Codex model for agent turns. |
 | `voice` | `"live"`, `"realtime"` or `"off"` | `"live"` | See [talk to it](#2-talk-to-it). |
-| `camera` | bool | `false` | During a `realtime` call, send a camera frame to the realtime model when you start speaking (GPT-Live takes no images). See [the camera](#the-camera). |
+| `camera` | bool | `false` | During a voice call, the droid can look through the camera when asked (its `camera` tool); on `realtime` a frame also goes to the realtime model when you start speaking. See [the camera](#the-camera). |
 | `wake_engine` | `"template"`, `"tone"` or `"off"` | `"template"` | See [the wake word](#4-the-wake-word). |
 | `wake_model` | string | none | The enrolled wake word (`wake.json`). Required with `template`. |
 | `wake_threshold` | number, 0 to 1 | `0.5` | How close to a recording the audio must be to wake. |

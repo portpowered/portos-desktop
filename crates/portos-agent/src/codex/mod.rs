@@ -6,25 +6,32 @@
 //! The client is portos-rs's `portos-codex`, shared with Echo. Its IO is
 //! driven by its caller, so one task here owns it: it runs the droid's calls
 //! one at a time and, between them, passes Codex's notifications on as
-//! [`BrainEvent`]s and refuses Codex's requests (the droid registers no
-//! client-side tools and, unattended, gets no approval requests).
+//! [`BrainEvent`]s and refuses Codex's other requests (unattended, the droid
+//! gets no approval requests).
+//!
+//! With the `camera` setting the droid's threads have one client-side tool,
+//! `camera` ([`CAMERA_TOOL`]): Codex calls it (`item/tool/call`), the avatar
+//! page sends what its camera sees now ([`Camera`]), and the picture goes back
+//! to the turn as an image. It is held in memory only, for that one answer.
 
 pub mod home;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use codex_jsonrpc::{Error, Limits, Message, RemoteError};
+use base64::Engine as _;
+use codex_jsonrpc::{Error, Limits, Message, RemoteError, RequestId};
 use portos_codex::{
     CallError, ChildLauncher, ClientError, ClientInfo, CodexChild, CodexEvent, CodexIo, EventKind, ProcessError, RealtimeStart,
     ThreadStart, TurnError, client,
 };
 use portos_jsonrpc::{RpcError, error_codes};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
+use crate::avatar::{Camera, LOOK_TIMEOUT, no_camera};
 use crate::settings::{Voice, typed};
 
 /// Each request to Codex, and the voice call's answer, must come within this.
@@ -93,8 +100,14 @@ fn user_home() -> PathBuf {
 
 impl CodexBrain {
     /// Starts `program app-server` with `CODEX_HOME=codex_home` and
-    /// initializes it. Events go to `events` until Codex exits.
-    pub async fn start(program: &Path, codex_home: &Path, events: mpsc::Sender<BrainEvent>) -> Result<CodexBrain, RpcError> {
+    /// initializes it. Events go to `events` until Codex exits. With a
+    /// `camera`, the droid's threads have the `camera` tool.
+    pub async fn start(
+        program: &Path,
+        codex_home: &Path,
+        events: mpsc::Sender<BrainEvent>,
+        camera: Option<Camera>,
+    ) -> Result<CodexBrain, RpcError> {
         if !program.is_file() {
             return Err(not_found(program, "no such file"));
         }
@@ -128,8 +141,10 @@ impl CodexBrain {
         client::initialize(&mut io, &client).await.map_err(|e| client_error("initialize", e))?;
         let (cmds, cmds_rx) = mpsc::channel(16);
         let (cancel, _) = watch::channel(0);
-        let owner = Owner { io, forward, cancel: cancel.clone(), thread: None, cwd: user_home(), alive: true };
-        tokio::spawn(owner.run(cmds_rx));
+        let (answers, answers_rx) = mpsc::unbounded_channel();
+        let tools = Tools { camera, answers };
+        let owner = Owner { io, forward, tools, cancel: cancel.clone(), thread: None, cwd: user_home(), alive: true };
+        tokio::spawn(owner.run(cmds_rx, answers_rx));
         Ok(CodexBrain { cmds, cancel, child: tokio::sync::Mutex::new(Some(child)) })
     }
 
@@ -190,10 +205,58 @@ impl CodexBrain {
     }
 }
 
+/// The droid's client-side tools, and where their answers go: the IO's
+/// owner writes them.
+struct Tools {
+    camera: Option<Camera>,
+    answers: mpsc::UnboundedSender<(RequestId, Value)>,
+}
+
+/// The `camera` tool's name.
+pub const CAMERA_TOOL: &str = "camera";
+
+/// The `camera` tool as `thread/start`'s `dynamicTools` declares it.
+fn camera_tool() -> Value {
+    json!({
+        "name": CAMERA_TOOL,
+        "description": "Look through this computer's camera during a voice call: returns the picture it sees now. \
+            Call it whenever the person asks what you see or shows you something.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
+    })
+}
+
+/// `thread/start`: an ephemeral thread in `cwd`, with the droid's tools.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ThreadParams<'a> {
+    #[serde(flatten)]
+    base: ThreadStart<'a>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    dynamic_tools: Vec<Value>,
+}
+
+/// The `camera` tool's answer: the picture, or the typed error as text.
+fn camera_answer(picture: Result<Vec<u8>, RpcError>) -> Value {
+    match picture {
+        Ok(jpeg) => {
+            let url = format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(jpeg));
+            json!({"contentItems": [
+                {"type": "inputText", "text": "What the camera sees now:"},
+                {"type": "inputImage", "imageUrl": url},
+            ], "success": true})
+        }
+        Err(e) => {
+            let text = serde_json::to_string(&e).unwrap_or_else(|_| e.message.clone());
+            json!({"contentItems": [{"type": "inputText", "text": text}], "success": false})
+        }
+    }
+}
+
 /// The task that owns Codex's IO.
 struct Owner {
     io: CodexIo,
     forward: mpsc::UnboundedSender<BrainEvent>,
+    tools: Tools,
     cancel: watch::Sender<u64>,
     thread: Option<String>,
     cwd: PathBuf,
@@ -202,16 +265,20 @@ struct Owner {
 }
 
 impl Owner {
-    async fn run(mut self, mut cmds: mpsc::Receiver<Cmd>) {
+    async fn run(mut self, mut cmds: mpsc::Receiver<Cmd>, mut answers: mpsc::UnboundedReceiver<(RequestId, Value)>) {
         loop {
             tokio::select! {
                 cmd = cmds.recv() => match cmd {
                     Some(cmd) => self.command(cmd).await,
                     None => break,
                 },
+                // A tool's answer; the IO writes it on its next turn round.
+                Some((id, answer)) = answers.recv() => {
+                    let _ = self.io.respond(&id, &answer);
+                }
                 message = self.io.next_event(), if self.alive => {
                     if let Ok(message) = message {
-                        aside(&self.forward, &mut self.io, message);
+                        aside(&self.forward, Some(&self.tools), &mut self.io, message);
                     } else {
                         self.alive = false;
                         let _ = self.forward.send(BrainEvent::Exited("codex app-server closed its output".into()));
@@ -265,7 +332,9 @@ impl Owner {
         if let Some(id) = &self.thread {
             return Ok(id.clone());
         }
-        let id = match client::start_thread(&mut self.io, &ThreadStart::ephemeral().in_dir(&self.cwd)).await {
+        let dynamic_tools = if self.tools.camera.is_some() { vec![camera_tool()] } else { Vec::new() };
+        let params = ThreadParams { base: ThreadStart::ephemeral().in_dir(&self.cwd), dynamic_tools };
+        let id = match client::start_thread(&mut self.io, &params).await {
             Ok(started) => started.thread.id,
             Err(ClientError::Unexpected) => {
                 return Err(typed(error_codes::INTERNAL_ERROR, "CODEX_THREAD_UNEXPECTED", "unexpected thread/start reply"));
@@ -283,7 +352,9 @@ impl Owner {
         };
         let started = Instant::now();
         let forward = self.forward.clone();
-        client::run_turn_until(&mut self.io, thread, text, TURN_TIMEOUT, cancelled, |io, message| aside(&forward, io, message))
+        // The IO is the turn's until it ends, so no tool answer could be
+        // written before then: a tool call in a text turn is answered at once.
+        client::run_turn_until(&mut self.io, thread, text, TURN_TIMEOUT, cancelled, |io, message| aside(&forward, None, io, message))
             .await
             .map_err(|e| turn_error(e, started.elapsed()))
     }
@@ -296,7 +367,8 @@ impl Owner {
             RealtimeStart::new(thread, offer)
         };
         let forward = self.forward.clone();
-        let r = client::start_call(&mut self.io, &start, REQUEST_TIMEOUT, |io, message| aside(&forward, io, message)).await;
+        let tools = &self.tools;
+        let r = client::start_call(&mut self.io, &start, REQUEST_TIMEOUT, |io, message| aside(&forward, Some(tools), io, message)).await;
         if r.is_ok() {
             eprintln!("codex note: thread/realtime/sdp");
         }
@@ -304,9 +376,35 @@ impl Owner {
     }
 }
 
-/// A message no call is waiting for: a request is refused, a notification
-/// the droid acts on is passed on.
-fn aside(forward: &mpsc::UnboundedSender<BrainEvent>, io: &mut CodexIo, message: Message) {
+/// A message no call is waiting for: a `camera` tool call is answered, any
+/// other request is refused, a notification the droid acts on is passed on.
+/// `tools` is `None` while a text turn holds the IO.
+fn aside(forward: &mpsc::UnboundedSender<BrainEvent>, tools: Option<&Tools>, io: &mut CodexIo, message: Message) {
+    if let Message::Request { id, method, params } = &message
+        && method == "item/tool/call"
+        && params.get("tool").and_then(Value::as_str) == Some(CAMERA_TOOL)
+    {
+        match tools {
+            Some(Tools { camera: Some(camera), answers }) => {
+                eprintln!("codex note: camera tool");
+                let (camera, answers, id) = (camera.clone(), answers.clone(), id.clone());
+                tokio::spawn(async move {
+                    let picture = camera.look(LOOK_TIMEOUT).await;
+                    if let Err(e) = &picture {
+                        eprintln!("agent: camera tool: {}", e.message);
+                    }
+                    let _ = answers.send((id, camera_answer(picture)));
+                });
+                return;
+            }
+            Some(Tools { camera: None, .. }) => {}
+            None => {
+                let busy = no_camera("the camera answers only the voice call's turns, not a text turn");
+                let _ = io.respond(id, &camera_answer(Err(busy)));
+                return;
+            }
+        }
+    }
     if let Message::Notification { method, params, .. } = &message {
         // The call's lifecycle, for the daemon log; never the params, which
         // can name the account.
@@ -314,9 +412,17 @@ fn aside(forward: &mpsc::UnboundedSender<BrainEvent>, io: &mut CodexIo, message:
             let role = params.get("role").and_then(Value::as_str).unwrap_or_default();
             eprintln!("codex note: {method} {role}");
         }
+        // The brain's own turns during a call: the kind of each step only.
+        if method == "item/started" || method == "turn/completed" {
+            let kind = params.pointer("/item/type").or_else(|| params.pointer("/turn/status")).and_then(Value::as_str).unwrap_or_default();
+            eprintln!("codex note: {method} {kind}");
+        }
         if let Some(event) = brain_event(&message) {
             let _ = forward.send(event);
         }
+    }
+    if let Message::Request { method, .. } = &message {
+        eprintln!("codex note: refused {method}");
     }
     client::refuse_requests(io, message);
 }

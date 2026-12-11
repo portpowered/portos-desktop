@@ -28,7 +28,7 @@ Standard JSON-RPC errors carry no `data.type`. Invalid parameters (-32602) exit 
 The instance, helper or device that should handle the request is not running or cannot be reached. Nothing was sent.
 
 - `portos instances list` shows each instance's status. An instance that failed to start is listed with the reason, and `portos doctor` reports missing keys and invalid settings.
-- Reasons: [`SESSION_UNAVAILABLE`](#session_unavailable), [`BRIDGE_UNREACHABLE`](#bridge_unreachable), [`DEVICE_UNREACHABLE`](#device_unreachable), [`CLOUD_UNREACHABLE`](#cloud_unreachable), [`CLOUD_REJECTED`](#cloud_rejected), [`PAIRING_INCOMPLETE`](#pairing_incomplete), [`UPDATE_SOURCE_UNREACHABLE`](#update_source_unreachable), [`CODEX_NOT_FOUND`](#codex_not_found), [`CODEX_EXITED`](#codex_exited), [`CODEX_REFUSED`](#codex_refused), [`CALL_FAILED`](#call_failed), [`AGENT_NOT_READY`](#agent_not_ready), [`AGENT_STOPPED`](#agent_stopped), [`NOT_STARTED`](#not_started), [`AVATAR_SERVER_FAILED`](#avatar_server_failed), [`AVATAR_WINDOW_FAILED`](#avatar_window_failed), [`MICROPHONE_UNAVAILABLE`](#microphone_unavailable), and the [tray's](#tray-launcher) [`PORTOS_NOT_FOUND`](#portos_not_found), [`PORTOS_FAILED`](#portos_failed), [`DAEMON_START_FAILED`](#daemon_start_failed), [`DROID_SETUP_FAILED`](#droid_setup_failed) and [`DROID_UNREACHABLE`](#droid_unreachable).
+- Reasons: [`SESSION_UNAVAILABLE`](#session_unavailable), [`BRIDGE_UNREACHABLE`](#bridge_unreachable), [`DEVICE_UNREACHABLE`](#device_unreachable), [`CLOUD_UNREACHABLE`](#cloud_unreachable), [`CLOUD_REJECTED`](#cloud_rejected), [`PAIRING_INCOMPLETE`](#pairing_incomplete), [`UPDATE_SOURCE_UNREACHABLE`](#update_source_unreachable), [`CODEX_NOT_FOUND`](#codex_not_found), [`CODEX_EXITED`](#codex_exited), [`CODEX_REFUSED`](#codex_refused), [`CALL_FAILED`](#call_failed), [`AGENT_NOT_READY`](#agent_not_ready), [`AGENT_STOPPED`](#agent_stopped), [`NOT_STARTED`](#not_started), [`AVATAR_SERVER_FAILED`](#avatar_server_failed), [`AVATAR_WINDOW_FAILED`](#avatar_window_failed), [`MICROPHONE_UNAVAILABLE`](#microphone_unavailable), [`NO_AVATAR_PAGE`](#no_avatar_page), [`NO_CAMERA`](#no_camera), and the [tray's](#tray-launcher) [`PORTOS_NOT_FOUND`](#portos_not_found), [`PORTOS_FAILED`](#portos_failed), [`DAEMON_START_FAILED`](#daemon_start_failed), [`DROID_SETUP_FAILED`](#droid_setup_failed) and [`DROID_UNREACHABLE`](#droid_unreachable).
 
 ### `OVERLOADED`
 
@@ -50,7 +50,7 @@ Reasons: [`CONSENT_REQUIRED`](#consent_required), [`TARGET_NOT_ALLOWED`](#target
 
 A request without side effects, such as a read, took too long. Retrying is safe. A command that times out after it was delivered is reported as [`OUTCOME_UNKNOWN`](#outcome_unknown) instead.
 
-Reasons: [`LINK_EXPIRED`](#link_expired), [`COMMAND_EXPIRED`](#command_expired), [`CODEX_TIMEOUT`](#codex_timeout), [`CALL_TIMEOUT`](#call_timeout), [`DAEMON_TIMEOUT`](#daemon_timeout).
+Reasons: [`LINK_EXPIRED`](#link_expired), [`COMMAND_EXPIRED`](#command_expired), [`CODEX_TIMEOUT`](#codex_timeout), [`CALL_TIMEOUT`](#call_timeout), [`CAMERA_TIMEOUT`](#camera_timeout), [`DAEMON_TIMEOUT`](#daemon_timeout).
 
 ### `INCOMPATIBLE_PROTOCOL`
 
@@ -435,6 +435,18 @@ Type `INVALID_CONFIG`. The `wake_wav` file cannot be read as a WAV file. The dro
 #### `MICROPHONE_UNAVAILABLE`
 
 Type `UNAVAILABLE`. The microphone could not be opened: no input device, none whose name contains `microphone_device` (the message lists the devices), a sample format it cannot use, or a platform without microphone support. The droid starts without the wake word, degraded; clicking it still works. Check the system's microphone permission and `microphone_device`.
+
+#### `NO_AVATAR_PAGE`
+
+Type `UNAVAILABLE`. The droid's `camera` tool was called with no droid window open to take the picture. The error goes back to the droid's Codex turn, which says it cannot see; it does not reach the CLI. Open the window (click the droid or `show-avatar`).
+
+#### `NO_CAMERA`
+
+Type `UNAVAILABLE`. The droid's `camera` tool got no picture: every open window said it has no camera (none on the computer, the camera blocked, or no voice call with the camera on), or the tool was called from a text request rather than a voice call's turn. The error goes back to the droid's Codex turn; it does not reach the CLI.
+
+#### `CAMERA_TIMEOUT`
+
+Type `TIMEOUT`. No droid window answered the `camera` tool's picture request within 5 seconds. The error goes back to the droid's Codex turn; it does not reach the CLI. Nothing is kept.
 
 ### Tray launcher
 

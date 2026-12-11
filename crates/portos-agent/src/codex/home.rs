@@ -16,7 +16,7 @@ pub struct HomeSpec {
     pub unattended: bool,
     /// The droid's name, for its instructions.
     pub name: String,
-    /// The voice call shows the model the camera (the `camera` setting).
+    /// The droid has the `camera` tool during voice calls (the `camera` setting).
     pub camera: bool,
 }
 
@@ -84,8 +84,11 @@ do what it asks, and say the result out loud.\n",
 
 /// What the droid is told when the `camera` setting is on.
 const CAMERA: &str = "\n## The camera\n\n\
-During a voice call you can see through this computer's camera: when the person starts speaking, a picture from it arrives \
-as an image in their turn. Use it when they ask what you see or show you something; do not describe it unasked. \
+During a voice call you can see through this computer's camera with your `camera` tool: it returns the picture the camera \
+sees now. When the person asks what you see, what colour or what thing is in front of you, or shows you something, call \
+`camera` first and answer from that picture; never guess what the camera shows. The call is your very first step: \
+write nothing before it, since the voice says aloud whatever you write. One picture is enough: answer from it at once, \
+even when it is plain or simple, and look again only when the person asks again. Do not describe it unasked. \
 The pictures are not saved.\n";
 
 /// Writes `config.toml` and `AGENTS.md` into `dir`, creating it.
@@ -142,5 +145,6 @@ mod tests {
         assert!(!md.contains("camera"));
         let seeing = agents_md(&HomeSpec { camera: true, ..spec(true) });
         assert!(seeing.contains("## The camera") && seeing.contains("see through this computer's camera"));
+        assert!(seeing.contains("`camera` tool") && seeing.contains("call `camera` first"));
     }
 }

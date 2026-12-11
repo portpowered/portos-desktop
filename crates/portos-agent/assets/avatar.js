@@ -5,9 +5,11 @@
 // (captions.js), and when the server cuts the droid off because the user
 // talked over it (barge-in), its mouth closes and the rest of the cut reply
 // is dropped. Both the Realtime API's events (`voice = "realtime"`) and
-// GPT-Live's (`voice = "live"`) are read. With the `camera` setting, on a
-// Realtime API call, it also shows the model a camera frame each time the
-// user starts speaking.
+// GPT-Live's (`voice = "live"`) are read. With the `camera` setting the call
+// also opens the camera: the brain's `camera` tool asks for what it sees
+// now (a `look` event; the page posts a JPEG back), and on a Realtime API
+// call the page also shows the model a frame each time the user starts
+// speaking.
 // Plain ES2020, no build step.
 "use strict";
 (() => {
@@ -188,6 +190,7 @@
   let call = null; // the one call, from its first step to teardown
   let refused = null; // a session whose call failed: no retry for it
   let camera = false; // the `camera` setting, from the worker's frame
+  let cameraStills = false; // also frames on the data channel (Realtime API)
 
   // A camera frame for the model: at most this often, this large, as JPEG
   // of this quality; smaller and lower only to fit the data channel.
@@ -199,6 +202,18 @@
   const DEFAULT_MESSAGE_MAX = 65536;
   const KEEP_FRAMES = 2;
   const FRAME_LABEL = "Camera view, for context only; not a request.";
+  // A picture for the `camera` tool: the worker's cap (MAX_PICTURE), and how
+  // long a camera that has just opened may take to show its first frame.
+  const PICTURE_MAX = 65536;
+  const LOOK_WAIT_MS = 3000;
+  // GPT-Live answers what it cannot see itself unless told that its agent
+  // can look: then it hands such questions over, and the agent's `camera`
+  // tool takes the picture.
+  const LIVE_CAMERA_NOTE =
+    "This computer's camera is on. You cannot see it yourself, but your agent can: it has a camera tool that shows it " +
+    "what the camera sees now. Whenever the person asks what you see, what colour or what thing is in front of you, or " +
+    "shows you something, hand the question to your agent at once. Until its answer comes, say only that you are " +
+    "looking: never name a colour or a thing it has not told you, and never say you cannot see.";
   let frameCount = 0; // item ids stay unique across calls
   let replyCount = 0;
 
@@ -274,6 +289,7 @@
       session,
       closed: false,
       camera,
+      stills: cameraStills,
       mic: null,
       video: null,
       canvas: null,
@@ -318,6 +334,12 @@
       for (const track of c.mic.getAudioTracks()) pc.addTrack(track, c.mic);
       c.channel = pc.createDataChannel("oai-events");
       c.channel.onmessage = (e) => realtimeEvent(c, e.data);
+      c.channel.onopen = () => {
+        // GPT-Live (no stills): only text context, and only with a camera.
+        if (c.video && !c.stills && !c.closed) {
+          c.channel.send(JSON.stringify({ type: "session.context.append", content: [{ type: "input_text", text: LIVE_CAMERA_NOTE }] }));
+        }
+      };
       await pc.setLocalDescription(await pc.createOffer());
       await iceGathered(pc, 2000);
       if (c.closed) return;
@@ -477,7 +499,7 @@
   // held up while it is made.
   async function sendFrame(c) {
     const v = c.video;
-    if (c.framing || !v || !v.videoWidth || !c.channel || c.channel.readyState !== "open") return;
+    if (!c.stills || c.framing || !v || !v.videoWidth || !c.channel || c.channel.readyState !== "open") return;
     const now = performance.now();
     if (now - c.lastFrame < FRAME_EVERY_MS) return;
     c.lastFrame = now;
@@ -490,26 +512,14 @@
       const envelope = frameItem(id, "").length + JPEG_URL.length;
       c.canvas = c.canvas || document.createElement("canvas");
       // Start from the size that fitted last time: the camera's picture
-      // changes little, and each try is an encode.
-      let side = Math.min(c.frameSide || FRAME_MAX_SIDE, Math.max(v.videoWidth, v.videoHeight));
-      let fit = null;
-      while (!fit && side >= FRAME_MIN_SIDE) {
-        const scale = side / Math.max(v.videoWidth, v.videoHeight);
-        c.canvas.width = Math.max(1, Math.round(v.videoWidth * scale));
-        c.canvas.height = Math.max(1, Math.round(v.videoHeight * scale));
-        c.canvas.getContext("2d").drawImage(v, 0, 0, c.canvas.width, c.canvas.height);
-        for (const quality of FRAME_QUALITIES) {
-          const blob = await jpeg(c.canvas, quality);
-          if (c.closed) return;
-          // Bytes, as the channel counts them (the JSON is ASCII; base64 is 4/3).
-          if (blob && envelope + 4 * Math.ceil(blob.size / 3) <= limit) {
-            fit = blob;
-            c.frameSide = side;
-            break;
-          }
-        }
-        side = Math.floor(side * 0.75);
-      }
+      // changes little, and each try is an encode. Bytes, as the channel
+      // counts them (the JSON is ASCII; base64 is 4/3).
+      const fit = await encode(c, c.canvas, c.frameSide || FRAME_MAX_SIDE, (blob, side) => {
+        const fits = envelope + 4 * Math.ceil(blob.size / 3) <= limit;
+        if (fits) c.frameSide = side;
+        return fits;
+      });
+      if (c.closed) return;
       if (!fit) {
         console.warn("droid: no camera frame fits the data channel");
         return;
@@ -526,6 +536,69 @@
     } finally {
       c.framing = false;
     }
+  }
+
+  // The call's camera picture as a JPEG that `fits`: from `start` pixels on
+  // its long side, each quality in turn, then smaller. Null when none fits
+  // or the call closed.
+  async function encode(c, canvas, start, fits) {
+    const v = c.video;
+    let side = Math.min(start, Math.max(v.videoWidth, v.videoHeight));
+    while (side >= FRAME_MIN_SIDE) {
+      if (c.closed || !c.video) return null;
+      const scale = side / Math.max(v.videoWidth, v.videoHeight);
+      canvas.width = Math.max(1, Math.round(v.videoWidth * scale));
+      canvas.height = Math.max(1, Math.round(v.videoHeight * scale));
+      canvas.getContext("2d").drawImage(v, 0, 0, canvas.width, canvas.height);
+      for (const quality of FRAME_QUALITIES) {
+        const blob = await jpeg(canvas, quality);
+        if (c.closed) return null;
+        if (blob && fits(blob, side)) return blob;
+      }
+      side = Math.floor(side * 0.75);
+    }
+    return null;
+  }
+
+  // Waits until the camera has shown a frame, for at most `ms`.
+  function videoReady(v, ms) {
+    if (v.videoWidth) return Promise.resolve();
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        v.removeEventListener("loadeddata", done);
+        v.removeEventListener("resize", done);
+        resolve();
+      };
+      const timer = setTimeout(done, ms);
+      v.addEventListener("loadeddata", done);
+      v.addEventListener("resize", done);
+    });
+  }
+
+  // The `camera` tool's request `id` (a `look` event): what the call's camera
+  // sees now, as a JPEG within the worker's cap, or "none" when no camera is
+  // open (no call, the setting off, or the camera blocked or missing). The
+  // picture is sent and dropped, never kept or logged.
+  async function look(id) {
+    if (!Number.isSafeInteger(id) || id < 0) return;
+    const c = call;
+    let picture = null;
+    if (c && !c.closed && c.video) {
+      const canvas = document.createElement("canvas");
+      try {
+        await videoReady(c.video, LOOK_WAIT_MS);
+        if (!c.closed && c.video && c.video.videoWidth) {
+          picture = await encode(c, canvas, FRAME_MAX_SIDE, (blob) => blob.size <= PICTURE_MAX);
+        }
+      } catch (err) {
+        console.warn("droid: no camera picture:", err);
+      } finally {
+        canvas.width = canvas.height = 0;
+      }
+    }
+    if (picture) post(`/v1/look/${id}`, picture, "image/jpeg");
+    else post(`/v1/look/${id}/none`);
   }
 
   const JPEG_URL = "data:image/jpeg;base64,";
@@ -660,6 +733,7 @@
     show(frame.show);
     say(frame.say);
     camera = frame.camera === true;
+    cameraStills = camera && frame.camera_stills === true;
     setState(frame.state);
     caption = typeof frame.caption === "string" && frame.caption ? frame.caption : null;
     captionSpoken = frame.caption_spoken === true;
@@ -687,6 +761,13 @@
         console.warn("droid: bad frame:", err);
       }
     };
+    events.addEventListener("look", (e) => {
+      try {
+        look(JSON.parse(e.data).id);
+      } catch (err) {
+        console.warn("droid: bad look request:", err);
+      }
+    });
     // EventSource retries network errors itself; a refused stream is closed
     // for good, so reopen it with a backoff.
     events.onerror = () => {

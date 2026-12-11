@@ -3124,6 +3124,7 @@ dependencies = [
 name = "portos-agent"
 version = "0.3.0"
 dependencies = [
+ "base64 0.22.1",
  "cpal",
  "getrandom 0.4.3",
  "portos-codex",
