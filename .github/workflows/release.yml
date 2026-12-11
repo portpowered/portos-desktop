@@ -176,7 +176,10 @@ jobs:
       - name: merge archives and gate results
         run: |
           mkdir -p gates
+          # upload-artifact drops the common folder: an artifact with only
+          # gates/ (a test job's) has its results at the top.
           cp in/*/gates/*.json gates/ 2>/dev/null || true
+          cp in/release-*-tests/*.json gates/ 2>/dev/null || true
           # A target without an archive is reported by the manifest step.
           sources=$(ls -d in/*/dist 2>/dev/null || true)
           # shellcheck disable=SC2086 # one argument per directory
