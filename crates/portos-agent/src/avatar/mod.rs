@@ -65,6 +65,11 @@ pub struct Frame {
     /// "setup", "idle", "listening", "thinking", "speaking" or "error".
     pub state: String,
     pub caption: Option<String>,
+    /// The caption is the voice call's transcript of what the droid just
+    /// said. The page's subtitles show those words in time with the voice,
+    /// so it hides such a caption during a call; any other caption (a text
+    /// reply, an error) always shows.
+    pub caption_spoken: bool,
     pub login: Option<crate::codex::Login>,
     /// The page starts a WebRTC call on a "listening" frame only when true.
     pub voice: bool,

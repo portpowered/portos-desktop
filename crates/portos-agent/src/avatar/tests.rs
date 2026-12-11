@@ -254,6 +254,7 @@ async fn events_stream_latest_frame() {
     server.publish(Frame {
         state: "setup".into(),
         caption: Some("Sign in\nplease".into()),
+        caption_spoken: false,
         login: Some(crate::codex::Login { url: "https://example.test/device".into(), code: "AB-12".into() }),
         voice: false,
         camera: false,
@@ -265,6 +266,7 @@ async fn events_stream_latest_frame() {
     let first = events.frame().await;
     assert_eq!(first["state"], "setup");
     assert_eq!(first["caption"], "Sign in\nplease");
+    assert_eq!(first["caption_spoken"], false);
     assert_eq!(first["login"]["code"], "AB-12");
 
     server.publish(Frame { state: "listening".into(), voice: true, camera: true, session: Some("s1".into()), ..Frame::default() });

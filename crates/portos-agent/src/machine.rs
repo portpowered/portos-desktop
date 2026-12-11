@@ -409,6 +409,23 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_longer_than_the_stale_limit_speaks_while_the_page_says_so() {
+        // The page sends the flag again every 30 s while the voice plays.
+        let (mut m, t) = m();
+        m.handle(Event::Wake(Origin::User), t).unwrap();
+        m.handle(Event::Speaking(true), t).unwrap();
+        let mut at = t;
+        for _ in 0..8 {
+            at += Duration::from_secs(30);
+            m.handle(Event::Speaking(true), at).unwrap();
+            assert_eq!(m.handle(Event::Tick, at).unwrap(), []);
+        }
+        assert!(at - t > VOICE_STALE);
+        assert_eq!(m.state(), &State::Speaking);
+        assert_eq!(m.handle(Event::Tick, at + VOICE_STALE).unwrap(), [Effect::Show(State::Listening)]);
+    }
+
+    #[test]
     fn a_stray_stop_does_not_end_thinking() {
         let (mut m, t) = m();
         m.handle(Event::StartSession { text: Some("x".into()), origin: Origin::User }, t).unwrap();

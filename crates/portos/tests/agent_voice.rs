@@ -1,26 +1,32 @@
 //! The droid's voice page end to end, with fakes: subtitles, barge-in and
-//! the camera. A daemon runs the droid (`voice = "live"`, no window) on
-//! `portos-fake-codex`; its avatar page runs in headless Chrome or Edge with
-//! a fake microphone and camera (generated WAV and Y4M files). The page
-//! calls through the worker and the fake Codex to a fake realtime peer
-//! (`portos_testkit::realtime`), which plays [`barge_in_script`]: a reply of
-//! three lines, the user talking over it after the second, and a second
-//! reply. A probe added to the page before its own scripts records the
-//! subtitle strip, the speaking flag it posts, the worker's frames and what
-//! it asked the camera for.
+//! the camera. A daemon runs the droid (no window) on `portos-fake-codex`;
+//! its avatar page runs in headless Chrome or Edge with a fake microphone
+//! and camera (generated WAV and Y4M files). The page calls through the
+//! worker and the fake Codex to a fake realtime peer
+//! (`portos_testkit::realtime`), which plays a reply of three lines, the
+//! user talking over it after the second, and a second reply: in the
+//! Realtime API's events with `voice = "realtime"` ([`barge_in_script`]),
+//! in GPT-Live's with `voice = "live"` ([`live_script`]). A probe added to
+//! the page before its own scripts records the subtitle strip, the speaking
+//! flag it posts, the worker's frames and what it asked the camera for.
 //!
 //! - The subtitles show the reply's lines in order, each when its words are
 //!   heard; the cut reply's later lines never show.
-//! - The barge-in closes the droid's mouth at once: the page posts that the
+//! - When the server cuts the droid off, the page says at once that the
 //!   voice stopped and the worker leaves `speaking` before the next reply.
-//! - `camera = true`: the peer gets one JPEG frame (`input_image`) when the
-//!   user starts speaking. `camera = false`: no video is asked for, and no
-//!   frame is sent.
+//!   The user merely starting to speak (a false trigger) cuts nothing.
+//! - `camera = true` on a Realtime API call: the peer gets one JPEG frame
+//!   (`input_image`) when the user starts speaking, at most 640 px and
+//!   within the data channel's default 64 KiB message. With
+//!   `camera = false`, or on GPT-Live (which takes no images), no video is
+//!   asked for and no frame is sent.
+//! - A text reply during the call (another agent's `start-session`) shows.
 //!
 //! With no browser, the tests fail in CI (`CI` set) and are skipped
 //! elsewhere. Needs `cargo build --workspace` first.
 //!
 //! [`barge_in_script`]: portos_testkit::realtime::barge_in_script
+//! [`live_script`]: portos_testkit::realtime::live_script
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::cast_possible_truncation, clippy::cast_precision_loss)]
 
@@ -82,6 +88,10 @@ const PROBE: &str = r#"
 })();
 "#;
 
+/// The droid's caption bubble, when shown.
+const BUBBLE: &str =
+    "(() => { const b = document.getElementById('bubble'); return b && b.classList.contains('shown') ? b.textContent : null; })()";
+
 fn portos(home: &Path) -> Command {
     let mut c = Command::new(PORTOS);
     c.arg("--home").arg(home).env("PORTOS_LOG", "warn");
@@ -116,8 +126,34 @@ fn wait_for<T>(within: Duration, what: &str, mut check: impl FnMut() -> Option<T
     }
 }
 
+/// The realtime protocol of the call, by the `voice` setting.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Voice {
+    /// The Realtime API (Codex realtime `v2`).
+    Realtime,
+    /// GPT-Live (`v3`).
+    Live,
+}
+
+impl Voice {
+    fn setting(self) -> &'static str {
+        match self {
+            Voice::Realtime => "realtime",
+            Voice::Live => "live",
+        }
+    }
+
+    /// The last event of its script.
+    fn last_event(self) -> &'static str {
+        match self {
+            Voice::Realtime => "output_audio_buffer.stopped",
+            Voice::Live => "session.usage.updated",
+        }
+    }
+}
+
 /// A home with the droid on the fake Codex, its voice on, no window.
-fn home_with_droid(camera: bool) -> TestHome {
+fn home_with_droid(voice: Voice, camera: bool) -> TestHome {
     let th = TestHome::new();
     let rel = th.path().join("agent-release");
     std::fs::create_dir_all(rel.join("bin")).unwrap();
@@ -132,7 +168,8 @@ fn home_with_droid(camera: bool) -> TestHome {
     let q = |p: &Path| toml::Value::String(p.display().to_string()).to_string();
     let body = format!(
         "schema_version = 1\n[instance]\nid = \"agent\"\nplugin = \"agent\"\nversion = \"0.1.0\"\n[config]\navatar = \"none\"\n\
-         voice = \"live\"\nwake_engine = \"off\"\ncamera = {camera}\ncodex_path = {}\nportos_path = {}\n",
+         voice = \"{}\"\nwake_engine = \"off\"\ncamera = {camera}\ncodex_path = {}\nportos_path = {}\n",
+        voice.setting(),
         q(&workspace_bin("portos-fake-codex")),
         q(Path::new(PORTOS)),
     );
@@ -158,6 +195,12 @@ fn state(home: &Path) -> Value {
     serde_json::from_slice::<Value>(&o.stdout).map_or(Value::Null, |v| v["attributes"]["state"].clone())
 }
 
+fn start_session(home: &Path, body: &Value) {
+    let body = body.to_string();
+    let o = run(home, &["--no-ephemeral", "devices", "control", "agent/assistant", "assistant-session", "start-session", "--body", &body]);
+    assert!(o.status.success(), "{}", text(&o));
+}
+
 /// One second of a quiet 440 Hz tone, 48 kHz mono, for the fake microphone.
 fn microphone(dir: &Path) -> PathBuf {
     let path = dir.join("microphone.wav");
@@ -167,17 +210,25 @@ fn microphone(dir: &Path) -> PathBuf {
     path
 }
 
-/// Three 160×120 frames of a grey gradient (YUV 4:2:0), for the fake camera.
+/// Two 1280×720 frames of noise (YUV 4:2:0), for the fake camera: larger
+/// than a frame for the model, and hard to compress, so the page must both
+/// scale a frame down and fit it into one data-channel message.
 fn camera_file(dir: &Path) -> PathBuf {
     let path = dir.join("camera.y4m");
-    let (w, h) = (160usize, 120usize);
+    let (w, h) = (1280usize, 720usize);
     let mut out = format!("YUV4MPEG2 W{w} H{h} F10:1 Ip A1:1 C420jpeg\n").into_bytes();
-    for frame in 0..3u8 {
+    let mut seed = 0x2545_f491_u32;
+    let mut noise = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        (seed >> 24) as u8
+    };
+    for _ in 0..2 {
         out.extend_from_slice(b"FRAME\n");
-        out.extend((0..w * h).map(|i| ((i % w) * 255 / w) as u8 ^ (frame * 40)));
-        out.extend(std::iter::repeat_n(128u8, 2 * (w / 2) * (h / 2)));
+        out.extend((0..w * h).map(|_| noise()));
+        out.extend((0..2 * (w / 2) * (h / 2)).map(|_| noise()));
     }
-    assert!(out.len() < 200 * 1024);
     std::fs::write(&path, out).unwrap();
     path
 }
@@ -185,21 +236,28 @@ fn camera_file(dir: &Path) -> PathBuf {
 /// What the page did during the call.
 struct Seen {
     probe: Value,
-    /// What the fake realtime peer received from the page.
-    received: Vec<Value>,
+    /// What the fake realtime peer received from the page, one message a line.
+    received: Vec<String>,
+    /// The bubble after another agent's text reply during the call.
+    text_reply: Option<String>,
+}
+
+impl Seen {
+    fn messages(&self) -> Vec<Value> {
+        self.received.iter().filter_map(|l| serde_json::from_str(l).ok()).collect()
+    }
 }
 
 /// Runs the scripted call against the droid's page, or `None` when there
-/// is no browser here (outside CI).
-fn voice_call(test: &str, camera: bool) -> Option<Seen> {
+/// is no browser here (outside CI). With `text_reply`, another agent's text
+/// turn runs once the script ends, and the bubble that shows it is kept.
+fn voice_call(test: &str, voice: Voice, camera: bool, text_reply: bool) -> Option<Seen> {
     let exe = browser::find_or_skip(test)?;
-    let th = home_with_droid(camera);
+    let th = home_with_droid(voice, camera);
     let h = th.path();
     let _daemon = start_daemon(h);
     wait_for(Duration::from_secs(30), "the droid", || (state(h) == "idle").then_some(()));
-
-    let o = run(h, &["--no-ephemeral", "devices", "control", "agent/assistant", "assistant-session", "start-session", "--body", "{}"]);
-    assert!(o.status.success(), "{}", text(&o));
+    start_session(h, &json!({}));
 
     let url = std::fs::read_to_string(th.home.instance_data_dir("agent").join("avatar-url")).unwrap();
     let extra: Vec<OsString> = vec![
@@ -210,39 +268,52 @@ fn voice_call(test: &str, camera: bool) -> Option<Seen> {
     let mut page = browser.page();
     page.open_with(PROBE, url.trim()).unwrap();
 
-    // The script ends with the second reply's audio stopping.
     let probe = wait_for(Duration::from_secs(60), "the scripted call to end", || {
         let p = page.eval("window.__probe || null").ok()?;
-        let ended = p["events"].as_array()?.iter().any(|e| e["type"] == "output_audio_buffer.stopped");
+        let ended = p["events"].as_array()?.iter().any(|e| e["type"] == voice.last_event());
         ended.then_some(p)
     });
     // Back to listening once the droid stops talking.
     wait_for(Duration::from_secs(10), "the droid to listen again", || (state(h) == "listening").then_some(()));
     let probe = page.eval("window.__probe").unwrap_or(probe);
+
+    let text_reply = text_reply.then(|| {
+        start_session(h, &json!({"initialText": "Your build passed"}));
+        wait_for(Duration::from_secs(20), "the text reply's caption", || {
+            page.eval(BUBBLE).ok().and_then(|v| v.as_str().map(str::to_owned)).filter(|t| t.contains("Your build passed"))
+        })
+    });
+
     let received = std::fs::read_to_string(th.home.instance_data_dir("agent").join("codex").join(realtime::RECEIVED_FILE))
         .unwrap_or_default()
         .lines()
-        .filter_map(|l| serde_json::from_str(l).ok())
+        .map(str::to_owned)
         .collect();
     drop(page);
     drop(browser);
-    Some(Seen { probe, received })
+    Some(Seen { probe, received, text_reply })
 }
 
-/// When the page received the first event of `kind` (ms, page clock).
-fn event_at(p: &Value, kind: &str) -> f64 {
+/// When the page received the `n`th event of `kind` (ms, page clock).
+fn event_at(p: &Value, kind: &str, n: usize) -> f64 {
     p["events"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|e| e["type"] == kind)
+        .filter(|e| e["type"] == kind)
+        .nth(n)
         .and_then(|e| e["at"].as_f64())
-        .unwrap_or_else(|| panic!("no {kind} in {p}"))
+        .unwrap_or_else(|| panic!("no {kind} #{n} in {p}"))
+}
+
+/// The speaking flag the page posted: (when, on).
+fn speaking(p: &Value) -> Vec<(f64, bool)> {
+    p["speaking"].as_array().unwrap().iter().map(|s| (s["at"].as_f64().unwrap(), s["on"].as_bool().unwrap())).collect()
 }
 
 /// The subtitles and the speaking flag: in order, on time, and the cut
 /// reply's later lines never.
-fn check_subtitles_and_barge_in(p: &Value) {
+fn check_subtitles_and_barge_in(p: &Value, voice: Voice) {
     let shown: Vec<(f64, &str)> = p["subtitles"]
         .as_array()
         .unwrap()
@@ -253,35 +324,56 @@ fn check_subtitles_and_barge_in(p: &Value) {
     let lines: Vec<&str> = shown.iter().map(|(_, t)| *t).collect();
     assert_eq!(lines, [script::FIRST, script::SECOND, script::NEXT], "subtitles: {p}");
 
-    // Each line when its words are heard: the first as the audio starts,
-    // the second 29 characters (1.94 s) of speech later.
-    let started = event_at(p, "output_audio_buffer.started");
+    // When the droid's voice starts, is cut off and starts again, and how
+    // far apart its first two lines are heard: a Realtime API reply's lines
+    // 29 characters (1.94 s) of speech apart; GPT-Live's as they arrive.
+    let (started, cut, next, expect) = match voice {
+        Voice::Realtime => (
+            event_at(p, "output_audio_buffer.started", 0),
+            event_at(p, "output_audio_buffer.cleared", 0),
+            event_at(p, "output_audio_buffer.started", 1),
+            29.0 * SAY_MS_PER_CHAR,
+        ),
+        Voice::Live => (
+            event_at(p, "output_transcript.added", 0),
+            event_at(p, "turn.done", 0),
+            event_at(p, "output_transcript.added", 3),
+            (script::LIVE_SECOND_MS - script::LIVE_FIRST_MS) as f64,
+        ),
+    };
     let (first, second) = (shown[0].0, shown[1].0);
-    assert!((started..started + 500.0).contains(&first), "first line at {first}, audio from {started}");
+    assert!((started..started + 500.0).contains(&first), "first line at {first}, voice from {started}");
     let gap = second - first;
-    let expect = 29.0 * SAY_MS_PER_CHAR;
     assert!((expect - 300.0..expect + 600.0).contains(&gap), "second line {gap} ms after the first, expected about {expect}");
 
-    // The barge-in: the page says the voice stopped right away.
-    let barge_in = event_at(p, "input_audio_buffer.speech_started");
-    let speaking: Vec<(f64, bool)> =
-        p["speaking"].as_array().unwrap().iter().map(|s| (s["at"].as_f64().unwrap(), s["on"].as_bool().unwrap())).collect();
-    let stop = speaking.iter().find(|(at, on)| !on && *at >= barge_in - 1.0).unwrap_or_else(|| panic!("no stop after the barge-in: {p}"));
-    assert!(stop.0 - barge_in < 200.0, "speaking stopped {} ms after the barge-in", stop.0 - barge_in);
-    assert!(speaking.iter().any(|(at, on)| *on && *at < barge_in), "speaking never started: {p}");
+    // The server's cut: the page says the voice stopped right away.
+    let speaking = speaking(p);
+    let stop = speaking.iter().find(|(at, on)| !on && *at >= cut - 1.0).unwrap_or_else(|| panic!("no stop after the cut: {p}"));
+    assert!(stop.0 - cut < 200.0, "speaking stopped {} ms after the cut", stop.0 - cut);
+    assert!(speaking.iter().any(|(at, on)| *on && *at < cut), "speaking never started: {p}");
 
     // And the worker leaves `speaking` before the next reply starts.
-    let next = p["events"].as_array().unwrap().iter().filter(|e| e["type"] == "output_audio_buffer.started").nth(1).unwrap()["at"]
-        .as_f64()
-        .unwrap();
     let frames: Vec<(f64, &str)> =
         p["frames"].as_array().unwrap().iter().filter_map(|f| Some((f["at"].as_f64()?, f["state"].as_str()?))).collect();
     assert!(frames.iter().any(|(_, s)| *s == "speaking"), "the worker never showed speaking: {p}");
-    assert!(frames.iter().any(|(at, s)| *s == "listening" && (barge_in..next).contains(at)), "still speaking after the barge-in: {p}");
+    assert!(frames.iter().any(|(at, s)| *s == "listening" && (cut..next).contains(at)), "still speaking after the cut: {p}");
 }
 
-fn images(received: &[Value]) -> Vec<String> {
-    received
+/// A false trigger (`speech_started` with no cut from the server) leaves
+/// the droid talking.
+fn check_false_trigger(p: &Value) {
+    let trigger = event_at(p, "input_audio_buffer.speech_started", 1);
+    let end = event_at(p, "output_audio_buffer.stopped", 0);
+    let speaking = speaking(p);
+    assert!(
+        !speaking.iter().any(|(at, on)| !on && (trigger - 1.0..end - 1.0).contains(at)),
+        "the voice was reported stopped after a false trigger: {p}"
+    );
+}
+
+/// The `input_image` URLs the page sent.
+fn images(messages: &[Value]) -> Vec<String> {
+    messages
         .iter()
         .filter(|m| m["type"] == "conversation.item.create")
         .flat_map(|m| m["item"]["content"].as_array().cloned().unwrap_or_default())
@@ -290,32 +382,51 @@ fn images(received: &[Value]) -> Vec<String> {
         .collect()
 }
 
+fn no_video(seen: &Seen) {
+    let media = seen.probe["media"].as_array().unwrap();
+    assert!(!media.is_empty() && media.iter().all(|c| c.get("video").is_none_or(|v| v == &json!(false))), "video asked for: {media:?}");
+    assert!(images(&seen.messages()).is_empty(), "a frame was sent");
+}
+
 #[test]
-fn subtitles_barge_in_and_a_camera_frame() {
-    let Some(seen) = voice_call("subtitles_barge_in_and_a_camera_frame", true) else { return };
-    check_subtitles_and_barge_in(&seen.probe);
+fn realtime_subtitles_barge_in_and_a_camera_frame() {
+    let Some(seen) = voice_call("realtime_subtitles_barge_in_and_a_camera_frame", Voice::Realtime, true, false) else { return };
+    check_subtitles_and_barge_in(&seen.probe, Voice::Realtime);
+    check_false_trigger(&seen.probe);
 
     // The camera was asked for, with the microphone.
     let media = seen.probe["media"].as_array().unwrap();
     assert!(media.first().is_some_and(|c| c["video"].is_object() && c["audio"].is_object()), "{media:?}");
 
-    // One frame, when the user started speaking: a JPEG of at most 640 px.
-    let frames = images(&seen.received);
+    // One frame, when the user started speaking: a JPEG of at most 640 px,
+    // in one message within the data channel's default limit.
+    let limit = realtime::DEFAULT_MESSAGE_MAX as usize;
+    assert!(seen.received.iter().all(|m| m.len() <= limit), "a message over {limit} bytes");
+    let frames = images(&seen.messages());
     assert_eq!(frames.len(), 1, "frames sent: {}", frames.len());
     let data = frames[0].strip_prefix("data:image/jpeg;base64,").expect("a JPEG data URL");
     let jpeg = base64::engine::general_purpose::STANDARD.decode(data).unwrap();
     assert_eq!(&jpeg[..3], [0xFF, 0xD8, 0xFF], "not a JPEG");
     let (w, h) = jpeg_size(&jpeg).expect("a JPEG frame header");
     assert!(w > 0 && h > 0 && w.max(h) <= 640, "{w}x{h}");
+    eprintln!("camera frame: {w}x{h}, {} bytes of JPEG", jpeg.len());
 }
 
 #[test]
-fn subtitles_and_barge_in_without_the_camera() {
-    let Some(seen) = voice_call("subtitles_and_barge_in_without_the_camera", false) else { return };
-    check_subtitles_and_barge_in(&seen.probe);
-    let media = seen.probe["media"].as_array().unwrap();
-    assert!(!media.is_empty() && media.iter().all(|c| c.get("video").is_none_or(|v| v == &json!(false))), "video asked for: {media:?}");
-    assert!(images(&seen.received).is_empty(), "a frame was sent with the camera off");
+fn realtime_subtitles_and_barge_in_without_the_camera() {
+    let Some(seen) = voice_call("realtime_subtitles_and_barge_in_without_the_camera", Voice::Realtime, false, false) else { return };
+    check_subtitles_and_barge_in(&seen.probe, Voice::Realtime);
+    no_video(&seen);
+}
+
+#[test]
+fn live_subtitles_barge_in_and_a_text_reply() {
+    // `camera = true`, but GPT-Live takes no images: the camera stays off.
+    let Some(seen) = voice_call("live_subtitles_barge_in_and_a_text_reply", Voice::Live, true, true) else { return };
+    check_subtitles_and_barge_in(&seen.probe, Voice::Live);
+    no_video(&seen);
+    // Another agent's text reply during the call shows in the bubble.
+    assert_eq!(seen.text_reply.as_deref(), Some("You said: Your build passed"));
 }
 
 /// The width and height in a JPEG's first start-of-frame segment.

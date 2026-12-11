@@ -109,7 +109,9 @@ fn reply_to(home: &Path, text: &str) -> String {
 /// a real one.
 fn answer_call(home: &Path, params: &Value) -> (String, Option<FakePeer>) {
     let offer = params.pointer("/transport/sdp").and_then(Value::as_str).unwrap_or_default();
-    match FakePeer::answer(offer, realtime::barge_in_script(), &home.join(realtime::RECEIVED_FILE)) {
+    // GPT-Live (`v3`) or the Realtime API (`v2`): each has its own events.
+    let script = if params["version"] == "v2" { realtime::barge_in_script() } else { realtime::live_script() };
+    match FakePeer::answer(offer, script, &home.join(realtime::RECEIVED_FILE)) {
         Ok((answer, call)) => (answer, Some(call)),
         Err(_) => ("v=0 fake-answer".to_owned(), None),
     }

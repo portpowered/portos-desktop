@@ -141,6 +141,103 @@
     cap.delta("r2", "Heard instead. ");
     eq("an unheard reply never shows", cap.view().text, "Heard instead.");
   }
+
+  // ---- Replies without ids -------------------------------------------------
+
+  {
+    // A finished reply is over: the next one without an id is a new reply.
+    const clk = clock();
+    const cap = C.create({ now: clk.now });
+    cap.started();
+    cap.delta(undefined, "First reply. ");
+    cap.done(undefined, "First reply.");
+    eq("no ids: the first reply shows", cap.view().text, "First reply.");
+    clk.t = 10_000;
+    cap.delta(undefined, "Second reply. ");
+    cap.started();
+    cap.done(undefined, "Second reply.");
+    eq("no ids: a reply after a done shows", cap.view().text, "Second reply.");
+  }
+  {
+    // A new start while the current reply has started (its done never came)
+    // is the next reply's.
+    const clk = clock();
+    const cap = C.create({ now: clk.now });
+    cap.started();
+    cap.delta(undefined, "First reply. ");
+    eq("no ids: the first start's reply", cap.view().text, "First reply.");
+    clk.t = 10_000;
+    cap.started();
+    cap.delta(undefined, "Second reply. ");
+    eq("no ids: a second start begins a new reply", cap.view().text, "Second reply.");
+  }
+
+  // ---- The call ending ---------------------------------------------------
+
+  {
+    // Lines already heard and due within the linger still show.
+    const clk = clock();
+    const cap = C.create({ now: clk.now });
+    cap.started("r1");
+    cap.delta("r1", "First line here. Second line follows soon. ");
+    eq("ended: the first line", cap.view().text, "First line here.");
+    clk.t = 1500;
+    cap.ended();
+    const second = 1000 + 17 * C.SAY_MS_PER_CHAR;
+    eq("ended: a waiting line still shows", at(clk, cap, [second - 1, second]), ["First line here.", "Second line follows soon."]);
+    eq("ended: then the strip empties", at(clk, cap, [1500 + C.LINGER_MS - 1, 1500 + C.LINGER_MS]), ["Second line follows soon.", ""]);
+  }
+  {
+    // A line due after the linger never shows.
+    const clk = clock();
+    const cap = C.create({ now: clk.now });
+    cap.started("r1");
+    const first = `${"word ".repeat(15).trim()}.`;
+    cap.delta("r1", `${first} Late. `);
+    eq("ended: the long line", cap.view().text, first);
+    cap.ended();
+    clk.t = 1000 + 81 * C.SAY_MS_PER_CHAR;
+    eq("ended: a line due after the linger never shows", cap.view().text, "");
+    eq("ended: nothing is due", cap.view().next, null);
+  }
+  // ---- Streamed replies (GPT-Live: words arrive as they are said) -------
+
+  {
+    const clk = clock();
+    const cap = C.create({ now: clk.now });
+    cap.spoken("t1", "Hello ");
+    eq("streamed: nothing before a line is whole", cap.view().text, "");
+    cap.spoken("t1", "there. ");
+    eq("streamed: a sentence shows as it ends", cap.view().text, "Hello there.");
+    clk.t = 1100;
+    cap.spoken("t1", "When you come home tonight, ");
+    eq("streamed: the next holds for the first's reading time", cap.view().text, "Hello there.");
+    eq("streamed: then shows, cut at its clause", at(clk, cap, [1000 + 833]), ["When you come home tonight,"]);
+    cap.spoken("t1", "the lights will be on");
+    clk.t = 5000;
+    eq("streamed: a short clause waits", cap.view().text, "When you come home tonight,");
+    cap.done("t1", "Hello there. When you come home tonight, the lights will be on");
+    eq("streamed: done finishes the last line", cap.view().text, "the lights will be on");
+  }
+  {
+    const clk = clock();
+    const cap = C.create({ now: clk.now });
+    cap.spoken("t1", "I will turn it off now. ");
+    cap.cut("t1");
+    cap.spoken("t1", "And then something else. ");
+    clk.t = 9000;
+    eq("streamed: a cut reply's later words never show", cap.view().text, "I will turn it off now.");
+    cap.spoken("t2", "Okay. ");
+    eq("streamed: the next reply shows", cap.view().text, "Okay.");
+  }
+  {
+    const clk = clock();
+    const cap = C.create({ now: clk.now });
+    const long = "word ".repeat(30);
+    cap.spoken("t1", long);
+    const v = cap.view();
+    ok("streamed: past a full line, a line is cut between words", v.text.length > 0 && v.text.length <= C.LINE_CHARS && !v.text.includes("  "), v);
+  }
   {
     eq("reading time: chars / 17 s, clamped", [C.hold("ab"), C.hold("x".repeat(34)), C.hold("x".repeat(500))], [833, 2000, 7000]);
   }

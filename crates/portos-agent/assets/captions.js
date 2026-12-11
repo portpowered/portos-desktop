@@ -10,8 +10,8 @@
 // - A line shows when its words are heard: its reply's audio start plus the
 //   time its earlier words take to say. It stays at least its reading time,
 //   chars / 17 s, from 0.833 to 7 s. The next line replaces it whole.
-// - The last line stays until the droid talks again, or 2.5 s after the
-//   call ends.
+// - The last line stays until the droid talks again. When the call ends,
+//   lines due within 2.5 s still show, then the strip empties.
 // - A barge-in cuts the reply that was playing: its later lines, and any of
 //   its words that still arrive, never show. What is on screen stays.
 "use strict";
@@ -76,6 +76,19 @@
     return LINE_CHARS;
   }
 
+  // Where a streamed reply's unfinished sentence (`chars`) can be cut
+  // before its end: after a clause mark and a space, with at least
+  // MIN_CLAUSE characters before it; or, past a full line, where a long
+  // sentence would be cut. 0: not yet.
+  const MIN_CLAUSE = 24;
+  function streamedCut(chars) {
+    if (chars.length > LINE_CHARS) return cutAt(chars);
+    for (let i = MIN_CLAUSE; i < chars.length; i++) {
+      if (/[,;:，；：、]/.test(chars[i - 1]) && /\s/.test(chars[i])) return i;
+    }
+    return 0;
+  }
+
   // One sentence as lines of at most LINE_CHARS characters.
   function chunk(sentence) {
     let chars = Array.from(sentence);
@@ -97,7 +110,8 @@
     let shown = null; // { text, at }
     let clearAt = null; // the call ended: when the strip empties
     let due = null; // when the next line is due, if one is waiting
-    let anon = 0; // replies with no id: a cut starts a new one
+    let endedAt = null; // the call ended: lines due after this never show
+    let anon = 0; // replies with no id: a cut, a done or a new start begins the next one
 
     function keyOf(id) {
       return id ? String(id) : `anon-${anon}`;
@@ -111,44 +125,80 @@
     function reply(id) {
       let r = find(id);
       if (!r) {
-        r = { key: keyOf(id), received: "", rest: "", said: 0, lines: [], next: 0, started: null, stopped: false, cut: false, done: false };
+        r = {
+          key: keyOf(id),
+          received: "",
+          rest: "",
+          said: 0,
+          lines: [],
+          next: 0,
+          started: null,
+          stopped: false,
+          cut: false,
+          done: false,
+          streamed: false,
+        };
         replies.push(r);
         if (replies.length > MAX_REPLIES) replies = replies.slice(-MAX_REPLIES);
       }
       return r;
     }
 
-    // Adds text to a reply and cuts what is whole into lines.
+    // A streamed reply's line is heard as it arrives; another's, its
+    // earlier words' speaking time after the reply's audio starts.
+    function addLine(r, line) {
+      r.lines.push({ text: line, offset: r.said, at: r.streamed ? now() : null });
+      r.said += length(line) + 1;
+    }
+
+    // Adds text to a reply and cuts what is whole into lines. A streamed
+    // reply's words arrive as they are said, so its unfinished sentence is
+    // also cut at a clause mark, or at a full line, rather than waiting for
+    // the sentence's end: a line then shows at most a clause late.
     function take(r, text, final) {
       if (r.cut || r.done) return;
       r.received += text;
       const { done, rest } = sentences(r.rest + text, final);
       r.rest = rest;
       for (const sentence of done) {
-        for (const line of chunk(sentence)) {
-          r.lines.push({ text: line, offset: r.said });
-          r.said += length(line) + 1;
+        for (const line of chunk(sentence)) addLine(r, line);
+      }
+      if (r.streamed && !final) {
+        for (;;) {
+          const chars = Array.from(r.rest.replace(/^\s+/, ""));
+          const at = streamedCut(chars);
+          if (at <= 0) break;
+          addLine(r, chars.slice(0, at).join("").trim());
+          r.rest = chars.slice(at).join("");
         }
       }
-      if (final) r.done = true;
+      if (final) {
+        r.done = true;
+        if (r.key === keyOf(null)) anon += 1;
+      }
     }
 
-    // Shows every line that is due by `t`.
+    // Shows every line that is due by `t`. After the call ended, lines due
+    // within the linger still show, each for its reading time.
     function advance(t) {
       due = null;
-      if (clearAt !== null) {
-        if (t >= clearAt) {
-          shown = null;
-          clearAt = null;
-        }
+      if (clearAt !== null && t >= clearAt) {
+        shown = null;
+        clearAt = null;
+        endedAt = null;
+        replies = [];
         return;
       }
       for (;;) {
         const r = replies.find((x) => !x.cut && x.next < x.lines.length);
         if (!r || r.started === null) return;
         const line = r.lines[r.next];
-        let at = r.started + line.offset * SAY_MS_PER_CHAR;
+        let at = line.at !== null ? line.at : r.started + line.offset * SAY_MS_PER_CHAR;
         if (shown) at = Math.max(at, shown.at + hold(shown.text));
+        if (endedAt !== null && at > endedAt) {
+          replies = [];
+          return;
+        }
         if (at > t) {
           due = at;
           return;
@@ -156,6 +206,7 @@
         // Shown now: a line whose time passed (its words came late) still
         // stays its whole reading time.
         shown = { text: line.text, at: t };
+        if (clearAt !== null) clearAt = Math.max(clearAt, t + hold(line.text));
         r.next += 1;
       }
     }
@@ -177,10 +228,32 @@
       return null;
     }
 
+    // A reply's audio is heard from now.
+    function start(id) {
+      const t = now();
+      clearAt = null;
+      endedAt = null;
+      const r = id ? reply(id) : replies.find((x) => x.started === null && !x.cut) || reply(null);
+      if (r.started === null) r.started = t;
+      // Replies before it that never started were never heard: drop them.
+      replies = replies.filter((x) => x === r || x.started !== null || replies.indexOf(x) > replies.indexOf(r));
+      return r;
+    }
+
     return {
       // An assistant transcript delta (`response.output_audio_transcript.delta`).
       delta(id, text) {
         if (typeof text === "string" && text) take(reply(id), text, false);
+      },
+      // A piece of a reply whose words arrive as they are said (GPT-Live's
+      // `output_transcript.added`): the reply is heard from its first piece.
+      spoken(id, text) {
+        if (typeof text !== "string" || !text) return;
+        const known = find(id);
+        if (known && (known.cut || known.done)) return;
+        const r = start(id);
+        r.streamed = true;
+        take(r, text, false);
       },
       // The reply's whole transcript (`...transcript.done`): finishes its last sentence.
       done(id, text) {
@@ -193,12 +266,14 @@
       },
       // `output_audio_buffer.started`: this reply's audio is heard from now.
       started(id) {
-        const t = now();
-        clearAt = null;
-        let r = id ? reply(id) : replies.find((x) => x.started === null && !x.cut) || reply(null);
-        if (r.started === null) r.started = t;
-        // Replies before it that never started were never heard: drop them.
-        replies = replies.filter((x) => x === r || x.started !== null || replies.indexOf(x) > replies.indexOf(r));
+        // With no id, a start after the current reply's own start is the
+        // next reply's (unless one is already waiting to be heard).
+        if (!id) {
+          const current = find(null);
+          const waiting = replies.some((x) => x.started === null && !x.cut);
+          if (current && current.started !== null && !waiting) anon += 1;
+        }
+        start(id);
       },
       // `output_audio_buffer.stopped`: its audio finished; its lines still show.
       stopped(id) {
@@ -211,23 +286,28 @@
         advance(now());
         cut(id ? find(id) : playing());
       },
-      // The call ended: the strip empties after a moment.
+      // The call ended: lines already heard and due within the linger still
+      // show; then the strip empties.
       ended() {
-        replies = [];
-        if (shown) clearAt = now() + LINGER_MS;
+        const t = now();
+        advance(t);
+        endedAt = t + LINGER_MS;
+        clearAt = endedAt;
+        if (shown) clearAt = Math.max(clearAt, shown.at + hold(shown.text));
       },
       // Empty at once, and forget every reply.
       reset() {
         replies = [];
         shown = null;
         clearAt = null;
+        endedAt = null;
         due = null;
       },
       // What to show now, and when to ask again (null: only on the next event).
       view() {
         const t = now();
         advance(t);
-        const next = clearAt !== null ? clearAt : due;
+        const next = clearAt !== null && due !== null ? Math.min(clearAt, due) : clearAt !== null ? clearAt : due;
         return { text: shown ? shown.text : "", next };
       },
     };

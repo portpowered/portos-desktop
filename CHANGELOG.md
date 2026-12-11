@@ -12,13 +12,13 @@ Each release also calls out every change to permissions, data retention, network
 - **The Windows installer (MSI) is built and install-tested by the release workflow.** It installs per user, to `%LOCALAPPDATA%\Programs\PortOS`, with no administrator prompt and no wizard pages: `portos`, `portosw`, `portos-tray` and the bundled plugins, the folder on your `PATH`, a **Port OS** Start-menu shortcut and the tray's start at sign-in. It starts the tray when it finishes, unless it ran silently (`msiexec /qn`; add `LAUNCH=1` to start it anyway).
 - **`show-avatar` and `close-avatar`** on the droid's `assistant-session` interface open (and bring forward) or close its window. They are Port OS Desktop's own; Port OS Cloud does not send them. A new error reason, `AVATAR_WINDOW_FAILED`, says the window could not start.
 - The Windows `portos-tray.exe` and `portos-avatar.exe` carry the Port OS icon.
-- **Subtitles for the droid's voice.** During a voice call, what the droid says shows at the bottom of its window, a line at a time in time with its voice, from the realtime call's own transcript. Only the droid's words are shown.
-- **Interrupting the droid.** Talking over the droid stops it at once: its mouth closes, the rest of the cut reply never shows, and it goes back to listening.
-- **The droid can see you (`camera`, off by default).** With `camera = true`, each time you start speaking during a call (at most every 3 seconds) one camera frame goes to the realtime model with your turn, and the droid's instructions tell it so. See [the droid](docs/guides/agent-avatar.md#the-camera).
+- **Subtitles for the droid's voice.** During a voice call, what the droid says shows at the bottom of its window, a line at a time in time with its voice, from the realtime call's own transcript, on both GPT-Live (`live`) and the Realtime API (`realtime`). Only the droid's words are shown.
+- **Interrupting the droid.** When the realtime model cuts the droid off because you talked over it, the droid stops at once: its mouth closes, the rest of the cut reply never shows, and it goes back to listening. A noise the model does not take as an interruption cuts nothing.
+- **The droid can see you (`camera`, off by default, `voice = "realtime"` only).** With `camera = true` on a Realtime API call, each time you start speaking (at most every 3 seconds) one camera frame goes to the realtime model with your turn, and the droid's instructions tell it so. GPT-Live takes no images, so with `live` the camera stays off. See [the droid](docs/guides/agent-avatar.md#the-camera).
 
 ### Fixed
 
-- **The droid no longer stays in `speaking`.** A reply shown during a voice call, or a page that stopped reporting its voice, could leave the droid's state at `speaking` until the session ended. It now returns to `listening` when the voice stops, and after two minutes at most.
+- **The droid no longer stays in `speaking`.** A reply shown during a voice call, or a page that stopped reporting its voice, could leave the droid's state at `speaking` until the session ended. It now returns to `listening` when the voice stops, or after two minutes with no news of the voice (the page repeats the flag while a long reply plays).
 
 ### Security and privacy
 
@@ -27,14 +27,14 @@ Each release also calls out every change to permissions, data retention, network
 - **The camera stays off until you turn it on** in the setup window; the setting is the droid's own `camera` and nothing else changes.
 - **`show-avatar` and `close-avatar` are for this computer only.** From Port OS Cloud (for a droid you shared) or an MCP client they are refused with `LOCAL_ONLY`.
 - The tray answers only its own user, through the same named pipe (Windows) or owner-only socket (macOS) protection as the local API. Its setup window loads only its own built-in page and opens only `https` links in your browser.
-- **With `camera = true`, camera frames are sent to the realtime model.** During a voice call, when you start speaking, the droid's window takes one still frame (a JPEG of at most 640 px, at most every 3 seconds) and sends it to OpenAI's realtime model as part of your turn. Frames are never stored by Port OS. It is off by default; with it off the camera is never opened.
+- **With `camera = true` and `voice = "realtime"`, camera frames are sent to the realtime model.** During a voice call, when you start speaking, the droid's window takes one still frame (a JPEG of at most 640 px, at most every 3 seconds) and sends it to OpenAI's realtime model as part of your turn; the two newest stay in the call's conversation, older ones are deleted from it. Frames are never stored by Port OS. It is off by default; with it off, or with GPT-Live, the camera is never opened.
 
 ### Upgrade notes
 
 - The earlier per-machine MSI (under `Program Files`) was never published, so nothing upgrades from it. If you built and installed one yourself, uninstall it first: the per-user MSI installs beside it, not over it.
 - Installing or upgrading the MSI quits a running tray and stops the daemon before it changes files, and starts the tray again afterwards (not with `/qn`). Your home in `%LOCALAPPDATA%\PortOS` and its configuration are not touched.
 - The droid's camera switch writes the agent plugin's `camera` setting; with an agent plugin that does not have that setting yet, the switch reports `CAMERA_NOT_SAVED` and changes nothing.
-- **From 0.3.0:** reinstall the agent plugin from the release (`portos plugin install --from <the release's plugins/agent>`) to get the new page and the `camera` setting. Nothing else changes; the camera stays off until you set `camera = true`.
+- **From 0.3.0:** reinstall the agent plugin from the release (`portos plugin install --from <the release's plugins/agent>`) to get the new page and the `camera` setting. Nothing else changes; the camera stays off until you set `camera = true` with `voice = "realtime"`.
 
 ## [0.3.0] - 2026-12-11
 

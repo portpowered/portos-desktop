@@ -65,7 +65,8 @@ pub struct Settings {
     /// Safeguards off: Codex runs with full access and no approvals.
     pub unattended: bool,
     /// The voice call also opens the camera and shows the realtime model a
-    /// frame when the user starts speaking. Off by default.
+    /// frame when the user starts speaking. Off by default. Only a Realtime
+    /// API call (`voice = "realtime"`) takes images: see [`Settings::sees`].
     pub camera: bool,
 }
 
@@ -78,6 +79,13 @@ fn path(config: &Value, key: &str) -> Option<PathBuf> {
 }
 
 impl Settings {
+    /// The call shows the model the camera: `camera` on a Realtime API call.
+    /// GPT-Live (`voice = "live"`) takes no image items; one ends its call.
+    #[must_use]
+    pub fn sees(&self) -> bool {
+        self.camera && self.voice == Voice::Realtime
+    }
+
     pub fn from_config(config: &Value) -> Result<Self, RpcError> {
         let voice = match text(config, "voice").as_deref() {
             None | Some("live") => Voice::Live,
@@ -158,7 +166,10 @@ mod tests {
         assert_eq!(s.session_idle, Duration::from_secs(30));
         assert!(s.unattended);
         assert!(!s.camera);
-        assert!(Settings::from_config(&json!({"wake_engine": "off", "camera": true})).unwrap().camera);
+        let live = Settings::from_config(&json!({"wake_engine": "off", "camera": true})).unwrap();
+        assert!(live.camera && !live.sees(), "GPT-Live takes no images");
+        assert!(Settings::from_config(&json!({"wake_engine": "off", "camera": true, "voice": "realtime"})).unwrap().sees());
+        assert!(!Settings::from_config(&json!({"wake_engine": "off", "voice": "realtime"})).unwrap().sees());
         assert!((s.wake_threshold - 0.5).abs() < f32::EPSILON);
     }
 

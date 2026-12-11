@@ -2,9 +2,12 @@
 // when there is no model), follows the worker's state over SSE, and carries
 // the voice call over WebRTC. During a call it reads the realtime events on
 // the `oai-events` data channel: the droid's transcript becomes subtitles
-// (captions.js), and the user talking over the droid (barge-in) closes its
-// mouth and drops the rest of the cut reply. With the `camera` setting it
-// also shows the model a camera frame each time the user starts speaking.
+// (captions.js), and when the server cuts the droid off because the user
+// talked over it (barge-in), its mouth closes and the rest of the cut reply
+// is dropped. Both the Realtime API's events (`voice = "realtime"`) and
+// GPT-Live's (`voice = "live"`) are read. With the `camera` setting, on a
+// Realtime API call, it also shows the model a camera frame each time the
+// user starts speaking.
 // Plain ES2020, no build step.
 "use strict";
 (() => {
@@ -139,13 +142,15 @@
   // ---- Caption and sign-in -------------------------------------------------
 
   let caption = null; // the worker's caption
+  let captionSpoken = false; // it is the call's transcript of the droid's voice
   let notice = null; // a local message, e.g. a blocked microphone
   let noticeTimer = 0;
 
   function renderCaption() {
     // During a call whose events carry the droid's words, the subtitles show
-    // them in time with its voice; the worker's caption would repeat them.
-    const text = notice || (call && call.captioned ? null : caption);
+    // them in time with its voice; the worker's transcript caption would
+    // repeat them. Any other caption (a text reply, an error) shows.
+    const text = notice || (call && call.captioned && captionSpoken ? null : caption);
     if (text) bubble.textContent = text;
     bubble.classList.toggle("shown", !!text);
   }
@@ -178,16 +183,24 @@
   const SPEAK_AT = 0.015;
   const SPEAK_ON_MS = 120;
   const SPEAK_OFF_MS = 600;
+  const SPEAKING_AGAIN_MS = 30000;
 
   let call = null; // the one call, from its first step to teardown
   let refused = null; // a session whose call failed: no retry for it
   let camera = false; // the `camera` setting, from the worker's frame
 
   // A camera frame for the model: at most this often, this large, as JPEG
-  // of this quality.
+  // of this quality; smaller and lower only to fit the data channel.
   const FRAME_EVERY_MS = 3000;
   const FRAME_MAX_SIDE = 640;
-  const FRAME_QUALITY = 0.7;
+  const FRAME_MIN_SIDE = 160;
+  const FRAME_QUALITIES = [0.7, 0.55, 0.4];
+  // The largest data-channel message when the answer names none (RFC 8841).
+  const DEFAULT_MESSAGE_MAX = 65536;
+  const KEEP_FRAMES = 2;
+  const FRAME_LABEL = "Camera view, for context only; not a request.";
+  let frameCount = 0; // item ids stay unique across calls
+  let replyCount = 0;
 
   // ---- Subtitles ---------------------------------------------------------------
 
@@ -265,11 +278,14 @@
       video: null,
       canvas: null,
       lastFrame: -Infinity,
+      frames: [], // the ids of the frames still in the conversation
+      reply: null, // GPT-Live: the droid's current reply (this page's id)
       pc: null,
       channel: null,
       audio: null,
       raf: 0,
       speaking: false,
+      again: 0, // sends the speaking flag again while it is on
       since: 0,
       events: false, // the channel reports the droid's audio: it, not the level, sets the speaking flag
       hush: false, // cut off: the mouth stays closed until the next reply
@@ -328,6 +344,7 @@
     c.closed = true;
     if (call === c) call = null;
     cancelAnimationFrame(c.raf);
+    clearInterval(c.again);
     try {
       c.mic?.getTracks().forEach((t) => t.stop());
       c.pc?.close();
@@ -347,16 +364,22 @@
   }
 
   // Whether the droid is audible, to the worker (its "speaking" state).
+  // While it is, the flag is sent again every SPEAKING_AGAIN_MS: the worker
+  // gives up on a voice it has had no news of for two minutes (a page that
+  // went away), and a long reply is still news.
   function setSpeaking(c, on) {
     if (c.speaking === on) return;
     c.speaking = on;
     c.since = 0;
+    clearInterval(c.again);
+    if (on) c.again = setInterval(() => post("/v1/speaking", "1", "text/plain"), SPEAKING_AGAIN_MS);
     post("/v1/speaking", on ? "1" : "0", "text/plain");
   }
 
-  // The user talked over the droid: the server cancels the reply and clears
-  // its audio itself (no `response.cancel` from here). The mouth closes, the
-  // cut reply's later lines never show, and the worker hears the voice stop.
+  // The server cut the droid off because the user talked over it (it
+  // cancels the reply and clears its audio itself; no `response.cancel`
+  // from here). The mouth closes, the cut reply's later lines never show,
+  // and the worker hears the voice stop.
   function bargeIn(c, id) {
     captions.cut(id);
     // Until the next reply starts (only known when the channel reports the
@@ -398,13 +421,42 @@
         captions.stopped(e.response_id);
         setSpeaking(c, false);
         break;
+      // The server cut the reply off: it cleared the droid's audio, or
+      // cancelled the response. Either may come; the second does nothing.
       case "output_audio_buffer.cleared":
         c.events = true;
         bargeIn(c, e.response_id);
         break;
+      case "response.done":
+        if (e.response && e.response.status === "cancelled") bargeIn(c, e.response.id);
+        break;
+      // The user started speaking. That alone cuts nothing: the server may
+      // not cancel (a cough, `interrupt_response` off), and then the droid
+      // talks on. Only with no audio events on the channel does the voice
+      // level stand in for them.
       case "input_audio_buffer.speech_started":
-        if (c.speaking) bargeIn(c);
+        if (!c.events && c.speaking) bargeIn(c);
         sendFrame(c);
+        break;
+      // GPT-Live (`voice = "live"`, realtime v3): the droid's words arrive
+      // as they are said, each piece its own item, and turns, not audio
+      // buffers, mark who talks. A reply runs from its first piece (which
+      // comes before its `turn.created`) to the assistant's `turn.done`,
+      // which also ends a reply the user cut off: its words stop with its
+      // voice. GPT-Live sends no barge-in event and takes no images.
+      case "output_transcript.added":
+        c.events = true;
+        c.captioned = true;
+        if (!c.reply) c.reply = `live_${++replyCount}`;
+        captions.spoken(c.reply, e.item && e.item.text);
+        setSpeaking(c, true);
+        break;
+      case "turn.done":
+        if (e.turn && e.turn.role === "assistant" && c.reply) {
+          captions.done(c.reply, e.turn.transcript);
+          c.reply = null;
+          setSpeaking(c, false);
+        }
         break;
       default:
         return;
@@ -413,8 +465,13 @@
     renderCaption();
   }
 
-  // Shows the model what the camera sees now, as a user image item. At most
-  // one every FRAME_EVERY_MS; the frame is sent, never kept.
+  // Shows the model what the camera sees now, as a user image item labelled
+  // as context (as Echo does). At most one every FRAME_EVERY_MS; only the
+  // newest KEEP_FRAMES stay in the conversation, because the model reads
+  // (and bills) every image in it again at each reply. The frame is sent,
+  // never kept here. One message must fit the data channel's largest
+  // (`maxMessageSize`, 64 KiB when the answer names none), so a frame that
+  // does not steps its quality down, then its size.
   function sendFrame(c) {
     const v = c.video;
     if (!v || !v.videoWidth || !c.channel || c.channel.readyState !== "open") return;
@@ -422,21 +479,55 @@
     if (now - c.lastFrame < FRAME_EVERY_MS) return;
     c.lastFrame = now;
     try {
-      const scale = Math.min(1, FRAME_MAX_SIDE / Math.max(v.videoWidth, v.videoHeight));
+      const largest = c.pc && c.pc.sctp && c.pc.sctp.maxMessageSize;
+      const limit = Number.isFinite(largest) && largest > 0 ? largest : DEFAULT_MESSAGE_MAX;
+      const id = `droid_cam_${++frameCount}`;
       c.canvas = c.canvas || document.createElement("canvas");
-      c.canvas.width = Math.round(v.videoWidth * scale);
-      c.canvas.height = Math.round(v.videoHeight * scale);
-      c.canvas.getContext("2d").drawImage(v, 0, 0, c.canvas.width, c.canvas.height);
-      const image = c.canvas.toDataURL("image/jpeg", FRAME_QUALITY);
-      c.channel.send(
-        JSON.stringify({
-          type: "conversation.item.create",
-          item: { type: "message", role: "user", content: [{ type: "input_image", image_url: image }] },
-        }),
-      );
+      let side = Math.min(FRAME_MAX_SIDE, Math.max(v.videoWidth, v.videoHeight));
+      let message = null;
+      while (!message && side >= FRAME_MIN_SIDE) {
+        const scale = side / Math.max(v.videoWidth, v.videoHeight);
+        c.canvas.width = Math.max(1, Math.round(v.videoWidth * scale));
+        c.canvas.height = Math.max(1, Math.round(v.videoHeight * scale));
+        c.canvas.getContext("2d").drawImage(v, 0, 0, c.canvas.width, c.canvas.height);
+        for (const quality of FRAME_QUALITIES) {
+          const m = frameItem(id, c.canvas.toDataURL("image/jpeg", quality));
+          // Bytes, as the channel counts them (the JSON is ASCII).
+          if (m.length <= limit) {
+            message = m;
+            break;
+          }
+        }
+        side = Math.floor(side * 0.75);
+      }
+      if (!message) {
+        console.warn("droid: no camera frame fits the data channel");
+        return;
+      }
+      c.channel.send(message);
+      c.frames.push(id);
+      while (c.frames.length > KEEP_FRAMES) {
+        c.channel.send(JSON.stringify({ type: "conversation.item.delete", item_id: c.frames.shift() }));
+      }
     } catch (err) {
       console.warn("droid: no camera frame:", err);
     }
+  }
+
+  // The user item that shows the model one frame.
+  function frameItem(id, image) {
+    return JSON.stringify({
+      type: "conversation.item.create",
+      item: {
+        id,
+        type: "message",
+        role: "user",
+        content: [
+          { type: "input_text", text: FRAME_LABEL },
+          { type: "input_image", image_url: image },
+        ],
+      },
+    });
   }
 
   // Play the droid's voice and drive the mouth and the speaking flag from it.
@@ -542,6 +633,7 @@
     camera = frame.camera === true;
     setState(frame.state);
     caption = typeof frame.caption === "string" && frame.caption ? frame.caption : null;
+    captionSpoken = frame.caption_spoken === true;
     renderCaption();
     renderLogin(frame.login);
     const session = frame.session || null;

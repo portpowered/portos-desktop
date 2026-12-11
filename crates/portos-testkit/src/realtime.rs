@@ -4,12 +4,16 @@
 //! `oai-events` data channel; the real realtime server answers it, then
 //! talks over that channel. [`FakePeer`] answers the same offer on loopback
 //! with `str0m`, accepts the channel, sends a scripted sequence of server
-//! events ([`barge_in_script`]) and appends every message the page sends to
-//! a file, one JSON message a line. It sends no audio: the page drives the
-//! subtitles, the speaking flag and barge-in from the events alone.
+//! events and appends every message the page sends to a file, one JSON
+//! message a line. It sends no audio: the page drives the subtitles, the
+//! speaking flag and barge-in from the events alone. It names no
+//! `max-message-size`, so the page's messages must fit the default 64 KiB.
 //!
-//! `portos-fake-codex` answers `thread/realtime/start` with it, so the whole
-//! path (page, worker, Codex, realtime peer) runs in tests.
+//! Two scripts, one per protocol: [`barge_in_script`] in the Realtime API's
+//! events (Codex realtime `v2`, `voice = "realtime"`) and [`live_script`] in
+//! GPT-Live's (`v3`, `voice = "live"`). `portos-fake-codex` answers
+//! `thread/realtime/start` with the one for its `version`, so the whole path
+//! (page, worker, Codex, realtime peer) runs in tests.
 
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Write};
@@ -29,6 +33,10 @@ use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc, RtcConfig}
 /// The file in `CODEX_HOME` the fake Codex's peer appends the page's
 /// messages to.
 pub const RECEIVED_FILE: &str = "realtime-received.jsonl";
+
+/// The largest data-channel message when the SDP names none (RFC 8841):
+/// the most the peer takes.
+pub const DEFAULT_MESSAGE_MAX: u32 = 64 * 1024;
 
 /// The longest a fake call lasts.
 const LIFETIME: Duration = Duration::from_mins(3);
@@ -59,17 +67,27 @@ pub mod script {
     pub const STARTED_MS: u64 = 500;
     /// When the user starts speaking over it.
     pub const BARGE_IN_MS: u64 = STARTED_MS + 2600;
+    /// When the server cuts the reply off (`v2`: clears its audio; `v3`:
+    /// ends the droid's turn).
+    pub const CUT_MS: u64 = BARGE_IN_MS + 50;
     /// When `resp_2`'s audio starts and stops.
     pub const NEXT_MS: u64 = BARGE_IN_MS + 2000;
+    /// `v2`: the user seems to start speaking during `resp_2`, but the
+    /// server does not cut it (a false trigger): the droid talks on.
+    pub const FALSE_TRIGGER_MS: u64 = NEXT_MS + 300;
     pub const END_MS: u64 = NEXT_MS + 1500;
+    /// `v3`: when the pieces of the first reply arrive, as it says them.
+    pub const LIVE_FIRST_MS: u64 = STARTED_MS + 200;
+    pub const LIVE_SECOND_MS: u64 = STARTED_MS + 2000;
 }
 
 /// The droid starts a reply of three lines, the user talks over it after
-/// the second (`speech_started`, then the server clears its audio), more of
-/// the cut reply's words arrive late, and a second reply follows.
+/// the second (`speech_started`, then the server clears its audio and
+/// cancels the response), more of the cut reply's words arrive late, and a
+/// second reply follows, which a false trigger does not cut.
 #[must_use]
 pub fn barge_in_script() -> Vec<Step> {
-    use script::{AFTER_CUT, BARGE_IN_MS, CUT, END_MS, FIRST, NEXT, NEXT_MS, SECOND, STARTED_MS};
+    use script::{AFTER_CUT, BARGE_IN_MS, CUT, CUT_MS, END_MS, FALSE_TRIGGER_MS, FIRST, NEXT, NEXT_MS, SECOND, STARTED_MS};
     let at = |ms: u64, event: Value| Step { at: Duration::from_millis(ms), event };
     let delta = |id: &str, item: &str, text: &str| {
         json!({"type": "response.output_audio_transcript.delta", "response_id": id, "item_id": item,
@@ -81,7 +99,8 @@ pub fn barge_in_script() -> Vec<Step> {
         at(STARTED_MS, delta("resp_1", "item_1", &format!("{SECOND} "))),
         at(STARTED_MS + 50, delta("resp_1", "item_1", &format!("{CUT} "))),
         at(BARGE_IN_MS, json!({"type": "input_audio_buffer.speech_started", "audio_start_ms": BARGE_IN_MS, "item_id": "item_u1"})),
-        at(BARGE_IN_MS + 50, json!({"type": "output_audio_buffer.cleared", "response_id": "resp_1"})),
+        at(CUT_MS, json!({"type": "output_audio_buffer.cleared", "response_id": "resp_1"})),
+        at(CUT_MS + 10, json!({"type": "response.done", "response": {"id": "resp_1", "status": "cancelled"}})),
         at(BARGE_IN_MS + 150, delta("resp_1", "item_1", AFTER_CUT)),
         at(
             BARGE_IN_MS + 200,
@@ -98,7 +117,45 @@ pub fn barge_in_script() -> Vec<Step> {
             NEXT_MS + 50,
             json!({"type": "response.audio_transcript.done", "response_id": "resp_2", "item_id": "item_2", "transcript": NEXT}),
         ),
+        at(
+            FALSE_TRIGGER_MS,
+            json!({"type": "input_audio_buffer.speech_started", "audio_start_ms": FALSE_TRIGGER_MS, "item_id": "item_u2"}),
+        ),
+        at(
+            FALSE_TRIGGER_MS + 300,
+            json!({"type": "input_audio_buffer.speech_stopped", "audio_end_ms": FALSE_TRIGGER_MS + 300, "item_id": "item_u2"}),
+        ),
         at(END_MS, json!({"type": "output_audio_buffer.stopped", "response_id": "resp_2"})),
+        at(END_MS + 10, json!({"type": "response.done", "response": {"id": "resp_2", "status": "completed"}})),
+    ]
+}
+
+/// [`barge_in_script`] as GPT-Live tells it: the droid's words arrive in
+/// pieces as it says them, each its own item, the first before its turn's
+/// `turn.created`. The user's turn starts after the second line and the
+/// server ends the droid's turn (there is no barge-in event); a second
+/// reply follows. Ends with `session.usage.updated`.
+#[must_use]
+pub fn live_script() -> Vec<Step> {
+    use script::{BARGE_IN_MS, CUT_MS, END_MS, FIRST, LIVE_FIRST_MS, LIVE_SECOND_MS, NEXT, NEXT_MS, SECOND, STARTED_MS};
+    let at = |ms: u64, event: Value| Step { at: Duration::from_millis(ms), event };
+    let piece =
+        |id: &str, text: &str| json!({"type": "output_transcript.added", "item": {"id": id, "text": text, "type": "output_transcript"}});
+    let turn = |kind: &str, id: &str, role: &str, transcript: &str| json!({"type": kind, "turn": {"id": id, "role": role, "start_ms": 0, "end_ms": 0, "transcript": transcript}});
+    let (head, tail) = FIRST.split_at(FIRST.find(' ').unwrap_or(0) + 1);
+    vec![
+        at(STARTED_MS, piece("ot_1", head)),
+        at(STARTED_MS + 20, turn("turn.created", "turn_a1", "assistant", "")),
+        at(LIVE_FIRST_MS, piece("ot_2", &format!("{tail} "))),
+        at(LIVE_SECOND_MS, piece("ot_3", &format!("{SECOND} "))),
+        at(BARGE_IN_MS, turn("turn.created", "turn_u1", "user", "")),
+        at(BARGE_IN_MS + 20, json!({"type": "input_transcript.added", "item": {"id": "it_1", "text": "Stop", "type": "input_transcript"}})),
+        at(CUT_MS, turn("turn.done", "turn_a1", "assistant", &format!("{FIRST} {SECOND}"))),
+        at(CUT_MS + 300, turn("turn.done", "turn_u1", "user", "Stop")),
+        at(NEXT_MS, piece("ot_4", &format!("{NEXT} "))),
+        at(NEXT_MS + 20, turn("turn.created", "turn_a2", "assistant", "")),
+        at(END_MS, turn("turn.done", "turn_a2", "assistant", NEXT)),
+        at(END_MS + 10, json!({"type": "session.usage.updated", "usage": {}})),
     ]
 }
 
@@ -119,12 +176,15 @@ impl FakePeer {
         let mut rtc = RtcConfig::new()
             .set_crypto_provider(Arc::new(str0m::crypto::from_feature_flags()))
             .set_ice_lite(true)
-            .set_sctp_max_message_size(1 << 20)
+            .set_sctp_max_message_size(DEFAULT_MESSAGE_MAX)
             .build(Instant::now());
         let candidate = Candidate::host(local, "udp").map_err(|e| format!("host candidate: {e}"))?;
         rtc.add_local_candidate(candidate);
         let offer = SdpOffer::from_sdp_string(offer).map_err(|e| format!("not an SDP offer: {e}"))?;
         let answer = rtc.sdp_api().accept_offer(offer).map_err(|e| format!("cannot answer the offer: {e}"))?.to_sdp_string();
+        // Name no limit, so the page falls back on the default, as it must
+        // for an answer that names none.
+        let answer: String = answer.split_inclusive('\n').filter(|l| !l.starts_with("a=max-message-size:")).collect();
         let out = OpenOptions::new().create(true).append(true).open(record).map_err(|e| format!("{}: {e}", record.display()))?;
         let stop = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&stop);

@@ -1,6 +1,7 @@
 //! L3, opt-in (`PORTOS_L3_CODEX=1`): the droid with the real Codex and real
-//! audio. A daemon runs the mock light and the droid (`voice = "live"`,
-//! no window). The avatar page runs in headless Chrome or Edge, whose fake
+//! audio. A daemon runs the mock light and the droid (`voice = "live"`, or
+//! `realtime` with `PORTOS_L3_VOICE=realtime`; the camera with
+//! `PORTOS_L3_CAMERA=1`; no window). The avatar page runs in headless Chrome or Edge, whose fake
 //! microphone plays a WAV of "turn off the kitchen light"; the call goes to
 //! Codex's realtime voice, and the light must go off. The droid's spoken
 //! reply must show as a subtitle on the page.
@@ -48,9 +49,40 @@ fn user_home() -> PathBuf {
     PathBuf::from(std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap())
 }
 
-/// Added to the page before its own scripts: the subtitle strip's lines.
+/// Added to the page before its own scripts: the subtitle strip's lines, and
+/// how many of each event type the call's data channel carried (types only).
 const PROBE: &str = r#"
 window.__subtitles = [];
+window.__events = {};
+const createDataChannel = RTCPeerConnection.prototype.createDataChannel;
+RTCPeerConnection.prototype.createDataChannel = function (...args) {
+  const dc = createDataChannel.apply(this, args);
+  window.__events["(channel " + dc.label + ")"] = 0;
+  dc.addEventListener("open", () => { window.__events["(open)"] = 1; });
+  // The shape of the first events: keys and value kinds, every string as its length.
+  const shape = (v) => typeof v === "string" ? `s${v.length}` : Array.isArray(v) ? v.slice(0, 2).map(shape)
+    : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, k === "type" ? x : shape(x)])) : v;
+  window.__shapes = [];
+  dc.addEventListener("message", (e) => {
+    let type = "(not JSON)";
+    try {
+      const m = JSON.parse(e.data);
+      type = String(m.type);
+      if (window.__shapes.length < 60 || type.includes("error")) window.__shapes.push(shape(m));
+      // An error's own words say what the model refused (no account data).
+      if (type.includes("error")) (window.__errors = window.__errors || []).push(m.error || m);
+      // The order of transcript and turn events, ids as their first-seen index (no text).
+      const ids = (window.__ids = window.__ids || []);
+      const ix = (id) => { if (id == null) return "-"; if (!ids.includes(id)) ids.push(id); return ids.indexOf(id); };
+      const t = m.turn || {};
+      const tag = { "output_transcript.added": () => `o${ix(m.item && m.item.id)}`, "input_transcript.added": () => `i${ix(m.item && m.item.id)}`,
+        "turn.created": () => `tc:${t.role}${ix(t.id)}`, "turn.done": () => `td:${t.role}${ix(t.id)}`, "turn.delta": () => `d${ix(m.turn_id)}` }[type];
+      if (tag) (window.__trace = window.__trace || []).push(tag());
+    } catch {}
+    window.__events[type] = (window.__events[type] || 0) + 1;
+  });
+  return dc;
+};
 document.addEventListener("DOMContentLoaded", () => {
   const strip = document.getElementById("subtitle");
   new MutationObserver(() => {
@@ -162,9 +194,13 @@ fn l3_real_codex_hears_and_turns_off_the_light() {
     std::fs::copy(codex_home.join("auth.json"), droid_codex.join("auth.json")).expect("Codex is not signed in (~/.codex/auth.json)");
 
     let q = |p: &Path| toml::Value::String(p.display().to_string()).to_string();
+    // `PORTOS_L3_VOICE=realtime`: the Realtime API (needs the patched Codex) rather than GPT-Live.
+    // `PORTOS_L3_CAMERA=1`: the browser's fake camera too (on `realtime` only; GPT-Live takes no images).
+    let voice = if std::env::var("PORTOS_L3_VOICE").as_deref() == Ok("realtime") { "realtime" } else { "live" };
+    let camera = std::env::var("PORTOS_L3_CAMERA").as_deref() == Ok("1");
     let body = format!(
         "schema_version = 1\n[instance]\nid = \"agent\"\nplugin = \"agent\"\nversion = \"0.1.0\"\n[config]\navatar = \"none\"\n\
-         voice = \"live\"\nwake_engine = \"off\"\nsession_idle_seconds = 120\ncodex_path = {}\nportos_path = {}\n",
+         voice = \"{voice}\"\nwake_engine = \"off\"\nsession_idle_seconds = 120\ncamera = {camera}\ncodex_path = {}\nportos_path = {}\n",
         q(&codex()),
         q(Path::new(PORTOS)),
     );
@@ -228,11 +264,21 @@ fn l3_real_codex_hears_and_turns_off_the_light() {
         if lines.as_array().is_some_and(|l| !l.is_empty()) {
             break lines;
         }
-        assert!(Instant::now() < deadline, "no subtitle of the droid's reply; {}", explain(h));
+        if Instant::now() >= deadline {
+            let events = page.eval("window.__events || {}").unwrap_or(Value::Null);
+            let shapes = page.eval("window.__shapes || []").unwrap_or(Value::Null);
+            eprintln!("transcript and turn order: {}", page.eval("(window.__trace || []).join(' ')").unwrap_or(Value::Null));
+            panic!("no subtitle of the droid's reply; data channel events {events}; shapes {shapes}; {}", explain(h));
+        }
         std::thread::sleep(Duration::from_millis(250));
     };
     // The droid's words only, nothing about the account.
     eprintln!("subtitles: {lines}");
+    // The call's event types, and the shape of any error (strings as lengths).
+    eprintln!("data channel events: {}", page.eval("window.__events || {}").unwrap_or(Value::Null));
+    let errors = page.eval("window.__errors || []").unwrap_or(Value::Null);
+    eprintln!("error events: {errors}");
+    eprintln!("transcript and turn order: {}", page.eval("(window.__trace || []).join(' ')").unwrap_or(Value::Null));
 }
 
 /// The droid's state and the log lines that say where the call stopped;
