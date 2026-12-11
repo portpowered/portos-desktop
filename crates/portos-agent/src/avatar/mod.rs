@@ -70,6 +70,10 @@ pub struct Frame {
     /// A reply to say now: the page brings the window forward and, when
     /// `aloud`, speaks it. Only in the frame that carries it.
     pub say: Option<Say>,
+    /// Come forward now: a new number for each `show-avatar` message (the
+    /// tray's click). The page passes it to the window as "show". Only in
+    /// the frame that carries it.
+    pub show: Option<u64>,
 }
 
 /// The reply to a session another agent started (`start-session` with

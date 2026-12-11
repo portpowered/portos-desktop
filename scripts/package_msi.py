@@ -1,7 +1,10 @@
-"""Builds the `portos` Windows installer (MSI) from a Windows cargo build
+r"""Builds the `portos` Windows installer (MSI) from a Windows cargo build
 (architecture plan §11, release plan §6). Stages the files that
 ``packaging/windows/portos.wxs`` names with the standard library, then
-runs the WiX toolset (v4 or later, `wix` on PATH), which is not bundled.
+runs the WiX toolset (v4 or later, `wix` on PATH; the release workflow
+installs 5.x), which is not bundled. The MSI installs per user, under
+%LOCALAPPDATA%\Programs\PortOS, with no administrator rights: see the
+comment at the top of the .wxs for what it installs and changes.
 
     cargo build --workspace --release
     python scripts/package_msi.py --profile release --manufacturer NAME
@@ -29,6 +32,7 @@ import package  # noqa: E402
 
 REPO = package.REPO
 WXS = REPO / "packaging" / "windows" / "portos.wxs"
+ICON = REPO / "assets" / "brand" / "portos.ico"
 PLATFORM = "windows-x64"
 
 
@@ -50,6 +54,7 @@ def contents(build: Path):
     files = [
         ("portos.exe", build / "portos.exe"),
         ("portosw.exe", build / "portosw.exe"),
+        ("portos-tray.exe", build / "portos-tray.exe"),
         ("portos.managed", b"msi\n"),
         ("README.md", REPO / "README.md"),
     ]
@@ -78,9 +83,14 @@ def wix_command(stage_dir: Path, version: str, manufacturer: str, out: Path) -> 
         "-d",
         f"Stage={stage_dir}",
         "-d",
+        f"Icon={ICON}",
+        "-d",
         f"Version={msi_version(version)}",
         "-d",
         f"Manufacturer={manufacturer}",
+        # No .wixpdb (debug data) beside the MSI in dist.
+        "-pdbtype",
+        "none",
         "-o",
         str(out),
         str(WXS),

@@ -18,10 +18,12 @@
 //! - [`is_owned_by_current_user`] lets a client check, before it sends
 //!   anything, that the pipe it opened was created by its own user and not
 //!   by another user who took the name first.
+//! - [`disinherit_std_handles`] keeps this process's standard handles from
+//!   its children, so a daemon it starts does not hold its caller's pipe.
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod windows;
 
 #[cfg(windows)]
-pub use windows::{client_process_id, create_user_only, current_user_sid, is_owned_by_current_user};
+pub use windows::{client_process_id, create_user_only, current_user_sid, disinherit_std_handles, is_owned_by_current_user};

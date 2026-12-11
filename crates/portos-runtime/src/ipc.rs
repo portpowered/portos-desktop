@@ -97,6 +97,13 @@ pub fn broker_endpoint(home: &Home) -> String {
     pipe_name(home, "-broker")
 }
 
+/// The tray launcher's endpoint for a home (`portos-tray`): a second launch
+/// finds the first through it. Same access control as the local API.
+#[must_use]
+pub fn tray_endpoint(home: &Home) -> String {
+    pipe_name(home, "-tray")
+}
+
 /// Binds `name` and hands every accepted connection to `on_connection` until
 /// `stop` is cancelled. Binding happens before returning, so a failure is
 /// reported immediately.
@@ -136,7 +143,8 @@ pub fn listen(name: &str, on_connection: OnConnection, stop: CancellationToken) 
     {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
         let path = std::path::PathBuf::from(&name);
-        // We hold the home lock, so an existing socket file is stale.
+        // The caller holds the lock for this endpoint (the home lock, or
+        // the tray's `state/tray.lock`), so an existing socket file is stale.
         let _ = std::fs::remove_file(&path);
         let listener = tokio::net::UnixListener::bind(&path)?;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;

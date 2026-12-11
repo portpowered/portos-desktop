@@ -394,6 +394,29 @@ async fn names_must_be_unambiguous() {
 }
 
 #[tokio::test]
+async fn local_only_messages_are_refused_to_mcp_and_cloud() {
+    let e = env();
+    e.th.add_mock_instance("lights", "");
+    e.rt.reconcile(None).await.unwrap();
+    for name in ["show-avatar", "close-avatar"] {
+        let msg = || MessageRef::parse(&format!("assistant-session/{name}")).unwrap();
+        for origin in [Origin::Mcp, Origin::Cloud] {
+            let err = e.rt.dispatch("kitchen", msg(), json!({}), origin, None).await.unwrap_err();
+            assert_eq!(err.kind(), Some("DENIED"), "{name} from {origin:?}");
+            assert_eq!(err.data.as_ref().unwrap()["reason"], "LOCAL_ONLY");
+        }
+        // A local client passes the policy (the mock light then has no such
+        // interface).
+        let err = e.rt.dispatch("kitchen", msg(), json!({}), Origin::Local, None).await.unwrap_err();
+        assert_eq!(err.kind(), Some("UNSUPPORTED"), "{err:?}");
+    }
+    // The rest of the interface is not affected.
+    let err = e.rt.dispatch("kitchen", MessageRef::parse("assistant-session/start-session").unwrap(), json!({}), Origin::Mcp, None).await;
+    assert_ne!(err.unwrap_err().kind(), Some("DENIED"));
+    e.rt.shutdown().await;
+}
+
+#[tokio::test]
 async fn desktop_plugins_are_gated_by_origin() {
     let e = env();
     let manifest = e.th.home.plugin_dir("mock-light", "0.1.0").join("plugin.toml");

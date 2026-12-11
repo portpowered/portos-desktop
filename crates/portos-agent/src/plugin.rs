@@ -74,8 +74,71 @@ pub struct Paths {
 }
 
 enum Cmd {
-    Start { text: Option<String>, origin: Origin, reply: oneshot::Sender<Result<(String, String), MachineError>> },
-    End { id: String, reply: oneshot::Sender<Result<(), MachineError>> },
+    Start {
+        text: Option<String>,
+        origin: Origin,
+        reply: oneshot::Sender<Result<(String, String), MachineError>>,
+    },
+    End {
+        id: String,
+        reply: oneshot::Sender<Result<(), MachineError>>,
+    },
+    /// Put a show signal in the next frame (`show-avatar`).
+    Show {
+        reply: oneshot::Sender<()>,
+    },
+}
+
+/// The avatar window process, when the droid has one (`avatar = "window"`).
+struct Window {
+    program: PathBuf,
+    url: String,
+    /// Whether the droid opens a window at all.
+    wanted: bool,
+    child: Option<std::process::Child>,
+}
+
+impl Window {
+    /// Whether the window process is running (reaps it when it has exited).
+    fn running(&mut self) -> bool {
+        match self.child.as_mut().map(std::process::Child::try_wait) {
+            Some(Ok(None)) => true,
+            Some(_) => {
+                self.child = None;
+                false
+            }
+            None => false,
+        }
+    }
+
+    /// Opens the window when it is wanted and not running.
+    fn open(&mut self) -> Result<(), RpcError> {
+        if !self.wanted || self.running() {
+            return Ok(());
+        }
+        let child = spawn_window(&self.program, &self.url).map_err(|e| {
+            typed(
+                error_codes::UNAVAILABLE,
+                "AVATAR_WINDOW_FAILED",
+                format!("cannot open the avatar window ({}): {e}", self.program.display()),
+            )
+        })?;
+        self.child = Some(child);
+        Ok(())
+    }
+
+    fn close(&mut self) {
+        if let Some(mut w) = self.child.take() {
+            let _ = w.kill();
+            let _ = w.wait();
+        }
+    }
+}
+
+type SharedWindow = Arc<Mutex<Window>>;
+
+fn lock_window(w: &SharedWindow) -> MutexGuard<'_, Window> {
+    w.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// A running droid. Dropping it stops everything it started.
@@ -84,7 +147,7 @@ pub struct Droid {
     status: watch::Receiver<Status>,
     url: Option<String>,
     task: JoinHandle<()>,
-    window: Option<std::process::Child>,
+    window: SharedWindow,
 }
 
 impl Droid {
@@ -98,7 +161,14 @@ impl Droid {
             .await
             .map_err(|e| typed(error_codes::UNAVAILABLE, "AVATAR_SERVER_FAILED", format!("cannot start the avatar server: {e}")))?;
         let url = avatar.url();
-        let window = (settings.avatar == AvatarMode::Window).then(|| open_window(&paths.avatar_window, &url)).flatten();
+        let mut window =
+            Window { program: paths.avatar_window.clone(), url: url.clone(), wanted: settings.avatar == AvatarMode::Window, child: None };
+        // A window that does not open leaves the droid running: the tray's
+        // `show-avatar` tries again.
+        if let Err(e) = window.open() {
+            eprintln!("agent: {}", e.message);
+        }
+        let window = Arc::new(Mutex::new(window));
 
         let (paused_tx, paused) = watch::channel(false);
         let (wake_tx, wakes) = mpsc::channel(4);
@@ -127,6 +197,8 @@ impl Droid {
             call_up: false,
             said: 0,
             next_say: None,
+            shown: 0,
+            next_show: None,
             problems,
             status: status_tx,
             paused: paused_tx,
@@ -157,17 +229,14 @@ impl Droid {
     /// A cheap handle for commands, usable without holding the plugin's lock.
     #[must_use]
     pub fn handle(&self) -> DroidHandle {
-        DroidHandle { cmds: self.cmds.clone() }
+        DroidHandle { cmds: self.cmds.clone(), window: Arc::clone(&self.window) }
     }
 }
 
 impl Drop for Droid {
     fn drop(&mut self) {
         self.task.abort();
-        if let Some(mut w) = self.window.take() {
-            let _ = w.kill();
-            let _ = w.wait();
-        }
+        lock_window(&self.window).close();
     }
 }
 
@@ -183,14 +252,8 @@ fn machine_error(e: MachineError) -> RpcError {
     }
 }
 
-fn open_window(program: &Path, url: &str) -> Option<std::process::Child> {
-    match std::process::Command::new(program).arg(url).stdin(std::process::Stdio::null()).spawn() {
-        Ok(child) => Some(child),
-        Err(e) => {
-            eprintln!("agent: cannot open the avatar window ({}): {e}", program.display());
-            None
-        }
-    }
+fn spawn_window(program: &Path, url: &str) -> std::io::Result<std::process::Child> {
+    std::process::Command::new(program).arg(url).stdin(std::process::Stdio::null()).spawn()
 }
 
 enum Done {
@@ -214,6 +277,9 @@ struct Actor {
     said: u64,
     /// The reply to say in the next frame.
     next_say: Option<Say>,
+    /// `show-avatar` messages so far: the next frame's [`Frame::show`].
+    shown: u64,
+    next_show: Option<u64>,
     problems: Vec<String>,
     status: watch::Sender<Status>,
     paused: watch::Sender<bool>,
@@ -269,6 +335,12 @@ impl Actor {
             }
             Cmd::End { id, reply } => {
                 let _ = reply.send(self.try_handle(Event::EndSession(id), done));
+            }
+            Cmd::Show { reply } => {
+                self.shown += 1;
+                self.next_show = Some(self.shown);
+                self.apply(Vec::new(), None);
+                let _ = reply.send(());
             }
         }
     }
@@ -430,6 +502,7 @@ impl Actor {
         // A reply to say is in the one frame that carries it, so a page that
         // connects later does not say it again.
         self.frame.say = self.next_say.take();
+        self.frame.show = self.next_show.take();
         for effect in effects {
             match effect {
                 Effect::Show(state) => {
@@ -669,6 +742,16 @@ impl Plugin for AgentPlugin {
                 droid.end_session(id).await?;
                 None
             }
+            // Port OS Desktop's own messages, for the tray: not in the
+            // canonical interface, and never sent by Port OS Cloud.
+            "show-avatar" => {
+                droid.show_avatar().await?;
+                None
+            }
+            "close-avatar" => {
+                droid.close_avatar();
+                None
+            }
             other => return Err(RpcError::new(error_codes::UNSUPPORTED, format!("unsupported message {INTERFACE}/{other}"))),
         };
         Ok(DispatchResult { outcome: Outcome::Completed, response })
@@ -703,6 +786,7 @@ impl Plugin for AgentPlugin {
 #[derive(Clone)]
 pub struct DroidHandle {
     cmds: mpsc::Sender<Cmd>,
+    window: SharedWindow,
 }
 
 impl DroidHandle {
@@ -718,6 +802,22 @@ impl DroidHandle {
         let (reply, rx) = oneshot::channel();
         self.cmds.send(Cmd::End { id: id.to_owned(), reply }).await.map_err(|_| stopped())?;
         rx.await.map_err(|_| stopped())?.map_err(machine_error)
+    }
+
+    /// Brings the droid's face forward: opens the window again if it was
+    /// closed, and puts a show signal in the next frame, which the page
+    /// passes to its window.
+    pub async fn show_avatar(&self) -> Result<(), RpcError> {
+        lock_window(&self.window).open()?;
+        let (reply, rx) = oneshot::channel();
+        self.cmds.send(Cmd::Show { reply }).await.map_err(|_| stopped())?;
+        rx.await.map_err(|_| stopped())
+    }
+
+    /// Closes the droid's window. The droid keeps running; `show_avatar`
+    /// opens it again.
+    pub fn close_avatar(&self) {
+        lock_window(&self.window).close();
     }
 }
 

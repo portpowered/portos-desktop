@@ -208,3 +208,37 @@ async fn a_session_the_user_started_is_not_said_over() {
     let frame = events.next_where(|v| v["state"] == "speaking").await;
     assert!(frame["say"].is_null(), "{frame}");
 }
+
+/// `show-avatar` (the tray's click): each one puts a new number in the next
+/// frame only, which the page passes to its window as "show".
+#[tokio::test]
+async fn show_avatar_puts_a_show_signal_in_one_frame() {
+    let f = droid().await;
+    until(&f.droid, "idle", |s| s.state == "idle").await;
+    let mut events = Events::open(f.droid.url().unwrap()).await;
+    let h = f.droid.handle();
+    h.show_avatar().await.unwrap();
+    let frame = events.next_where(|v| v["show"].is_number()).await;
+    assert_eq!(frame["show"], 1);
+    assert_eq!(frame["state"], "idle", "showing changes nothing else");
+    h.show_avatar().await.unwrap();
+    assert_eq!(events.next_where(|v| v["show"].is_number()).await["show"], 2);
+    let next = events.next_where(|_| true).await;
+    assert!(next["show"].is_null(), "{next}");
+    // With no window (`avatar = "none"`) closing is a no-op.
+    h.close_avatar();
+}
+
+#[test]
+fn a_window_that_cannot_open_is_a_typed_error_and_none_is_not_opened() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("no-such-window");
+    let mut none = Window { program: program.clone(), url: "http://127.0.0.1:1/".into(), wanted: false, child: None };
+    none.open().unwrap();
+    assert!(!none.running());
+    let mut window = Window { program, url: "http://127.0.0.1:1/".into(), wanted: true, child: None };
+    let e = window.open().unwrap_err();
+    assert_eq!(reason(&e), Some("AVATAR_WINDOW_FAILED"));
+    assert_eq!(e.kind(), Some("UNAVAILABLE"));
+    window.close();
+}

@@ -6,7 +6,7 @@
 |---|---|---|---|
 | In a terminal: `portos daemon` | When you run it | Ctrl-C or `portos stop` | Trying things out, development |
 | Per-user service: `portos service install` | At login, and again after a crash | `portos service uninstall` | A computer you use every day; a Raspberry Pi with lingering enabled |
-| Installed service (Debian or macOS package, installers) | At boot | The OS service manager | Linux servers and Raspberry Pi (`.deb`); Macs (`.pkg`); desktop app customers (the MSI and the app arrive with M4) |
+| Installed service (Debian or macOS package, installers) | At boot | The OS service manager | Linux servers and Raspberry Pi (`.deb`); Macs (`.pkg`); desktop app customers (the app arrives with M4; the per-user MSI starts the daemon through the [tray launcher](cli.md#the-tray-launcher-portos-tray) at sign-in) |
 
 All three run the same runtime on the same home, so you can move between them without losing configuration, plugin secrets, the installation identity or the Port OS Cloud link. Only one can own a home at a time: stop one before starting another.
 

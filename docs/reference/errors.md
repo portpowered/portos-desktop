@@ -28,7 +28,7 @@ Standard JSON-RPC errors carry no `data.type`. Invalid parameters (-32602) exit 
 The instance, helper or device that should handle the request is not running or cannot be reached. Nothing was sent.
 
 - `portos instances list` shows each instance's status. An instance that failed to start is listed with the reason, and `portos doctor` reports missing keys and invalid settings.
-- Reasons: [`SESSION_UNAVAILABLE`](#session_unavailable), [`BRIDGE_UNREACHABLE`](#bridge_unreachable), [`DEVICE_UNREACHABLE`](#device_unreachable), [`CLOUD_UNREACHABLE`](#cloud_unreachable), [`CLOUD_REJECTED`](#cloud_rejected), [`PAIRING_INCOMPLETE`](#pairing_incomplete), [`UPDATE_SOURCE_UNREACHABLE`](#update_source_unreachable), [`CODEX_NOT_FOUND`](#codex_not_found), [`CODEX_EXITED`](#codex_exited), [`CODEX_REFUSED`](#codex_refused), [`CALL_FAILED`](#call_failed), [`AGENT_NOT_READY`](#agent_not_ready), [`AGENT_STOPPED`](#agent_stopped), [`NOT_STARTED`](#not_started), [`AVATAR_SERVER_FAILED`](#avatar_server_failed), [`MICROPHONE_UNAVAILABLE`](#microphone_unavailable).
+- Reasons: [`SESSION_UNAVAILABLE`](#session_unavailable), [`BRIDGE_UNREACHABLE`](#bridge_unreachable), [`DEVICE_UNREACHABLE`](#device_unreachable), [`CLOUD_UNREACHABLE`](#cloud_unreachable), [`CLOUD_REJECTED`](#cloud_rejected), [`PAIRING_INCOMPLETE`](#pairing_incomplete), [`UPDATE_SOURCE_UNREACHABLE`](#update_source_unreachable), [`CODEX_NOT_FOUND`](#codex_not_found), [`CODEX_EXITED`](#codex_exited), [`CODEX_REFUSED`](#codex_refused), [`CALL_FAILED`](#call_failed), [`AGENT_NOT_READY`](#agent_not_ready), [`AGENT_STOPPED`](#agent_stopped), [`NOT_STARTED`](#not_started), [`AVATAR_SERVER_FAILED`](#avatar_server_failed), [`AVATAR_WINDOW_FAILED`](#avatar_window_failed), [`MICROPHONE_UNAVAILABLE`](#microphone_unavailable), and the [tray's](#tray-launcher) [`PORTOS_NOT_FOUND`](#portos_not_found), [`PORTOS_FAILED`](#portos_failed), [`DAEMON_START_FAILED`](#daemon_start_failed), [`DROID_SETUP_FAILED`](#droid_setup_failed) and [`DROID_UNREACHABLE`](#droid_unreachable).
 
 ### `OVERLOADED`
 
@@ -44,13 +44,13 @@ Policy refused the request before anything was done. The message names the rule.
 - a cloud command arrived without `[desktop] remote_control = true`;
 - a plugin refused the request: see the reasons below.
 
-Reasons: [`CONSENT_REQUIRED`](#consent_required), [`TARGET_NOT_ALLOWED`](#target_not_allowed), [`PERMISSION_DENIED`](#permission_denied), [`UNAUTHORIZED`](#unauthorized), [`PRINTING_DISABLED`](#printing_disabled), [`LINK_DENIED`](#link_denied), [`GRANT_REVOKED`](#grant_revoked), [`PAIRING_REFUSED`](#pairing_refused), [`UPDATE_SIGNATURE_INVALID`](#update_signature_invalid), [`UPDATE_EXPIRED`](#update_expired), [`UPDATE_DOWNGRADE`](#update_downgrade), [`UPDATE_CHECKSUM_MISMATCH`](#update_checksum_mismatch), [`UPDATE_TOO_LARGE`](#update_too_large), [`UPDATE_MANAGED_INSTALL`](#update_managed_install). See [Policy](../guides/cli.md#policy).
+Reasons: [`CONSENT_REQUIRED`](#consent_required), [`TARGET_NOT_ALLOWED`](#target_not_allowed), [`PERMISSION_DENIED`](#permission_denied), [`UNAUTHORIZED`](#unauthorized), [`PRINTING_DISABLED`](#printing_disabled), [`LINK_DENIED`](#link_denied), [`GRANT_REVOKED`](#grant_revoked), [`PAIRING_REFUSED`](#pairing_refused), [`UPDATE_SIGNATURE_INVALID`](#update_signature_invalid), [`UPDATE_EXPIRED`](#update_expired), [`UPDATE_DOWNGRADE`](#update_downgrade), [`UPDATE_CHECKSUM_MISMATCH`](#update_checksum_mismatch), [`UPDATE_TOO_LARGE`](#update_too_large), [`UPDATE_MANAGED_INSTALL`](#update_managed_install), [`LOCAL_ONLY`](#local_only). See [Policy](../guides/cli.md#policy).
 
 ### `TIMEOUT`
 
 A request without side effects, such as a read, took too long. Retrying is safe. A command that times out after it was delivered is reported as [`OUTCOME_UNKNOWN`](#outcome_unknown) instead.
 
-Reasons: [`LINK_EXPIRED`](#link_expired), [`COMMAND_EXPIRED`](#command_expired), [`CODEX_TIMEOUT`](#codex_timeout), [`CALL_TIMEOUT`](#call_timeout).
+Reasons: [`LINK_EXPIRED`](#link_expired), [`COMMAND_EXPIRED`](#command_expired), [`CODEX_TIMEOUT`](#codex_timeout), [`CALL_TIMEOUT`](#call_timeout), [`DAEMON_TIMEOUT`](#daemon_timeout).
 
 ### `INCOMPATIBLE_PROTOCOL`
 
@@ -72,7 +72,7 @@ Reasons: [`SESSION_EXPIRED`](#session_expired), [`NOT_LINKED`](#not_linked), [`U
 
 `portos.toml`, an instance file, a plugin manifest or the home's `layout.toml` is invalid, or an instance's `[config]` breaks its plugin's schema. Run `portos config validate`, which names each file and problem, or `portos doctor`. The daemon keeps running its last valid configuration until you fix it.
 
-Reasons: the [agent plugin's](#agent-droid) settings and files, such as [`WAKE_MODEL_REQUIRED`](#wake_model_required) and [`VRM_INVALID`](#vrm_invalid).
+Reasons: the [agent plugin's](#agent-droid) settings and files, such as [`WAKE_MODEL_REQUIRED`](#wake_model_required) and [`VRM_INVALID`](#vrm_invalid), and the tray's [`CAMERA_NOT_SAVED`](#camera_not_saved).
 
 ### `UNSUPPORTED`
 
@@ -364,6 +364,14 @@ Type `UNAVAILABLE`. The droid's instance has not finished starting. Retry in a m
 
 Type `UNAVAILABLE`. The avatar page server could not listen on loopback, usually because `avatar_port` is taken. The instance does not start. Set `avatar_port = 0` to pick a free port.
 
+#### `LOCAL_ONLY`
+
+Type `DENIED`. `show-avatar` and `close-avatar` are Port OS Desktop's own messages for clients on this computer (`portos devices control`, the tray). They are refused when they come from Port OS Cloud or an MCP client; an agent brings the droid forward with `start-session`.
+
+#### `AVATAR_WINDOW_FAILED`
+
+Type `UNAVAILABLE`. `show-avatar` could not start the avatar window (`portos-avatar` beside the worker is missing or would not run). Reinstall the plugin with `portos agent setup`.
+
 #### `CODEX_HOME_FAILED`
 
 Internal. The droid could not write `config.toml` or `AGENTS.md` into its Codex home (`<home>/instances/agent/data/codex`). The instance does not start. Check that the folder is writable.
@@ -427,6 +435,38 @@ Type `INVALID_CONFIG`. The `wake_wav` file cannot be read as a WAV file. The dro
 #### `MICROPHONE_UNAVAILABLE`
 
 Type `UNAVAILABLE`. The microphone could not be opened: no input device, none whose name contains `microphone_device` (the message lists the devices), a sample format it cannot use, or a platform without microphone support. The droid starts without the wake word, degraded; clicking it still works. Check the system's microphone permission and `microphone_device`.
+
+### Tray launcher
+
+`portos-tray --check` prints these in its `error`, and the tray writes them to `logs/tray.log` in the home. See [the tray launcher](../guides/cli.md#the-tray-launcher-portos-tray).
+
+#### `PORTOS_NOT_FOUND`
+
+Type `UNAVAILABLE`. There is no `portos` (`portos.exe`) beside `portos-tray`. Reinstall; the tray runs the CLI from its own folder.
+
+#### `PORTOS_FAILED`
+
+Type `UNAVAILABLE`. `portos status` or `portos instances list` failed or could not be run. The message has its error; `portos doctor` says more.
+
+#### `DAEMON_START_FAILED`
+
+Type `UNAVAILABLE`. No daemon was running and the tray could not start one. Run `portos daemon` in a terminal to see why.
+
+#### `DAEMON_TIMEOUT`
+
+Type `TIMEOUT`. The daemon the tray started was not ready within 30 seconds. Its log is `logs/daemon.log` in the home; open the droid again from the tray to retry.
+
+#### `DROID_SETUP_FAILED`
+
+Type `UNAVAILABLE`. There is no droid instance and `portos agent setup` failed, or the droid is needed for a setting and does not exist. Run `portos agent setup` in a terminal to see why. A missing Codex (exit code 69) is not this error: the setup page shows how to install Codex.
+
+#### `DROID_UNREACHABLE`
+
+Type `UNAVAILABLE`. The droid did not take `show-avatar` (or `close-avatar`): its instance is stopped or degraded. `portos instances list` says why.
+
+#### `CAMERA_NOT_SAVED`
+
+Type `INVALID_CONFIG`. The setup page could not save the droid's `camera` setting with `portos instances update agent`. The message has the reason; an agent plugin older than the setting refuses it.
 
 ### Philips Hue
 

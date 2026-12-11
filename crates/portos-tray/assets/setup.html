@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self'">
+<title>Set up Port OS</title>
+<link rel="stylesheet" href="fonts.css">
+<link rel="stylesheet" href="tokens.css">
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    font-family: var(--font-ui);
+    background: var(--color-background);
+    color: var(--color-foreground);
+    font-size: 14px;
+    line-height: 1.5;
+    display: flex;
+    flex-direction: column;
+    padding: var(--space-6);
+    gap: var(--space-4);
+    user-select: none;
+  }
+  header { display: flex; align-items: center; gap: var(--space-3); }
+  .mark { width: 40px; height: 40px; flex: none; }
+  h1 { font-size: 20px; font-weight: 700; margin: 0; letter-spacing: -0.01em; }
+  .sub { color: var(--color-muted-foreground); margin: 0; font-size: 13px; }
+  ol.steps { list-style: none; margin: 0; padding: 0; display: flex; gap: var(--space-2); }
+  ol.steps li {
+    flex: 1; height: 4px; border-radius: var(--radius-pill); background: var(--color-muted);
+  }
+  ol.steps li.on { background: var(--portos-brand-gold); }
+  section {
+    flex: 1; display: none; flex-direction: column; gap: var(--space-4);
+    background: var(--color-card); border: 1px solid var(--color-border);
+    border-radius: var(--radius-2xl); padding: var(--space-6);
+  }
+  section.on { display: flex; }
+  h2 { font-size: 16px; font-weight: 700; margin: 0; }
+  .status { display: flex; gap: var(--space-3); align-items: flex-start; }
+  .dot { flex: none; width: 10px; height: 10px; margin-top: 6px; border-radius: var(--radius-pill); background: var(--color-muted-foreground); }
+  .dot.ok { background: var(--color-success); }
+  .dot.wait { background: var(--color-warning); }
+  .dot.bad { background: var(--color-destructive); }
+  .code {
+    font-size: 26px; font-weight: 800; letter-spacing: 0.12em; text-align: center;
+    padding: var(--space-4); border-radius: var(--radius); background: var(--color-muted);
+    user-select: text;
+  }
+  .row { display: flex; gap: var(--space-2); flex-wrap: wrap; }
+  button {
+    font: inherit; font-weight: 600; cursor: pointer; border-radius: var(--radius-pill);
+    padding: var(--space-2) var(--space-4); border: 1px solid var(--color-border);
+    background: var(--color-background); color: var(--color-foreground);
+  }
+  button.primary { background: var(--color-primary); color: var(--color-primary-foreground); border-color: var(--color-primary); }
+  button:focus-visible, input:focus-visible + .track { outline: 2px solid var(--portos-brand-gold); outline-offset: 2px; }
+  .toggle { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); cursor: pointer; }
+  .toggle input { position: absolute; opacity: 0; }
+  .track {
+    flex: none; width: 40px; height: 24px; border-radius: var(--radius-pill); background: var(--color-muted);
+    border: 1px solid var(--color-border); position: relative; transition: background 0.15s;
+  }
+  .track::after {
+    content: ""; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px;
+    border-radius: var(--radius-pill); background: var(--color-foreground); transition: transform 0.15s;
+  }
+  input:checked + .track { background: var(--portos-brand-gold); }
+  input:checked + .track::after { transform: translateX(16px); background: var(--portos-brand-ink); }
+  .note { color: var(--color-muted-foreground); font-size: 13px; margin: 0; }
+  .error { color: var(--color-destructive); font-size: 13px; margin: 0; min-height: 1em; }
+  footer { display: flex; justify-content: space-between; align-items: center; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <img class="mark" src="portos.svg" alt="">
+  <div>
+    <h1>Set up Port OS</h1>
+    <p class="sub">The droid answers when you talk to it, and when your agents finish.</p>
+  </div>
+</header>
+<ol class="steps" aria-hidden="true"><li></li><li></li><li></li></ol>
+
+<section id="step-codex" aria-labelledby="h-codex">
+  <h2 id="h-codex">1. Codex</h2>
+  <p class="note">The droid thinks with Codex, signed in with your ChatGPT account.</p>
+  <div class="status"><span class="dot wait" id="codex-dot"></span><span id="codex-message">Checking Codex...</span></div>
+  <div id="codex-login" hidden>
+    <div class="code" id="codex-code"></div>
+    <div class="row" style="margin-top: var(--space-3)">
+      <button class="primary" id="codex-link">Open the sign-in page</button>
+    </div>
+  </div>
+  <div class="row">
+    <button id="codex-refresh">Check again</button>
+    <button id="codex-droid">Open the droid</button>
+  </div>
+</section>
+
+<section id="step-devices" aria-labelledby="h-devices">
+  <h2 id="h-devices">2. Microphone and camera</h2>
+  <p class="note">The droid listens through your microphone while you talk to it. Your system asks the first time.</p>
+  <label class="toggle">
+    <span>Let the droid see through your camera</span>
+    <input type="checkbox" id="camera" role="switch">
+    <span class="track" aria-hidden="true"></span>
+  </label>
+  <p class="note">Off by default. You can change it here at any time (Setup... in the Port OS menu).</p>
+  <p class="error" id="camera-error" role="status"></p>
+</section>
+
+<section id="step-done" aria-labelledby="h-done">
+  <h2 id="h-done">3. Done</h2>
+  <p>Port OS runs in the background. Click its icon to open the droid; its menu has Setup..., Start at sign-in and Quit.</p>
+  <p class="note">Quit closes the icon and the droid's window. Port OS itself keeps running for your other agents.</p>
+</section>
+
+<footer>
+  <button id="back">Back</button>
+  <button class="primary" id="next">Next</button>
+</footer>
+
+<script>
+  "use strict";
+  const steps = ["step-codex", "step-devices", "step-done"];
+  let step = 0;
+  let login = null;
+  const $ = (id) => document.getElementById(id);
+  const send = (msg) => window.ipc.postMessage(JSON.stringify(msg));
+
+  function show(n) {
+    step = Math.max(0, Math.min(steps.length - 1, n));
+    steps.forEach((id, i) => $(id).classList.toggle("on", i === step));
+    document.querySelectorAll("ol.steps li").forEach((li, i) => li.classList.toggle("on", i <= step));
+    $("back").hidden = step === 0;
+    $("next").textContent = step === steps.length - 1 ? "Finish" : "Next";
+  }
+
+  // Called by the tray with what it found (see first_run.rs, page_state).
+  window.portosSetup = (state) => {
+    if (state.codex) {
+      const c = state.codex;
+      const dot = { "signed-in": "ok", missing: "bad", error: "bad" }[c.state] || "wait";
+      $("codex-dot").className = "dot " + dot;
+      $("codex-message").textContent = c.message;
+      login = c.login;
+      $("codex-login").hidden = !login;
+      if (login) $("codex-code").textContent = login.code;
+    }
+    if (typeof state.camera === "boolean") $("camera").checked = state.camera;
+    if (typeof state.droid === "boolean") $("camera").disabled = !state.droid;
+    if ("cameraError" in state) $("camera-error").textContent = state.cameraError || "";
+  };
+
+  $("codex-refresh").onclick = () => { $("codex-message").textContent = "Checking Codex..."; send({ cmd: "refresh" }); };
+  $("codex-droid").onclick = () => send({ cmd: "open-droid" });
+  $("codex-link").onclick = () => login && send({ cmd: "open-url", url: login.url });
+  $("camera").onchange = (e) => { $("camera-error").textContent = ""; send({ cmd: "camera", on: e.target.checked }); };
+  $("back").onclick = () => show(step - 1);
+  $("next").onclick = () => (step === steps.length - 1 ? send({ cmd: "done" }) : show(step + 1));
+  show(0);
+  send({ cmd: "refresh" });
+</script>
+</body>
+</html>

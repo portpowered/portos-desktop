@@ -1,20 +1,41 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Port OS per-machine MSI (architecture plan §11, release plan §6), WiX v4
-  or later. Built by scripts/package_msi.py, which stages the files and
-  passes the preprocessor variables:
+  Port OS per-user MSI (architecture plan §11, release plan §6), WiX v4
+  or later (the release workflow pins 5.x). Built by
+  scripts/package_msi.py, which stages the files and passes the
+  preprocessor variables:
 
     Stage         the staged directory (every File Source is under it)
+    Icon          assets/brand/portos.ico, for the shortcut and Apps & features
     Version       the MSI ProductVersion, major.minor.patch
     Manufacturer  the publisher, passed in by release engineering
 
-  Installs portos.exe, portosw.exe and the bundled plugins (computer-use,
-  the RTC receiver, and the agent with its avatar window beside its worker)
-  under Program Files\PortOS and puts that directory on the system PATH.
-  portos.managed tells `portos update` that this installer owns the
-  binary. Not yet: the SCM service `PortOS` (the daemon has no service
-  host yet); until then `portos service install` registers the per-user
-  logon task, which uninstalling does not remove.
+  Per user, with no administrator rights and no UAC prompt: everything
+  goes under %LOCALAPPDATA%\Programs\PortOS, and only HKCU and the user's
+  PATH change. No wizard pages: a normal install shows a progress bar.
+
+  Installs portos.exe, portosw.exe, the tray launcher portos-tray.exe and
+  the bundled plugins (computer-use, the RTC receiver, and the agent with
+  its avatar window beside its worker), and:
+
+  - the Start-menu shortcut "Port OS" to portos-tray.exe;
+  - the install folder on the user's PATH.
+
+  "Start at sign-in" (the HKCU Run value PortOS) belongs to the tray, not
+  to a component: a first install has the tray turn it on, and an
+  uninstall (not the removal of the old version during an upgrade) has it
+  turn it off. An upgrade or a repair leaves it as the user set it from
+  the tray's menu.
+
+  A normal (UI) install starts the tray when it finishes. A silent one
+  (/qn, /qb) does not, unless LAUNCH=1; LAUNCH=0 stops a UI install from
+  starting it. Before files change (install, upgrade or uninstall), the
+  running tray is asked to quit (portos-tray with its quit option) and the
+  daemon to stop (portos stop), so their files are not in use; both are
+  skipped silently when nothing runs. Uninstalling removes
+  the files, the shortcut, the Run value and the PATH entry; the Port OS
+  home (%LOCALAPPDATA%\PortOS) is kept. portos.managed tells `portos
+  update` that this installer owns the binary.
 
   The UpgradeCode never changes: it is how a newer MSI finds and replaces
   an older one.
@@ -25,82 +46,124 @@
     Manufacturer="$(var.Manufacturer)"
     Version="$(var.Version)"
     UpgradeCode="3793FB18-9A39-4646-B791-7D26384BC349"
-    Scope="perMachine"
+    Scope="perUser"
     Language="1033"
     Compressed="yes">
     <!-- A pre-release and its release share major.minor.patch, so the
          same version upgrades too. -->
     <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of Port OS is already installed." />
-    <MediaTemplate EmbedCab="yes" />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <Icon Id="PortOS.ico" SourceFile="$(var.Icon)" />
+    <Property Id="ARPPRODUCTICON" Value="PortOS.ico" />
     <Property Id="ARPURLINFOABOUT" Value="https://portoperatingsystem.com" />
     <Property Id="ARPNOMODIFY" Value="1" />
 
-    <StandardDirectory Id="ProgramFiles64Folder">
-      <Directory Id="INSTALLFOLDER" Name="PortOS">
-        <Directory Id="PluginsFolder" Name="plugins">
-          <Directory Id="ComputerUseFolder" Name="computer-use">
-            <Directory Id="ComputerUseBinFolder" Name="bin" />
-          </Directory>
-          <Directory Id="RtcReceiverFolder" Name="rtc-receiver">
-            <Directory Id="RtcReceiverBinFolder" Name="bin" />
-          </Directory>
-          <Directory Id="AgentFolder" Name="agent">
-            <Directory Id="AgentBinFolder" Name="bin" />
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="PortOS">
+          <Directory Id="PluginsFolder" Name="plugins">
+            <Directory Id="ComputerUseFolder" Name="computer-use">
+              <Directory Id="ComputerUseBinFolder" Name="bin" />
+            </Directory>
+            <Directory Id="RtcReceiverFolder" Name="rtc-receiver">
+              <Directory Id="RtcReceiverBinFolder" Name="bin" />
+            </Directory>
+            <Directory Id="AgentFolder" Name="agent">
+              <Directory Id="AgentBinFolder" Name="bin" />
+            </Directory>
           </Directory>
         </Directory>
       </Directory>
     </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
 
     <Feature Id="Main" Title="Port OS" Level="1">
       <ComponentGroupRef Id="Binaries" />
       <ComponentGroupRef Id="ComputerUsePlugin" />
       <ComponentGroupRef Id="RtcReceiverPlugin" />
       <ComponentGroupRef Id="AgentPlugin" />
-      <ComponentRef Id="SystemPath" />
+      <ComponentRef Id="Folders" />
+      <ComponentRef Id="UserPath" />
+      <ComponentRef Id="StartMenuShortcut" />
     </Feature>
+
+    <!-- Quit the tray and stop the daemon before files change. Both
+         ignore failure: nothing may be running, or (a first install)
+         nothing installed yet. -->
+    <CustomAction Id="QuitTray" FileRef="portos_tray.exe" ExeCommand="--quit" Execute="immediate" Impersonate="yes" Return="ignore" />
+    <CustomAction Id="StopDaemon" FileRef="portos.exe" ExeCommand="stop" Execute="immediate" Impersonate="yes" Return="ignore" />
+    <!-- Start at sign-in, written by the tray: on after a first install,
+         off before an uninstall. A failure leaves the install as it is. -->
+    <CustomAction Id="StartAtSignInOn" FileRef="portos_tray.exe" ExeCommand="--start-at-sign-in on" Execute="immediate" Impersonate="yes" Return="ignore" />
+    <CustomAction Id="StartAtSignInOff" FileRef="portos_tray.exe" ExeCommand="--start-at-sign-in off" Execute="immediate" Impersonate="yes" Return="ignore" />
+    <!-- Start the tray once the install has finished. -->
+    <CustomAction Id="LaunchTray" FileRef="portos_tray.exe" ExeCommand="" Execute="immediate" Impersonate="yes" Return="asyncNoWait" />
+    <InstallExecuteSequence>
+      <Custom Action="QuitTray" Before="InstallValidate" Condition="Installed OR WIX_UPGRADE_DETECTED" />
+      <Custom Action="StopDaemon" After="QuitTray" Condition="Installed OR WIX_UPGRADE_DETECTED" />
+      <Custom Action="StartAtSignInOff" After="StopDaemon" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="StartAtSignInOn" After="InstallFinalize" Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED AND NOT (REMOVE~=&quot;ALL&quot;)" />
+      <Custom Action="LaunchTray" After="StartAtSignInOn" Condition="NOT (REMOVE~=&quot;ALL&quot;) AND ((UILevel &gt; 3 AND NOT (LAUNCH=&quot;0&quot;)) OR LAUNCH=&quot;1&quot;)" />
+    </InstallExecuteSequence>
   </Package>
 
+  <!-- Per-user components keep their key path in HKCU (Windows Installer
+       rule ICE38) and every folder is removed on uninstall (ICE64). -->
   <Fragment>
     <ComponentGroup Id="Binaries" Directory="INSTALLFOLDER">
-      <Component>
-        <File Id="portos.exe" Source="$(var.Stage)\portos.exe" KeyPath="yes" />
+      <Component Guid="33D06166-0D37-4AD2-9EF1-B740020E7389">
+        <File Id="portos.exe" Source="$(var.Stage)\portos.exe" />
+        <RegistryValue Root="HKCU" Key="Software\PortOS\Installer" Name="portos.exe" Type="integer" Value="1" KeyPath="yes" />
       </Component>
-      <Component>
-        <File Id="portosw.exe" Source="$(var.Stage)\portosw.exe" KeyPath="yes" />
+      <Component Guid="028224BD-AC31-4B3D-80DA-880D6D12C574">
+        <File Id="portosw.exe" Source="$(var.Stage)\portosw.exe" />
+        <RegistryValue Root="HKCU" Key="Software\PortOS\Installer" Name="portosw.exe" Type="integer" Value="1" KeyPath="yes" />
       </Component>
-      <Component>
-        <File Id="portos.managed" Source="$(var.Stage)\portos.managed" KeyPath="yes" />
+      <Component Guid="9627E159-E493-47A9-8CDD-B1CCB79D03F4">
+        <File Id="portos_tray.exe" Source="$(var.Stage)\portos-tray.exe" />
+        <RegistryValue Root="HKCU" Key="Software\PortOS\Installer" Name="portos-tray.exe" Type="integer" Value="1" KeyPath="yes" />
       </Component>
-      <Component>
-        <File Id="README.md" Source="$(var.Stage)\README.md" KeyPath="yes" />
+      <Component Guid="24D29667-A5A8-46E2-892A-68139F98431D">
+        <File Id="portos.managed" Source="$(var.Stage)\portos.managed" />
+        <RegistryValue Root="HKCU" Key="Software\PortOS\Installer" Name="portos.managed" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+      <Component Guid="7A5DA70F-4F5A-4A11-89D7-F02954A89B1F">
+        <File Id="README.md" Source="$(var.Stage)\README.md" />
+        <RegistryValue Root="HKCU" Key="Software\PortOS\Installer" Name="README.md" Type="integer" Value="1" KeyPath="yes" />
       </Component>
     </ComponentGroup>
   </Fragment>
 
   <Fragment>
     <ComponentGroup Id="ComputerUsePlugin">
-      <Component Directory="ComputerUseFolder">
-        <File Id="plugin.toml" Source="$(var.Stage)\plugins\computer-use\plugin.toml" KeyPath="yes" />
+      <Component Directory="ComputerUseFolder" Guid="F0B5A2C2-9F7E-4E4F-946D-474B49239CC3">
+        <File Id="plugin.toml" Source="$(var.Stage)\plugins\computer-use\plugin.toml" />
+        <RegistryValue Root="HKCU" Key="Software\PortOS\Installer" Name="computer-use.plugin.toml" Type="integer" Value="1" KeyPath="yes" />
       </Component>
-      <Component Directory="ComputerUseFolder">
-        <File Id="config.schema.json" Source="$(var.Stage)\plugins\computer-use\config.schema.json" KeyPath="yes" />
+      <Component Directory="ComputerUseFolder" Guid="B98C7749-52F9-4897-9CAB-8210C4C714EE">
+        <File Id="config.schema.json" Source="$(var.Stage)\plugins\computer-use\config.schema.json" />
+        <RegistryValue Root="HKCU" Key="Software\PortOS\Installer" Name="computer-use.config.schema.json" Type="integer" Value="1" KeyPath="yes" />
       </Component>
-      <Component Directory="ComputerUseBinFolder">
-        <File Id="portos_computer_use_worker.exe" Source="$(var.Stage)\plugins\computer-use\bin\portos-computer-use-worker.exe" KeyPath="yes" />
+      <Component Directory="ComputerUseBinFolder" Guid="D7652231-F375-498D-89CD-F9707FFD404F">
+        <File Id="portos_computer_use_worker.exe" Source="$(var.Stage)\plugins\computer-use\bin\portos-computer-use-worker.exe" />
+        <RegistryValue Root="HKCU" Key="Software\PortOS\Installer" Name="portos-computer-use-worker.exe" Type="integer" Value="1" KeyPath="yes" />
       </Component>
     </ComponentGroup>
   </Fragment>
 
   <Fragment>
     <ComponentGroup Id="RtcReceiverPlugin">
-      <Component Directory="RtcReceiverFolder">
-        <File Id="rtc_receiver.plugin.toml" Source="$(var.Stage)\plugins\rtc-receiver\plugin.toml" KeyPath="yes" />
+      <Component Directory="RtcReceiverFolder" Guid="1708008D-3297-48A7-A8C0-A733B552D797">
+        <File Id="rtc_receiver.plugin.toml" Source="$(var.Stage)\plugins\rtc-receiver\plugin.toml" />
+        <RegistryValue Root="HKCU" Key="Software\PortOS\Installer" Name="rtc-receiver.plugin.toml" Type="integer" Value="1" KeyPath="yes" />
       </Component>
-      <Component Directory="RtcReceiverFolder">
-        <File Id="rtc_receiver.config.schema.json" Source="$(var.Stage)\plugins\rtc-receiver\config.schema.json" KeyPath="yes" />
+      <Component Directory="RtcReceiverFolder" Guid="2CC7764D-C2B7-4B2B-9C99-9C7417DB1F0D">
+        <File Id="rtc_receiver.config.schema.json" Source="$(var.Stage)\plugins\rtc-receiver\config.schema.json" />
+        <RegistryValue Root="HKCU" Key="Software\PortOS\Installer" Name="rtc-receiver.config.schema.json" Type="integer" Value="1" KeyPath="yes" />
       </Component>
-      <Component Directory="RtcReceiverBinFolder">
-        <File Id="portos_rtc_receiver_worker.exe" Source="$(var.Stage)\plugins\rtc-receiver\bin\portos-rtc-receiver-worker.exe" KeyPath="yes" />
+      <Component Directory="RtcReceiverBinFolder" Guid="B4DD1981-44E2-44FC-8E16-C08505EB1173">
+        <File Id="portos_rtc_receiver_worker.exe" Source="$(var.Stage)\plugins\rtc-receiver\bin\portos-rtc-receiver-worker.exe" />
+        <RegistryValue Root="HKCU" Key="Software\PortOS\Installer" Name="portos-rtc-receiver-worker.exe" Type="integer" Value="1" KeyPath="yes" />
       </Component>
     </ComponentGroup>
   </Fragment>
@@ -109,27 +172,61 @@
     <!-- The agent plugin. Its worker starts the avatar window, which it
          finds beside itself in bin. -->
     <ComponentGroup Id="AgentPlugin">
-      <Component Directory="AgentFolder">
-        <File Id="agent.plugin.toml" Source="$(var.Stage)\plugins\agent\plugin.toml" KeyPath="yes" />
+      <Component Directory="AgentFolder" Guid="6AEEA116-9498-4F5A-A4FC-6186C1AE0A05">
+        <File Id="agent.plugin.toml" Source="$(var.Stage)\plugins\agent\plugin.toml" />
+        <RegistryValue Root="HKCU" Key="Software\PortOS\Installer" Name="agent.plugin.toml" Type="integer" Value="1" KeyPath="yes" />
       </Component>
-      <Component Directory="AgentFolder">
-        <File Id="agent.config.schema.json" Source="$(var.Stage)\plugins\agent\config.schema.json" KeyPath="yes" />
+      <Component Directory="AgentFolder" Guid="1D5DF941-1C28-4DF9-9ACD-CB038CFDC761">
+        <File Id="agent.config.schema.json" Source="$(var.Stage)\plugins\agent\config.schema.json" />
+        <RegistryValue Root="HKCU" Key="Software\PortOS\Installer" Name="agent.config.schema.json" Type="integer" Value="1" KeyPath="yes" />
       </Component>
-      <Component Directory="AgentBinFolder">
-        <File Id="portos_agent_worker.exe" Source="$(var.Stage)\plugins\agent\bin\portos-agent-worker.exe" KeyPath="yes" />
+      <Component Directory="AgentBinFolder" Guid="EDC9B11F-583C-413F-AD8E-2E3DF802C07B">
+        <File Id="portos_agent_worker.exe" Source="$(var.Stage)\plugins\agent\bin\portos-agent-worker.exe" />
+        <RegistryValue Root="HKCU" Key="Software\PortOS\Installer" Name="portos-agent-worker.exe" Type="integer" Value="1" KeyPath="yes" />
       </Component>
-      <Component Directory="AgentBinFolder">
-        <File Id="portos_avatar.exe" Source="$(var.Stage)\plugins\agent\bin\portos-avatar.exe" KeyPath="yes" />
+      <Component Directory="AgentBinFolder" Guid="99117BF9-7633-4097-9EF8-6F57F04665D4">
+        <File Id="portos_avatar.exe" Source="$(var.Stage)\plugins\agent\bin\portos-avatar.exe" />
+        <RegistryValue Root="HKCU" Key="Software\PortOS\Installer" Name="portos-avatar.exe" Type="integer" Value="1" KeyPath="yes" />
       </Component>
     </ComponentGroup>
   </Fragment>
 
   <Fragment>
-    <!-- Appends Program Files\PortOS to the system PATH; uninstalling
-         removes it again. -->
-    <Component Id="SystemPath" Directory="INSTALLFOLDER" Guid="225316CA-3755-46DB-9950-7E962FA21F03">
-      <Environment Id="PATH" Name="PATH" Value="[INSTALLFOLDER]" Action="set" Part="last" System="yes" Permanent="no" />
-      <RegistryValue Root="HKLM" Key="Software\PortOS" Name="InstallFolder" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+    <!-- Every folder this package creates is removed on uninstall
+         (Programs only when empty: other per-user apps live there). -->
+    <Component Id="Folders" Directory="INSTALLFOLDER" Guid="7F8545B5-759E-4FE0-AFED-528B7C2F5E0F">
+      <RemoveFolder Id="RemoveAgentBinFolder" Directory="AgentBinFolder" On="uninstall" />
+      <RemoveFolder Id="RemoveAgentFolder" Directory="AgentFolder" On="uninstall" />
+      <RemoveFolder Id="RemoveRtcReceiverBinFolder" Directory="RtcReceiverBinFolder" On="uninstall" />
+      <RemoveFolder Id="RemoveRtcReceiverFolder" Directory="RtcReceiverFolder" On="uninstall" />
+      <RemoveFolder Id="RemoveComputerUseBinFolder" Directory="ComputerUseBinFolder" On="uninstall" />
+      <RemoveFolder Id="RemoveComputerUseFolder" Directory="ComputerUseFolder" On="uninstall" />
+      <RemoveFolder Id="RemovePluginsFolder" Directory="PluginsFolder" On="uninstall" />
+      <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
+      <RemoveFolder Id="RemoveProgramsFolder" Directory="ProgramsFolder" On="uninstall" />
+      <RegistryValue Root="HKCU" Key="Software\PortOS" Name="InstallFolder" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+    </Component>
+  </Fragment>
+
+  <Fragment>
+    <!-- Appends the install folder to the user's PATH (not the system's);
+         uninstalling removes it again. -->
+    <Component Id="UserPath" Directory="INSTALLFOLDER" Guid="9CA08FFD-F3CE-44C1-B7EA-46FAC36F1E3B">
+      <Environment Id="PATH" Name="PATH" Value="[INSTALLFOLDER]" Action="set" Part="last" System="no" Permanent="no" />
+      <RegistryValue Root="HKCU" Key="Software\PortOS\Installer" Name="UserPath" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+  </Fragment>
+
+  <Fragment>
+    <Component Id="StartMenuShortcut" Directory="ProgramMenuFolder" Guid="7F35A4EC-4E87-456C-AFC2-B87D90135E5C">
+      <Shortcut
+        Id="PortOSShortcut"
+        Name="Port OS"
+        Description="Start Port OS and open the droid"
+        Target="[#portos_tray.exe]"
+        WorkingDirectory="INSTALLFOLDER"
+        Icon="PortOS.ico" />
+      <RegistryValue Root="HKCU" Key="Software\PortOS\Installer" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
     </Component>
   </Fragment>
 </Wix>

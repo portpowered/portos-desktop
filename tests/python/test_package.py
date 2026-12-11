@@ -88,6 +88,8 @@ class PackageTests(unittest.TestCase):
             # So does the agent, with its avatar window beside its worker.
             expected += ["plugins/agent/config.schema.json", "plugins/agent/plugin.toml"]
             expected += [f"plugins/agent/bin/portos-agent-worker{exe}", f"plugins/agent/bin/portos-avatar{exe}"]
+            # And the tray launcher, beside `portos`.
+            expected.append(f"portos-tray{exe}")
         expected += [p.name for p in REPO.glob("LICENSE*") if p.is_file()]
         if exe:
             expected.append("portosw.exe")
