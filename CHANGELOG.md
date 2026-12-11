@@ -17,6 +17,7 @@ Each release also calls out every change to permissions, data retention, network
 ### Fixed
 
 - **A VRM character's emote definitions load.** The VRM runtime asks for a definition by its bare name (`/v1/emotes/wave`); the droid's window served only exact file names, so every emote failed with 404.
+- **`portos update` on Windows waits out an antivirus scan.** Moving the running `portos.exe` aside could fail with "being used by another process" (os error 32) while a scanner held the file open for a moment. Each rename in an update or rollback now waits up to two seconds for the file to be let go.
 
 ### Security and privacy
 
