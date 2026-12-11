@@ -32,13 +32,15 @@ git push origin vX.Y.Z
 The tag starts `.github/workflows/release.yml`, once. Do not re-run it for the same tag; fix the problem and release a new version instead. It:
 
 1. checks the tag and the changelog;
-2. on Windows, macOS and Linux runners, runs the Rust and Python tests on the tagged commit, builds the release archive, the macOS `.pkg`, the `.deb` (when the `PORTOS_DEB_MAINTAINER` repository variable is set) and one CycloneDX SBOM per target, and records each gate's result;
+2. on Windows, macOS and Linux runners, runs the Rust and Python tests on the tagged commit and, in a parallel job per target, builds the release archive, the macOS `.pkg`, the `.deb` (when the `PORTOS_DEB_MAINTAINER` repository variable is set) and one CycloneDX SBOM per target, and records each gate's result;
 3. merges the targets' files and `SHA256SUMS`, writes the docs snapshot (`portos-X.Y.Z-docs.tar.gz`) and the unsigned build provenance (`provenance.intoto.json`);
 4. writes `evidence.json`, which fails the run on a missing, skipped or failed gate, a missing archive, SBOM or provenance, or incomplete release docs;
 5. writes `release.json`, the update metadata, and the Homebrew and winget manifests (winget only when `PORTOS_WINGET_IDENTIFIER` and `PORTOS_WINGET_PUBLISHER` are set);
 6. creates a **draft** pre-release with the changelog section as its notes.
 
 Nothing is published by the workflow.
+
+The whole run takes under 10 minutes. A pull request that changes the workflow, `scripts/release.py`, `scripts/package*.py` or `scripts/sbom.py` runs it as a dry run against the workspace version: every step except the draft release.
 
 The MSI is not built by the workflow, because the runners have no WiX toolset. Where WiX is installed, build it from a release build of the tagged commit with `python scripts/package_msi.py --profile release --manufacturer <name> --out <dir>`, which adds its line to `<dir>/SHA256SUMS`; the publisher name is passed in, never assumed. Merge it into the release files, then rerun `release.py provenance` and `manifest` so both cover it. **Not set up:** a runner with WiX.
 
