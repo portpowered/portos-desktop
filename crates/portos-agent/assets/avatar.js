@@ -489,7 +489,9 @@
       // The message less its image: the envelope and the data URL's prefix.
       const envelope = frameItem(id, "").length + JPEG_URL.length;
       c.canvas = c.canvas || document.createElement("canvas");
-      let side = Math.min(FRAME_MAX_SIDE, Math.max(v.videoWidth, v.videoHeight));
+      // Start from the size that fitted last time: the camera's picture
+      // changes little, and each try is an encode.
+      let side = Math.min(c.frameSide || FRAME_MAX_SIDE, Math.max(v.videoWidth, v.videoHeight));
       let fit = null;
       while (!fit && side >= FRAME_MIN_SIDE) {
         const scale = side / Math.max(v.videoWidth, v.videoHeight);
@@ -502,6 +504,7 @@
           // Bytes, as the channel counts them (the JSON is ASCII; base64 is 4/3).
           if (blob && envelope + 4 * Math.ceil(blob.size / 3) <= limit) {
             fit = blob;
+            c.frameSide = side;
             break;
           }
         }

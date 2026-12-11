@@ -110,6 +110,22 @@
     eq("barge-in: the next reply shows", cap.view().text, "Okay, I stopped.");
   }
   {
+    // A line shown just before the cut does not hold back the next reply:
+    // its voice is already speaking.
+    const clk = clock();
+    const cap = C.create({ now: clk.now });
+    cap.started("r1");
+    cap.delta("r1", "Hello there, I am the droid. I can see you now. This third line belongs to the cut reply. ");
+    at(clk, cap, [1000, 3000]);
+    clk.t = 4300;
+    eq("cut just after a line: it shows", cap.view().text, "This third line belongs to the cut reply.");
+    cap.cut("r1");
+    clk.t = 4400;
+    cap.started("r2");
+    cap.done("r2", "Okay, I stopped.");
+    eq("cut just after a line: the next reply shows at once", cap.view().text, "Okay, I stopped.");
+  }
+  {
     // Without response ids: the cut ends the playing reply, and a line
     // already due when it came still shows.
     const clk = clock();

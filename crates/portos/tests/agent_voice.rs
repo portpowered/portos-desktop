@@ -88,6 +88,26 @@ const PROBE: &str = r#"
 })();
 "#;
 
+/// Holds the page's thread for 1.6 s when the first `speech_started`
+/// arrives, as a slow machine might: the server's cut is then read after
+/// the cut reply's third line came due.
+const BUSY_AT_SPEECH: &str = r#"
+(() => {
+  const create = RTCPeerConnection.prototype.createDataChannel;
+  let busy = false;
+  RTCPeerConnection.prototype.createDataChannel = function (...args) {
+    const channel = create.apply(this, args);
+    channel.addEventListener("message", (m) => {
+      if (busy || !String(m.data).includes("input_audio_buffer.speech_started")) return;
+      busy = true;
+      const t = performance.now();
+      while (performance.now() - t < 1600) {}
+    });
+    return channel;
+  };
+})();
+"#;
+
 /// The droid's caption bubble, when shown.
 const BUBBLE: &str =
     "(() => { const b = document.getElementById('bubble'); return b && b.classList.contains('shown') ? b.textContent : null; })()";
@@ -251,7 +271,7 @@ impl Seen {
 /// Runs the scripted call against the droid's page, or `None` when there
 /// is no browser here (outside CI). With `text_reply`, another agent's text
 /// turn runs once the script ends, and the bubble that shows it is kept.
-fn voice_call(test: &str, voice: Voice, camera: bool, text_reply: bool) -> Option<Seen> {
+fn voice_call(test: &str, voice: Voice, camera: bool, text_reply: bool, extra_js: &str) -> Option<Seen> {
     let exe = browser::find_or_skip(test)?;
     let th = home_with_droid(voice, camera);
     let h = th.path();
@@ -266,7 +286,7 @@ fn voice_call(test: &str, voice: Voice, camera: bool, text_reply: bool) -> Optio
     ];
     let browser = Browser::launch(&exe, &h.join("browser-profile"), &h.join("browser.log"), &extra);
     let mut page = browser.page();
-    page.open_with(PROBE, url.trim()).unwrap();
+    page.open_with(&[PROBE, extra_js].join("\n"), url.trim()).unwrap();
 
     let probe = wait_for(Duration::from_secs(60), "the scripted call to end", || {
         let p = page.eval("window.__probe || null").ok()?;
@@ -422,7 +442,7 @@ fn no_video(seen: &Seen) {
 
 #[test]
 fn realtime_subtitles_barge_in_and_a_camera_frame() {
-    let Some(seen) = voice_call("realtime_subtitles_barge_in_and_a_camera_frame", Voice::Realtime, true, false) else { return };
+    let Some(seen) = voice_call("realtime_subtitles_barge_in_and_a_camera_frame", Voice::Realtime, true, false, "") else { return };
     check_subtitles_and_barge_in(&seen.probe, Voice::Realtime);
     check_false_trigger(&seen.probe);
 
@@ -446,15 +466,29 @@ fn realtime_subtitles_barge_in_and_a_camera_frame() {
 
 #[test]
 fn realtime_subtitles_and_barge_in_without_the_camera() {
-    let Some(seen) = voice_call("realtime_subtitles_and_barge_in_without_the_camera", Voice::Realtime, false, false) else { return };
+    let Some(seen) = voice_call("realtime_subtitles_and_barge_in_without_the_camera", Voice::Realtime, false, false, "") else { return };
     check_subtitles_and_barge_in(&seen.probe, Voice::Realtime);
     no_video(&seen);
+}
+
+/// A page that reads the cut late (a busy machine) shows the line that was
+/// due by then, and the next reply's first line replaces it at once.
+#[test]
+fn realtime_a_cut_read_late() {
+    let Some(seen) = voice_call("realtime_a_cut_read_late", Voice::Realtime, false, false, BUSY_AT_SPEECH) else { return };
+    let p = &seen.probe;
+    check_subtitles_and_barge_in(p, Voice::Realtime);
+    let subtitles = p["subtitles"].as_array().unwrap();
+    assert!(subtitles.iter().any(|s| s["text"] == script::CUT), "the page was busy past the third line, which shows: {p}");
+    let next = event_at(p, "output_audio_buffer.started", 1);
+    let shown = subtitles.iter().find(|s| s["text"] == script::NEXT).and_then(|s| s["at"].as_f64()).unwrap();
+    assert!(shown - next < 300.0, "the next reply's line showed {} ms after its voice", shown - next);
 }
 
 #[test]
 fn live_subtitles_barge_in_and_a_text_reply() {
     // `camera = true`, but GPT-Live takes no images: the camera stays off.
-    let Some(seen) = voice_call("live_subtitles_barge_in_and_a_text_reply", Voice::Live, true, true) else { return };
+    let Some(seen) = voice_call("live_subtitles_barge_in_and_a_text_reply", Voice::Live, true, true, "") else { return };
     check_subtitles_and_barge_in(&seen.probe, Voice::Live);
     no_video(&seen);
     // Another agent's text reply during the call shows in the bubble.

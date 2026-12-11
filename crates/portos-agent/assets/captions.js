@@ -107,7 +107,7 @@
   function create(options) {
     const now = (options && options.now) || (() => performance.now());
     let replies = []; // in the order they began
-    let shown = null; // { text, at }
+    let shown = null; // { text, at, r }: r is the reply it came from
     let clearAt = null; // the call ended: when the strip empties
     let due = null; // when the next line is due, if one is waiting
     let endedAt = null; // the call ended: lines due after this never show
@@ -194,7 +194,9 @@
         if (!r || r.started === null) return;
         const line = r.lines[r.next];
         let at = line.at !== null ? line.at : r.started + line.offset * SAY_MS_PER_CHAR;
-        if (shown) at = Math.max(at, shown.at + hold(shown.text));
+        // A line stays its reading time before the next replaces it, unless
+        // its reply was cut: the voice that follows is already speaking.
+        if (shown && !shown.r.cut) at = Math.max(at, shown.at + hold(shown.text));
         if (endedAt !== null && at > endedAt) {
           replies = [];
           return;
@@ -205,7 +207,7 @@
         }
         // Shown now: a line whose time passed (its words came late) still
         // stays its whole reading time.
-        shown = { text: line.text, at: t };
+        shown = { text: line.text, at: t, r };
         if (clearAt !== null) clearAt = Math.max(clearAt, t + hold(line.text));
         r.next += 1;
       }
