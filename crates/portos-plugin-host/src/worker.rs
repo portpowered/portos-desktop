@@ -12,7 +12,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex, mpsc};
 
-use crate::spawn::{Spawner, WorkerProcess, WorkerSpec};
+use crate::spawn::{Spawner, WorkerIo, WorkerProcess, WorkerSpec};
 
 /// Events a worker generation reports to the runtime.
 #[derive(Debug, Clone, PartialEq)]
@@ -116,6 +116,21 @@ impl Worker {
         services: HostServices,
     ) -> Result<(Worker, RoutesEnumerateResult), WorkerError> {
         let io = spawner.spawn(&spec)?;
+        Self::attach(io, spec, generation_id, start, events, services).await
+    }
+
+    /// [`start`](Self::start) for a worker already spawned from `spec`. A
+    /// caller that must not block an async thread on the spawn (starting a
+    /// process can stall while a new executable is scanned) spawns on the
+    /// blocking pool and attaches here.
+    pub async fn attach(
+        io: WorkerIo,
+        spec: WorkerSpec,
+        generation_id: String,
+        start: InstanceStartParams,
+        events: mpsc::Sender<WorkerEvent>,
+        services: HostServices,
+    ) -> Result<(Worker, RoutesEnumerateResult), WorkerError> {
         let handler = Arc::new(HostHandler {
             instance_id: spec.instance_id.clone(),
             generation_id: generation_id.clone(),

@@ -6,6 +6,10 @@ Each release also calls out every change to permissions, data retention, network
 
 ## [Unreleased]
 
+### Fixed
+
+- **The daemon answers while it applies a configuration change.** Loading the configuration checks a bundled plugin by hashing all its files, and it did that on the daemon's async threads, as did the second check before a worker starts and the worker's process start. On a busy machine that took longer than 10 seconds, and the daemon answered nothing meanwhile: after an upgrade, the tray's `portos agent setup` could fail with `DROID_SETUP_FAILED` ("daemon did not answer: request timed out") while the daemon set the new droid plugin up. These steps now run off the async threads.
+
 ## [0.5.0] - 2026-12-11
 
 ### Added
