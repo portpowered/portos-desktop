@@ -28,7 +28,7 @@ Standard JSON-RPC errors carry no `data.type`. Invalid parameters (-32602) exit 
 The instance, helper or device that should handle the request is not running or cannot be reached. Nothing was sent.
 
 - `portos instances list` shows each instance's status. An instance that failed to start is listed with the reason, and `portos doctor` reports missing keys and invalid settings.
-- Reasons: [`SESSION_UNAVAILABLE`](#session_unavailable), [`BRIDGE_UNREACHABLE`](#bridge_unreachable), [`DEVICE_UNREACHABLE`](#device_unreachable), [`CLOUD_UNREACHABLE`](#cloud_unreachable), [`CLOUD_REJECTED`](#cloud_rejected), [`PAIRING_INCOMPLETE`](#pairing_incomplete), [`UPDATE_SOURCE_UNREACHABLE`](#update_source_unreachable), [`CODEX_NOT_FOUND`](#codex_not_found), [`CODEX_EXITED`](#codex_exited), [`CODEX_REFUSED`](#codex_refused), [`CALL_FAILED`](#call_failed), [`AGENT_NOT_READY`](#agent_not_ready), [`AGENT_STOPPED`](#agent_stopped), [`NOT_STARTED`](#not_started), [`AVATAR_SERVER_FAILED`](#avatar_server_failed), [`AVATAR_WINDOW_FAILED`](#avatar_window_failed), [`MICROPHONE_UNAVAILABLE`](#microphone_unavailable), [`NO_AVATAR_PAGE`](#no_avatar_page), [`NO_CAMERA`](#no_camera), and the [tray's](#tray-launcher) [`PORTOS_NOT_FOUND`](#portos_not_found), [`PORTOS_FAILED`](#portos_failed), [`DAEMON_START_FAILED`](#daemon_start_failed), [`DROID_SETUP_FAILED`](#droid_setup_failed) and [`DROID_UNREACHABLE`](#droid_unreachable).
+- Reasons: [`SESSION_UNAVAILABLE`](#session_unavailable), [`BRIDGE_UNREACHABLE`](#bridge_unreachable), [`DEVICE_UNREACHABLE`](#device_unreachable), [`CLOUD_UNREACHABLE`](#cloud_unreachable), [`CLOUD_REJECTED`](#cloud_rejected), [`PAIRING_INCOMPLETE`](#pairing_incomplete), [`UPDATE_SOURCE_UNREACHABLE`](#update_source_unreachable), [`DAEMON_STOPPED`](#daemon_stopped), [`CODEX_NOT_FOUND`](#codex_not_found), [`CODEX_EXITED`](#codex_exited), [`CODEX_REFUSED`](#codex_refused), [`CALL_FAILED`](#call_failed), [`AGENT_NOT_READY`](#agent_not_ready), [`AGENT_STOPPED`](#agent_stopped), [`NOT_STARTED`](#not_started), [`AVATAR_SERVER_FAILED`](#avatar_server_failed), [`AVATAR_WINDOW_FAILED`](#avatar_window_failed), [`MICROPHONE_UNAVAILABLE`](#microphone_unavailable), [`NO_AVATAR_PAGE`](#no_avatar_page), [`NO_CAMERA`](#no_camera), and the [tray's](#tray-launcher) [`PORTOS_NOT_FOUND`](#portos_not_found), [`PORTOS_FAILED`](#portos_failed), [`DAEMON_START_FAILED`](#daemon_start_failed), [`DROID_SETUP_FAILED`](#droid_setup_failed) and [`DROID_UNREACHABLE`](#droid_unreachable).
 
 ### `OVERLOADED`
 
@@ -263,6 +263,12 @@ Type `DENIED`. A plugin published an event (`message/publish`) for an instance t
 #### `NOT_CONNECTED`
 
 Type `UNAVAILABLE`. A plugin published an event while this runtime holds no Port OS Cloud connection: a one-shot command, or a home that is not linked or has `[device_client] enabled = false`. The event was not kept. Run the daemon, or an app-server, with the device client enabled.
+
+### The daemon
+
+#### `DAEMON_STOPPED`
+
+Type `UNAVAILABLE`. `portos mcp` was using a daemon that has stopped since, and no daemon answers now. Nothing was sent. Start the daemon again (`portos daemon`, the tray, or the service); the same MCP session uses it from the next call, without restarting the MCP client. A command that was running when the daemon stopped gets [`OUTCOME_UNKNOWN`](#outcome_unknown) instead.
 
 ### Instances
 

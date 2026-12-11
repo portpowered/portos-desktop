@@ -19,6 +19,7 @@ Each release also calls out every change to permissions, data retention, network
 ### Fixed
 
 - **The droid no longer stays in `speaking`.** A reply shown during a voice call, or a page that stopped reporting its voice, could leave the droid's state at `speaking` until the session ended. It now returns to `listening` when the voice stops, or after two minutes with no news of the voice (the page repeats the flag while a long reply plays).
+- **`portos mcp` outlives a daemon restart.** An MCP session that used a daemon kept failing with `peer closed` after the daemon stopped, even once a new one ran, until the MCP client restarted it (for example after `portos update` restarted the service). Now each call while no daemon runs fails with `UNAVAILABLE` and the new reason `DAEMON_STOPPED` (nothing was sent), and the first call after a daemon starts again uses it. A command that was running when the daemon stopped is still `OUTCOME_UNKNOWN`.
 
 ### Security and privacy
 

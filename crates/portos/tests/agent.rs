@@ -246,6 +246,19 @@ fn another_agent_starts_a_session_through_mcp_and_the_droid_comes_forward() {
     wait_state(h, "idle");
     let mut page = PageEvents::open(&th);
 
+    // `show-avatar` and `close-avatar` are for local clients only: an MCP
+    // client is refused as docs/reference/errors.md#local_only says, before
+    // anything reaches the droid.
+    for message in ["assistant-session/show-avatar", "assistant-session/close-avatar"] {
+        let r = mcp_control(h, "Droid", message, &json!({}));
+        assert_eq!(r["isError"], true, "{r}");
+        let e = &r["structuredContent"];
+        assert_eq!(e["error"], "DENIED", "{r}");
+        assert_eq!(e["code"], -32003, "{r}");
+        assert_eq!(e["data"]["reason"], "LOCAL_ONLY", "{r}");
+        assert!(e["message"].as_str().unwrap().contains("only to local clients"), "{r}");
+    }
+
     let r = mcp_control(h, "Droid", "assistant-session/start-session", &json!({"initialText": "Tell me my code just finished"}));
     assert_eq!(r["isError"], false, "{r}");
     let frame = page.next_where(|v| v["say"].is_object());
@@ -253,6 +266,8 @@ fn another_agent_starts_a_session_through_mcp_and_the_droid_comes_forward() {
     // `voice = "off"`: the window comes forward and shows it, silently.
     assert_eq!(frame["say"]["aloud"], false);
     assert_eq!(frame["state"], "speaking");
+    // No show signal: the refused `show-avatar` never reached the droid.
+    assert!(frame["show"].is_null(), "{frame}");
 }
 
 fn mcp_control(home: &Path, target: &str, message: &str, body: &Value) -> Value {

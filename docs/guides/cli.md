@@ -288,6 +288,21 @@ Any client that takes a JSON server list:
 
 Add `"--home", "<DIR>"` to the arguments to use a home other than the default.
 
+Codex asks you before it calls `control`, the one tool that is not read-only. `codex exec` has no one to ask, so the call fails ("requires approval"); to let Codex control devices without asking, approve the tool in advance:
+
+```toml
+[mcp_servers.portos.tools.control]
+approval_mode = "approve"
+```
+
+How a session behaves:
+
+- **Versions.** `portos mcp` speaks MCP `2025-06-18`, `2025-03-26` and `2024-11-05`. It answers `initialize` with the version the client asks for when it is one of these, and with `2025-06-18` otherwise. stdout carries only MCP messages; logs go to stderr.
+- **Errors.** A failed `endpoint_query`, `endpoint_show` or `control` is a tool result with `isError: true` and `structuredContent` `{error, code, message, data}`, where `error` is the `data.type` from the [error reference](../reference/errors.md), so the model can read it. `OUTCOME_UNKNOWN` means the device may have acted: read its state before trying again. A call with a missing argument or an unknown tool is a JSON-RPC error (-32602), and an unknown method -32601.
+- **The daemon.** When the daemon the session uses stops, each call fails with [`DAEMON_STOPPED`](../reference/errors.md#daemon_stopped) and sends nothing; when a daemon runs again, the next call uses it. A command that was running when it stopped is `OUTCOME_UNKNOWN`.
+- **Several clients.** With a daemon running, any number of MCP clients share it. Without one, the first `portos mcp` owns the home for its session, and a second one for the same home exits with code 5 after about 5 seconds; run `portos daemon` (or the tray, or `portos service install`) when more than one tool uses Port OS.
+- **Hanging up.** When the client closes the session, `portos mcp` answers what it is still running, then exits; without a daemon its workers stop with it.
+
 ## Embed in another program (`portos app-server`)
 
 A host application can run Port OS as a child process and talk to it over stdio:

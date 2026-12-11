@@ -211,6 +211,18 @@ fn every_error_type_and_reason_is_in_the_error_reference() {
             names.push(reason.to_owned());
         }
     }
+    // `.with_data("reason", json!("REASON"))` in the CLI and the runtime.
+    for dir in ["crates/portos/src", "crates/portos-runtime/src"] {
+        for entry in std::fs::read_dir(root.join(dir)).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "rs") {
+                let source = std::fs::read_to_string(path).unwrap();
+                for rest in source.split("with_data(\"reason\", json!(\"").skip(1) {
+                    names.push(rest.split('"').next().unwrap().to_owned());
+                }
+            }
+        }
+    }
     // `reason="REASON"` in the Python plugins.
     let mut plugins = vec![];
     for entry in std::fs::read_dir(root.join("plugins")).unwrap() {
