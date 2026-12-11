@@ -2,7 +2,7 @@
 
 Install `portos`, link it to your Port OS account with a device code, and share a device with Port OS Cloud. It takes about ten minutes. The [getting-started guide](getting-started.md) covers the same ground in more depth, and [installing the archive](install-cli-archive.md) explains each install step.
 
-> **Status (pre-release).** Releases are unsigned pre-releases: macOS archives are not notarized and Windows binaries carry no Authenticode signature, so your system may warn you the first time you run them. The bundled plugins are unsigned too, so step 5 allows unsigned plugins.
+> **Status (pre-release).** Releases are unsigned pre-releases: macOS archives are not notarized and Windows binaries carry no Authenticode signature, so your system may warn you the first time you run them. The bundled plugins are unsigned too; they load because they come with `portos` (see [plugin signatures](cli.md#plugin-signatures)).
 
 ## 1. Download
 
@@ -78,14 +78,7 @@ Linking shares nothing yet. Steps 5 and 6 choose what Port OS Cloud can reach.
 
 Each kind of device comes from a plugin. The archive bundles two: computer use, and on Windows and macOS the RTC receiver, which shows a caller's video on this computer and plays its audio. This step sets up the receiver.
 
-Allow unsigned plugins: open `config/portos.toml` in your home and add
-
-```toml
-[plugins]
-allow_unsigned = true
-```
-
-Install the plugin from the archive:
+Install the plugin from the archive. It is unsigned, but it loads without `allow_unsigned`, because it is the copy bundled with the `portos` you run:
 
 ```sh
 portos plugin install --from ~/.local/opt/portos/plugins/rtc-receiver                 # macOS
@@ -138,7 +131,7 @@ portos cloud status
 ## When something goes wrong
 
 - **`portos` is not found.** Open a new terminal after step 2, so it reads the new `PATH`.
-- **The plugin is refused as unsigned.** Add `allow_unsigned = true` under `[plugins]` (step 5), then try again.
+- **The plugin is refused as unsigned.** It was installed from another copy than the `plugins` folder beside the `portos` you run, or from an older archive. Install it again from that folder with `--force`, then run `portos config apply`.
 - **The code expired or you declined it.** Nothing was stored. Run `portos cloud link` again for a new code.
 - **`"connection"` is `disabled`.** The device client is off; set `[device_client] enabled = true` (step 6).
 - **`"connection"` is `offline`.** The computer cannot reach Port OS Cloud right now. It retries on its own, up to a minute apart.

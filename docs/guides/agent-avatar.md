@@ -34,9 +34,9 @@ Claude:  C:\Users\me\.local\bin\claude.exe
 Droid:   set up
 ```
 
-When Codex is missing it says `Install Codex: npm install -g @openai/codex` and exits with code 69, as `setup` does. `--json` prints `{ready, codex: {path, version, patched}, claude, instance, advice}`.
+When Codex is missing it says `Install Codex: npm install -g @openai/codex` and exits with code 69, as `setup` does. `--json` prints `{ready, codex: {path, version, patched}, claude, instance, plugin: {version, trust, refusal?}, advice}`; a refused plugin release makes it not ready.
 
-Development and archive builds are unsigned, so like other bundled plugins the release loads only with this in `config/portos.toml`:
+The release is unsigned, but the copy bundled with your installation (the MSI, the packages or the archive) loads as it is, with no change to `config/portos.toml`: its files match the bundle beside `portos` (see [plugin signatures](cli.md#plugin-signatures)). `portos agent doctor` shows it as `bundled`. A release from a development build, or one installed with `--from` from elsewhere, loads only with this in `config/portos.toml`:
 
 ```toml
 [plugins]

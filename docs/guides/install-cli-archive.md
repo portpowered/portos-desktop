@@ -137,12 +137,7 @@ portos plugin install --from ~/.local/opt/portos/plugins/computer-use
 
 On Windows the folder is `$env:LOCALAPPDATA\Programs\portos\plugins\computer-use`. The Windows and macOS archives also have the RTC receiver, in `plugins/rtc-receiver` beside it; the [RTC receiver guide](rtc-receiver.md) sets it up.
 
-The plugin in the archive is unsigned, so the runtime loads it only if you allow unsigned plugins in `config/portos.toml`. This is meant for development:
-
-```toml
-[plugins]
-allow_unsigned = true
-```
+The plugin in the archive is unsigned, but it loads as it is: its files are the same as the copy bundled with the `portos` beside it, which the runtime trusts like the binary (see [plugin signatures](cli.md#plugin-signatures)). After [`portos update`](upgrade.md) replaces the bundled plugins, install it again from the folder; until then the older copy in your home loads only with `allow_unsigned = true` under `[plugins]` in `config/portos.toml`.
 
 Then create an instance as in the [quickstart](cli.md#quickstart-from-nothing-to-a-controllable-device). On Windows its `native` backend controls the real windows of the programs you allow; on macOS and Linux only the `fake` backend for testing exists so far.
 

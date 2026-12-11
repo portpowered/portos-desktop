@@ -703,7 +703,7 @@ fn install_plugin(home: &Home, from: &Path, force: bool, out: Out) -> Result<(),
         portos_config::InstallPluginError::Exists { .. } => Failure::new(exit::FAILURE, format!("{e}; pass --force to replace it")),
         e => Failure::new(exit::FAILURE, e.to_string()),
     })?;
-    out.installed(&r.id, &r.version, &r.path, r.signature.label());
+    out.installed(&r.id, &r.version, &r.path, r.signature.label(), r.trust.label());
     Ok(())
 }
 

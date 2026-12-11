@@ -317,10 +317,10 @@ impl Out {
             println!("No plugins installed.");
             return;
         }
-        let mut rows = vec![vec!["PLUGIN".into(), "VERSION".into(), "NAME".into(), "SIGNATURE".into()]];
+        let mut rows = vec![vec!["PLUGIN".into(), "VERSION".into(), "NAME".into(), "SIGNATURE".into(), "TRUST".into()]];
         for p in list {
             let name = p["error"].as_str().map_or_else(|| s(&p["name"]).to_owned(), |e| format!("INVALID: {e}"));
-            rows.push(vec![s(&p["id"]).into(), s(&p["version"]).into(), name, s(&p["signature"]).into()]);
+            rows.push(vec![s(&p["id"]).into(), s(&p["version"]).into(), name, s(&p["signature"]).into(), s(&p["trust"]).into()]);
         }
         print!("{}", table(&rows));
     }
@@ -333,18 +333,25 @@ impl Out {
         }
     }
 
-    pub fn installed(self, id: &str, version: &str, dir: &Path, (signature, key): (&str, Option<&str>)) {
+    /// `trust` is a `TrustState` label: a release signed by a trusted key,
+    /// or the copy bundled with this `portos`, loads as it is; any other
+    /// loads only with `allow_unsigned`.
+    pub fn installed(self, id: &str, version: &str, dir: &Path, (signature, key): (&str, Option<&str>), trust: &str) {
         if self.json {
-            self.print_json(&json!({"id": id, "version": version, "path": dir.display().to_string(), "signature": signature, "key": key}));
+            self.print_json(&json!({
+                "id": id, "version": version, "path": dir.display().to_string(), "signature": signature, "key": key, "trust": trust,
+            }));
         } else {
             println!("Installed {id} {version} in {}", dir.display());
-            match signature {
-                "trusted" => {}
-                "untrusted" => eprintln!(
+            match (trust, signature) {
+                ("trusted-key" | "bundled", _) => {}
+                (_, "untrusted") => eprintln!(
                     "note: signed by {}, which is not in [plugins] trusted_keys; it loads only with allow_unsigned = true",
                     key.unwrap_or("?")
                 ),
-                _ => eprintln!("note: the plugin is unsigned; it loads only with [plugins] allow_unsigned = true"),
+                _ => eprintln!(
+                    "note: the plugin is unsigned and not the copy bundled with this portos; it loads only with [plugins] allow_unsigned = true"
+                ),
             }
         }
     }

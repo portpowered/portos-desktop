@@ -16,6 +16,19 @@ pub struct DoctorInput {
     pub beside: Option<PathBuf>,
     /// Whether the agent instance file exists.
     pub instance: bool,
+    /// The installed agent plugin release, and whether it may load.
+    pub plugin: Option<PluginCheck>,
+}
+
+/// The agent plugin release the droid uses, as the trust check sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PluginCheck {
+    pub version: String,
+    /// `trusted-key`, `bundled`, `allow-unsigned` or `refused`.
+    pub trust: String,
+    /// Why it may not load, when `trust` is `refused`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -35,6 +48,8 @@ pub struct Doctor {
     /// `claude` on `PATH`, for handing work to Claude Code.
     pub claude: Option<PathBuf>,
     pub instance: bool,
+    /// The installed agent plugin release, when there is one.
+    pub plugin: Option<PluginCheck>,
     /// What to do, in order.
     pub advice: Vec<String>,
 }
@@ -69,7 +84,8 @@ fn on_path(names: &[&str]) -> Option<PathBuf> {
     std::env::split_paths(&path).flat_map(|dir| names.iter().map(move |n| dir.join(n))).find(|p| p.is_file())
 }
 
-/// Runs the checks. Runs `codex --version`, nothing else.
+/// Runs the checks. Runs `codex --version`, nothing else. A plugin
+/// release that may not load makes the droid not ready.
 #[must_use]
 pub fn run(input: &DoctorInput) -> Doctor {
     let codex = find_codex(input.codex_path.as_deref(), input.beside.as_deref()).filter(|p| p.is_file()).map(|path| {
@@ -78,7 +94,8 @@ pub fn run(input: &DoctorInput) -> Doctor {
     });
     let claude = on_path(if cfg!(windows) { &["claude.exe", "claude.cmd"] } else { &["claude"] });
     let mut advice = Vec::new();
-    let ready = codex.as_ref().is_some_and(|c| c.version.is_some());
+    let refusal = input.plugin.as_ref().and_then(|p| p.refusal.clone());
+    let ready = codex.as_ref().is_some_and(|c| c.version.is_some()) && refusal.is_none();
     match &codex {
         None => advice.push(INSTALL_CODEX.to_owned()),
         Some(c) if c.version.is_none() => {
@@ -86,13 +103,16 @@ pub fn run(input: &DoctorInput) -> Doctor {
         }
         Some(_) => {}
     }
+    if let Some(why) = refusal {
+        advice.push(format!("{why}; run `portos agent setup` to reinstall the bundled release"));
+    }
     if !input.instance {
         advice.push("Run `portos agent setup` to add the droid".to_owned());
     }
     if claude.is_none() {
         advice.push("Optional: install Claude Code (`claude`) so the droid can hand work to it".to_owned());
     }
-    Doctor { ready, codex, claude, instance: input.instance, advice }
+    Doctor { ready, codex, claude, instance: input.instance, plugin: input.plugin.clone(), advice }
 }
 
 #[cfg(test)]
@@ -109,9 +129,17 @@ mod tests {
     #[test]
     fn missing_codex_advises_install() {
         let dir = tempfile::tempdir().unwrap();
-        let d = run(&DoctorInput { codex_path: Some(dir.path().join("none")), beside: None, instance: false });
+        let d = run(&DoctorInput { codex_path: Some(dir.path().join("none")), beside: None, instance: false, plugin: None });
         assert!(!d.ready);
         assert_eq!(d.codex, None);
         assert_eq!(d.advice[0], INSTALL_CODEX);
+    }
+
+    #[test]
+    fn a_refused_plugin_is_not_ready_and_says_why() {
+        let plugin = PluginCheck { version: "0.1.0".into(), trust: "refused".into(), refusal: Some("plugin agent is unsigned".into()) };
+        let d = run(&DoctorInput { codex_path: None, beside: None, instance: true, plugin: Some(plugin) });
+        assert!(!d.ready);
+        assert!(d.advice.iter().any(|a| a.starts_with("plugin agent is unsigned; run `portos agent setup`")), "{:?}", d.advice);
     }
 }

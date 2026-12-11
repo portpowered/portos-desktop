@@ -156,6 +156,105 @@ fn an_invalid_trusted_key_is_a_config_issue() {
     assert!(text.contains("trusted_keys[0]"), "{text}");
 }
 
+/// Copies a release tree (files and folders only).
+fn copy_release(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        if e.file_type().unwrap().is_dir() {
+            copy_release(&e.path(), &to.join(e.file_name()));
+        } else {
+            std::fs::copy(e.path(), to.join(e.file_name())).unwrap();
+        }
+    }
+}
+
+/// The home's `mock-light` release, also laid out as an installation
+/// bundles it (`<bundle>/mock-light`), and the trust `portos.toml` gives
+/// with that bundle beside the executable.
+fn bundled_fixture(dir: &Path) -> (Fixture, Trust) {
+    let f = fixture(false);
+    copy_release(&f.home.plugin_dir("mock-light", "0.1.0"), &dir.join("mock-light"));
+    let trust = Trust { bundled: vec![dir.to_path_buf()], ..Trust::from_config(&load_config(&f.home).unwrap()).unwrap() };
+    (f, trust)
+}
+
+fn load_with(f: &Fixture, trust: &Trust) -> Result<DesiredInstance, String> {
+    let file = f.home.instances_dir().join("a.toml");
+    let mut issues = ConfigIssues::default();
+    instance_from_text(&f.home, &file, &instance("a", ""), trust, false, &mut issues).ok_or_else(|| issues.to_string())
+}
+
+#[test]
+fn the_bundled_copy_of_a_plugin_loads_without_allow_unsigned() {
+    let bundle = tempfile::tempdir().unwrap();
+    let (f, trust) = bundled_fixture(bundle.path());
+    assert!(!trust.allow_unsigned);
+    let inst = load_with(&f, &trust).unwrap();
+    assert!(inst.plugin.bundled);
+    assert_eq!(trust.state(&inst.plugin), TrustState::Bundled);
+    assert_eq!(inst.plugin.signature, SignatureStatus::Unsigned);
+    inst.plugin.reverify(&trust).unwrap();
+
+    // Without the bundle (a development build), the same release is refused.
+    let text = load_with(&f, &Trust { bundled: Vec::new(), ..trust.clone() }).unwrap_err();
+    assert!(text.contains("plugin mock-light is unsigned, and is not the copy bundled with this portos"), "{text}");
+
+    // Shown as bundled even where unsigned plugins are allowed.
+    assert_eq!(Trust { allow_unsigned: true, ..trust.clone() }.state(&inst.plugin), TrustState::Bundled);
+
+    // A file changed after loading: the next start refuses it.
+    let worker = f.home.plugin_dir("mock-light", "0.1.0").join(format!("bin/worker{}", std::env::consts::EXE_SUFFIX));
+    std::fs::write(&worker, b"other").unwrap();
+    let text = inst.plugin.reverify(&trust).unwrap_err();
+    assert!(text.contains("no longer match the copy bundled"), "{text}");
+}
+
+#[test]
+fn a_release_with_the_bundled_id_but_other_files_is_refused() {
+    let bundle = tempfile::tempdir().unwrap();
+    let (f, trust) = bundled_fixture(bundle.path());
+    let pdir = f.home.plugin_dir("mock-light", "0.1.0");
+    // A changed file, an added file and a removed file each break the match.
+    let worker = pdir.join(format!("bin/worker{}", std::env::consts::EXE_SUFFIX));
+    std::fs::write(&worker, b"evil").unwrap();
+    assert!(load_with(&f, &trust).unwrap_err().contains("is not the copy bundled"));
+    std::fs::write(&worker, b"bin").unwrap();
+    load_with(&f, &trust).unwrap();
+    std::fs::write(pdir.join("extra.dll"), b"x").unwrap();
+    assert!(load_with(&f, &trust).unwrap_err().contains("is not the copy bundled"));
+    std::fs::remove_file(pdir.join("extra.dll")).unwrap();
+    std::fs::remove_file(bundle.path().join("mock-light/config.schema.json")).unwrap();
+    assert!(load_with(&f, &trust).unwrap_err().contains("is not the copy bundled"));
+}
+
+#[test]
+fn a_third_party_unsigned_plugin_still_needs_allow_unsigned() {
+    let bundle = tempfile::tempdir().unwrap();
+    let (f, trust) = bundled_fixture(bundle.path());
+    // The bundle holds the same files under another plugin's id only.
+    std::fs::rename(bundle.path().join("mock-light"), bundle.path().join("other-plugin")).unwrap();
+    let text = load_with(&f, &trust).unwrap_err();
+    assert!(text.contains("is unsigned"), "{text}");
+    let inst = load_with(&f, &Trust { allow_unsigned: true, ..trust.clone() }).unwrap();
+    assert!(!inst.plugin.bundled);
+    assert_eq!(Trust { allow_unsigned: true, ..trust }.state(&inst.plugin), TrustState::AllowUnsigned);
+}
+
+#[test]
+fn bundled_plugins_are_beside_the_executable_or_in_lib() {
+    let d = tempfile::tempdir().unwrap();
+    let exe = d.path().join("bin").join("portos");
+    assert_eq!(bundled_plugin_dirs_beside(&exe), Vec::<PathBuf>::new());
+    std::fs::create_dir_all(d.path().join("bin/plugins")).unwrap();
+    std::fs::create_dir_all(d.path().join("lib/portos/plugins/agent")).unwrap();
+    std::fs::write(d.path().join("lib/portos/plugins/agent/plugin.toml"), "").unwrap();
+    let dirs = bundled_plugin_dirs_beside(&exe);
+    assert_eq!(dirs, [d.path().join("bin/plugins"), d.path().join("bin/../lib/portos/plugins")]);
+    assert_eq!(find_bundled(&dirs, "agent"), Some(d.path().join("bin/../lib/portos/plugins/agent")));
+    assert_eq!(find_bundled(&dirs, "../agent"), None);
+}
+
 #[test]
 fn rejects_escaping_executable_and_bad_digest() {
     let f = fixture(true);

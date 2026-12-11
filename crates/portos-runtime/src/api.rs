@@ -321,7 +321,10 @@ impl LocalApi {
                     .map_err(|e| RpcError::internal(format!("plugin install failed: {e}")))?
                     .map_err(install_error)?;
                 let (signature, key) = r.signature.label();
-                Ok(json!({"plugin": r.id, "version": r.version, "path": r.path.display().to_string(), "signature": signature, "key": key}))
+                Ok(json!({
+                    "plugin": r.id, "version": r.version, "path": r.path.display().to_string(), "signature": signature, "key": key,
+                    "trust": r.trust.label(),
+                }))
             }
             "plugins/versions" => {
                 let p: PluginParams = parse(params)?;

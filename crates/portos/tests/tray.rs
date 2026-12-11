@@ -4,6 +4,9 @@
 //! instance, and `--show` brings the droid forward: the page's next frame
 //! carries `show`. Fakes only: the droid has no window (`avatar = "none"`)
 //! and a fake Codex. Needs `cargo build --workspace` first.
+//!
+//! An installation laid out as the MSI lays it out runs its bundled droid
+//! in a home with `portos init`'s settings: no `allow_unsigned`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -27,15 +30,32 @@ fn text(o: &Output) -> String {
 
 /// The agent plugin's release, as the packages lay it out.
 fn agent_release(dir: &Path) -> PathBuf {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../portos-agent/plugin");
     let rel = dir.join("agent-release");
+    write_agent_release(&rel);
+    rel
+}
+
+fn write_agent_release(rel: &Path) {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../portos-agent/plugin");
     std::fs::create_dir_all(rel.join("bin")).unwrap();
     for f in ["plugin.toml", "config.schema.json"] {
         std::fs::copy(src.join(f), rel.join(f)).unwrap();
     }
     let exe = format!("portos-agent-worker{}", std::env::consts::EXE_SUFFIX);
     std::fs::copy(workspace_bin("portos-agent-worker"), rel.join("bin").join(exe)).unwrap();
-    rel
+}
+
+/// The droid's instance file: no window, a fake Codex, and `portos` the
+/// given executable.
+fn write_droid_instance(th: &TestHome, portos: &Path) {
+    let toml_path = |p: &Path| toml::Value::String(p.display().to_string()).to_string();
+    let body = format!(
+        "schema_version = 1\n[instance]\nid = \"agent\"\nplugin = \"agent\"\nversion = \"0.1.0\"\n[config]\navatar = \"none\"\n\
+         voice = \"off\"\nwake_engine = \"off\"\ncodex_path = {}\nportos_path = {}\n",
+        toml_path(&workspace_bin("portos-fake-codex")),
+        toml_path(portos),
+    );
+    std::fs::write(th.home.instances_dir().join("agent.toml"), body).unwrap();
 }
 
 fn home_with_droid() -> TestHome {
@@ -43,15 +63,29 @@ fn home_with_droid() -> TestHome {
     let rel = agent_release(th.path());
     let o = run(th.path(), &["plugin", "install", "--from", rel.to_str().unwrap()]);
     assert!(o.status.success(), "{}", text(&o));
-    let toml_path = |p: &Path| toml::Value::String(p.display().to_string()).to_string();
-    let body = format!(
-        "schema_version = 1\n[instance]\nid = \"agent\"\nplugin = \"agent\"\nversion = \"0.1.0\"\n[config]\navatar = \"none\"\n\
-         voice = \"off\"\nwake_engine = \"off\"\ncodex_path = {}\nportos_path = {}\n",
-        toml_path(&workspace_bin("portos-fake-codex")),
-        toml_path(Path::new(PORTOS)),
-    );
-    std::fs::write(th.home.instances_dir().join("agent.toml"), body).unwrap();
+    write_droid_instance(&th, Path::new(PORTOS));
     th
+}
+
+fn exe(name: &str) -> String {
+    format!("{name}{}", std::env::consts::EXE_SUFFIX)
+}
+
+/// An installation as the MSI lays it out: `portos`, `portosw` (Windows)
+/// and `portos-tray` side by side, the agent plugin in `plugins/agent`.
+/// Hard links where the file system allows them, copies otherwise.
+fn installation(dir: &Path) -> PathBuf {
+    let bin = dir.join("PortOS");
+    std::fs::create_dir_all(&bin).unwrap();
+    let names: &[&str] = if cfg!(windows) { &["portos", "portosw", "portos-tray"] } else { &["portos", "portos-tray"] };
+    for name in names {
+        let (from, to) = (workspace_bin(name), bin.join(exe(name)));
+        if std::fs::hard_link(&from, &to).is_err() {
+            std::fs::copy(&from, &to).unwrap();
+        }
+    }
+    write_agent_release(&bin.join("plugins").join("agent"));
+    bin
 }
 
 /// Stops the daemon the tray started, and waits until it has exited (its
@@ -76,7 +110,11 @@ impl Drop for StopDaemon<'_> {
 /// and exit code. The daemon it starts must not keep the pipes open (on
 /// Windows it would inherit them), so the output ends when the tray exits.
 fn check(home: &Path, extra: &[&str]) -> (Value, Option<i32>) {
-    let child = Command::new(workspace_bin("portos-tray"))
+    check_with(&workspace_bin("portos-tray"), home, extra)
+}
+
+fn check_with(tray: &Path, home: &Path, extra: &[&str]) -> (Value, Option<i32>) {
+    let child = Command::new(tray)
         .arg("--home")
         .arg(home)
         .arg("--check")
@@ -172,4 +210,69 @@ fn a_tray_without_portos_beside_it_says_so() {
     assert_eq!(child.wait().unwrap().code(), Some(1));
     let v: Value = serde_json::from_str(out.trim()).unwrap();
     assert_eq!((&v["ok"], &v["error"]["reason"]), (&Value::from(false), &Value::from("PORTOS_NOT_FOUND")));
+}
+
+/// `portos --home <home> --json <args>` from an installation, parsed.
+fn json_from(portos: &Path, home: &Path, args: &[&str]) -> Value {
+    let o = Command::new(portos).arg("--home").arg(home).arg("--json").args(args).stdin(Stdio::null()).output().unwrap();
+    assert!(o.status.success(), "{args:?}: {}", text(&o));
+    serde_json::from_slice(&o.stdout).unwrap_or_else(|e| panic!("{args:?} printed no JSON ({e}): {}", text(&o)))
+}
+
+#[test]
+fn an_installation_runs_its_bundled_droid_without_allow_unsigned() {
+    let th = TestHome::as_initialized();
+    let h = th.path();
+    let config = std::fs::read_to_string(th.home.config_file()).unwrap();
+    assert!(config.contains("allow_unsigned = false"), "{config}");
+    let bin = installation(h.parent().unwrap());
+    let portos = bin.join(exe("portos"));
+    let bundled = bin.join("plugins").join("agent");
+
+    let v = json_from(&portos, h, &["plugin", "install", "--from", bundled.to_str().unwrap()]);
+    assert_eq!((&v["signature"], &v["trust"]), (&Value::from("unsigned"), &Value::from("bundled")), "{v}");
+    write_droid_instance(&th, &portos);
+    let _stop = StopDaemon(&th);
+
+    let (v, code) = check_with(&bin.join(exe("portos-tray")), h, &[]);
+    assert_eq!(code, Some(0), "{v}");
+    assert_eq!((&v["daemon"], &v["droid"]["status"]), (&Value::from("started"), &Value::from("ready")), "{v}");
+
+    let list = json_from(&portos, h, &["plugin", "list"]);
+    assert_eq!(list["plugins"][0]["trust"], "bundled", "{list}");
+    let doctor = json_from(&portos, h, &["agent", "doctor"]);
+    assert_eq!(doctor["plugin"]["trust"], "bundled", "{doctor}");
+
+    // The development build has no bundle: there the same release is
+    // unsigned and refused.
+    let list = json_from(Path::new(PORTOS), h, &["plugin", "list"]);
+    assert_eq!(list["plugins"][0]["trust"], "refused", "{list}");
+}
+
+#[test]
+fn an_upgraded_bundle_replaces_the_home_copy_of_the_droid() {
+    let th = TestHome::as_initialized();
+    let h = th.path();
+    let bin = installation(h.parent().unwrap());
+    let portos = bin.join(exe("portos"));
+    let bundled = bin.join("plugins").join("agent");
+    json_from(&portos, h, &["plugin", "install", "--from", bundled.to_str().unwrap()]);
+    write_droid_instance(&th, &portos);
+
+    // An upgrade brings other files under the same version: the home's copy
+    // is no longer the bundled one, and is refused until it is replaced.
+    let schema = bundled.join("config.schema.json");
+    let text = std::fs::read_to_string(&schema).unwrap();
+    std::fs::write(&schema, format!("{text}\n")).unwrap();
+    let doctor = Command::new(&portos).arg("--home").arg(h).args(["--json", "agent", "doctor"]).output().unwrap();
+    let doctor: Value = serde_json::from_slice(&doctor.stdout).unwrap();
+    assert_eq!((&doctor["ready"], &doctor["plugin"]["trust"]), (&Value::from(false), &Value::from("refused")), "{doctor}");
+
+    // The tray's start sets the droid up again from the bundle.
+    let _stop = StopDaemon(&th);
+    let (v, code) = check_with(&bin.join(exe("portos-tray")), h, &[]);
+    assert_eq!(code, Some(0), "{v}");
+    assert_eq!(v["droid"]["status"], "ready", "{v}");
+    let installed = th.home.plugin_dir("agent", "0.1.0").join("config.schema.json");
+    assert_eq!(std::fs::read_to_string(installed).unwrap(), format!("{text}\n"));
 }

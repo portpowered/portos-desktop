@@ -732,7 +732,7 @@ impl Runtime {
         }
         let manifest = &desired.plugin.manifest;
         let data_dir = self.home.instance_data_dir(&id);
-        let ready = desired.plugin.reverify(&portos_config::Trust::of_home(&self.home).keys).and_then(|()| {
+        let ready = desired.plugin.reverify(&portos_config::Trust::of_home(&self.home)).and_then(|()| {
             std::fs::create_dir_all(&data_dir).map_err(|e| format!("cannot create data directory {}: {e}", data_dir.display()))
         });
         if let Err(message) = ready {
