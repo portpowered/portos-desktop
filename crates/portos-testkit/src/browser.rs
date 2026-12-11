@@ -156,34 +156,46 @@ impl Browser {
         Cdp::connect(url)
     }
 
-    /// A `DevTools` session on the browser's page. A browser that answers
-    /// without a page (its first tab not open yet, or gone) is asked to open
-    /// one, rather than waited on.
+    /// The browser's targets, as `/json/list` lists them.
+    ///
+    /// # Errors
+    ///
+    /// When the browser does not answer in time or answers what is not JSON.
+    pub fn targets(&self) -> Result<Value, String> {
+        http(self.port, "GET", "/json/list")
+    }
+
+    /// A `DevTools` session on the browser's page. A page that refuses the
+    /// session or does not answer it (one closing, still listed) is passed
+    /// over; a browser with no page that takes one is asked to open one,
+    /// rather than waited on.
     ///
     /// # Panics
     ///
-    /// When the browser has no page and cannot open one in time, or refuses
-    /// the connection. The message says what `/json/list` last answered, what
-    /// opening a page answered, and how the browser's log ends.
+    /// When the browser has no page that takes a session and cannot open one
+    /// in time. The message says what `/json/list` last answered, what
+    /// attaching and opening a page answered, and how the browser's log ends.
     #[must_use]
     pub fn page(&self) -> Cdp {
         let started = Instant::now();
         let deadline = started + START_TIMEOUT;
+        let mut attached = String::from("not tried");
         let mut opened = String::from("not tried");
         let mut last_open: Option<Instant> = None;
         loop {
-            let listed = match http(self.port, "GET", "/json/list") {
+            let listed = match self.targets() {
                 Ok(list) => {
-                    let page = list
-                        .as_array()
-                        .and_then(|targets| targets.iter().find(|t| t["type"] == "page").and_then(|t| t["webSocketDebuggerUrl"].as_str()));
-                    if let Some(url) = page {
-                        return Cdp::connect(url).unwrap_or_else(|e| panic!("cannot attach to the page: {e}"));
+                    let pages = list.as_array().into_iter().flatten().filter(|t| t["type"] == "page");
+                    for url in pages.filter_map(|t| t["webSocketDebuggerUrl"].as_str()) {
+                        match Cdp::attach(url) {
+                            Ok(cdp) => return cdp,
+                            Err(e) => attached = e,
+                        }
                     }
                     if last_open.is_none_or(|at| at.elapsed() >= OPEN_AGAIN) {
                         last_open = Some(Instant::now());
-                        match self.open_page() {
-                            Ok(url) => return Cdp::connect(&url).unwrap_or_else(|e| panic!("cannot attach to the page it opened: {e}")),
+                        match self.open_page().and_then(|url| Cdp::attach(&url)) {
+                            Ok(cdp) => return cdp,
                             Err(e) => opened = e,
                         }
                     }
@@ -193,7 +205,7 @@ impl Browser {
             };
             assert!(
                 Instant::now() < deadline,
-                "the browser has no page after {:.1} s: /json/list answered {}; opening one answered {opened}; {}",
+                "the browser has no page after {:.1} s: /json/list answered {}; attaching to a page answered {attached}; opening one answered {opened}; {}",
                 started.elapsed().as_secs_f64(),
                 clip(&listed),
                 self.log_tail()
@@ -316,10 +328,26 @@ pub struct Cdp {
 impl Cdp {
     fn connect(url: &str) -> Result<Cdp, String> {
         let (ws, _) = tungstenite::connect(url).map_err(|e| format!("{url}: {e}"))?;
-        if let MaybeTlsStream::Plain(stream) = ws.get_ref() {
-            stream.set_read_timeout(Some(CALL_TIMEOUT)).map_err(|e| e.to_string())?;
+        let mut cdp = Cdp { ws, next: 0 };
+        cdp.set_timeout(CALL_TIMEOUT)?;
+        Ok(cdp)
+    }
+
+    /// A session on a page that answers it: one closing can still be listed
+    /// and take the connection, then refuse or drop the first call.
+    fn attach(url: &str) -> Result<Cdp, String> {
+        let mut cdp = Cdp::connect(url)?;
+        cdp.set_timeout(REQUEST_TIMEOUT)?;
+        cdp.call("Runtime.evaluate", json!({"expression": "1"})).map_err(|e| format!("{url}: {e}"))?;
+        cdp.set_timeout(CALL_TIMEOUT)?;
+        Ok(cdp)
+    }
+
+    fn set_timeout(&mut self, timeout: Duration) -> Result<(), String> {
+        if let MaybeTlsStream::Plain(stream) = self.ws.get_ref() {
+            stream.set_read_timeout(Some(timeout)).map_err(|e| e.to_string())?;
         }
-        Ok(Cdp { ws, next: 0 })
+        Ok(())
     }
 
     /// Calls `method` and returns its result; events that arrive meanwhile

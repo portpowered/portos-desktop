@@ -4,6 +4,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::time::{Duration, Instant};
+
 use portos_testkit::browser::{self, Browser};
 use serde_json::{Value, json};
 
@@ -13,10 +15,22 @@ fn a_browser_without_a_page_opens_one() {
     let dir = tempfile::tempdir().unwrap();
     let browser = Browser::launch(&exe, &dir.path().join("profile"), &dir.path().join("browser.log"), &[]);
     let mut first = browser.page();
-    first.eval("window.first = true").unwrap();
-    // The browser's only page closes: the browser stays up with none.
+    let closed = first.call("Target.getTargetInfo", json!({})).unwrap()["targetInfo"]["targetId"].as_str().unwrap().to_owned();
+    // The browser's only page closes: once it is no longer listed, the
+    // browser is up with no page.
     let _ = first.call("Page.close", json!({}));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let list = browser.targets().unwrap_or_default();
+        let listed = list.as_array().is_some_and(|targets| targets.iter().any(|t| t["id"] == closed.as_str()));
+        if !listed {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the closed page is still listed: {list}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
     let mut second = browser.page();
+    let opened = second.call("Target.getTargetInfo", json!({})).unwrap()["targetInfo"]["targetId"].clone();
+    assert_ne!(opened, Value::from(closed), "a page other than the closed one");
     assert_eq!(second.eval("1 + 1").unwrap(), json!(2));
-    assert_eq!(second.eval("typeof window.first").unwrap(), Value::from("undefined"), "a page other than the closed one");
 }
