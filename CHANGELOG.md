@@ -9,6 +9,11 @@ Each release also calls out every change to permissions, data retention, network
 ### Added
 
 - **`portos agent doctor` checks for the code mode host.** With `voice = "realtime"`, the patched Codex needs `codex-code-mode-host` (`codex-code-mode-host.exe` on Windows) beside it for code mode, which the droid's brain tools use; without it they failed at run time and the doctor said nothing. The doctor now prints `Code mode: missing (...)` with a hint to copy it from the same patched build or set `voice = "live"` (`--json`: `codex.code_mode_host`, only with `voice = "realtime"`). Like a refused realtime call, it is advice and does not change the exit code. Not checked with `voice = "live"`, where the stock Codex has what it needs.
+- **Signed releases, once signing is set up.** For a pushed tag, the release workflow can sign the Windows executables and the MSI with Azure Trusted Signing, and sign the macOS executables and the PKG with Developer ID, notarize them and staple the PKG, in the protected `release-signing` environment. It signs only when that environment has the signing secrets; until then releases are built as before, unsigned and drafted as pre-releases. `evidence.json` records whether each file is signed, notarized and stapled and how that was checked, and the draft is a full release only when every Windows and macOS file is. Setup: [RELEASING.md](docs/development/RELEASING.md#4-sign).
+
+### Security and privacy
+
+- Signed macOS executables run with the hardened runtime. Only the agent worker (the microphone, for the wake word) and the avatar window (the microphone, and the camera with the agent's `camera` setting) have entitlements, in `packaging/macos/entitlements`.
 
 ### Fixed
 

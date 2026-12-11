@@ -8,9 +8,37 @@
   },
   "notShipped": {
     "desktop": "native computer-use backends on macOS and Linux (Windows ships its native backend)",
-    "install": "installers: the SCM service and the app; signed PKG and MSI (both are built and the MSI install, upgrade and uninstall are tested on the runner, but neither is signed); installer, .deb and package-manager install tests on clean VMs (I14, I17, I18); the signed APT repository",
-    "signing": "artifact signing and notarization; the SBOM and the build provenance are unsigned",
+    "install": "installers: the SCM service and the app; installer, .deb and package-manager install tests on clean VMs (I14, I17, I18); the signed APT repository",
+    "signatures": "detached signatures: release.json.sig (portos update installs only signed metadata, so release builds cannot update themselves yet), and signatures for the SBOMs, the build provenance, the Linux archives and the .deb",
     "cloud-staging": "staging E2E against the Port OS device gateway (L5)"
+  },
+  "signing": {
+    "_comment": "What each target's artifacts need to count as signed (release plan §6). For a pushed tag, the release workflow's signing jobs sign them in the release-signing environment and record what scripts/signing.py verify found. release.py manifest marks each artifact signed, notarized and stapled from those records; for each one still missing it words notShipped.signing and adds its `install` text to notShipped.install, and the draft is a pre-release unless nothing is missing.",
+    "notShipped": "artifact signing and notarization",
+    "artifacts": {
+      "windows-x64": {
+        "archive": {
+          "needs": ["signed"],
+          "missing": "the Windows archive's executables are not Authenticode-signed"
+        },
+        "msi": {
+          "needs": ["signed"],
+          "missing": "the MSI is not Authenticode-signed",
+          "install": "the signed MSI (it is built, and its install, upgrade and uninstall are tested on the runner, but it is unsigned)"
+        }
+      },
+      "macos-arm64": {
+        "archive": {
+          "needs": ["signed", "notarized"],
+          "missing": "the macOS archive's executables are not signed with Developer ID and notarized"
+        },
+        "pkg": {
+          "needs": ["signed", "notarized", "stapled"],
+          "missing": "the PKG is not signed with Developer ID, notarized and stapled",
+          "install": "the signed, notarized PKG (it is built, but unsigned)"
+        }
+      }
+    }
   },
   "docs": {
     "_comment": "The docs inventory for the train (docs plan §2–§3, test plan DOC08). A required document that is not written yet is listed under notWritten with its reason; the manifest fails on one that is neither present nor listed, and on a listed one that now exists. The monolith's capability docs, agent skill and website guide ship from the monolith.",
@@ -49,8 +77,8 @@
     "notWritten": {
       "SECURITY.md": "needs the maintainers' disclosure contact and supported-versions policy",
       "docs/adr": "written as the plan-validation decisions are ratified (docs/plan-validation.md)",
-      "docs/guides/install-windows.md": "the MSI is built and tested but unsigned; the guide waits for the signed MSI",
-      "docs/guides/install-macos.md": "the PKG is built but unsigned and not notarized; the guide waits for the signed, notarized PKG",
+      "docs/guides/install-windows.md": "written against the first published signed MSI; notShipped.install says whether this release's MSI is signed",
+      "docs/guides/install-macos.md": "written against the first published signed, notarized PKG; notShipped.install says whether this release's PKG is",
       "docs/guides/computer-use-permissions.md": "the native computer-use backends, and the OS permissions they need, do not exist yet",
       "docs/guides/use-with-ai-assistants.md": "Port OS Cloud does not accept this app's links at the device gateway yet"
     }
