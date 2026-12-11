@@ -49,7 +49,7 @@ def msi_version(version: str) -> str:
     return f"{major}.{minor}.{patch}"
 
 
-def contents(build: Path):
+def contents(build: Path, agents: Path = package.AGENTS):
     """(staged path, source file or bytes) for every file, sorted."""
     files = [
         ("portos.exe", build / "portos.exe"),
@@ -59,13 +59,15 @@ def contents(build: Path):
         ("README.md", REPO / "README.md"),
     ]
     files += [(path, source) for path, source, _ in package.plugin_files(PLATFORM, build, ".exe")]
+    # The agents' models for the tray's Choose agent..., and their notices.
+    files += [(path, source) for path, source, _ in package.agent_files(PLATFORM, agents)]
     return sorted(files, key=lambda f: f[0])
 
 
-def stage(build: Path, work: Path) -> Path:
+def stage(build: Path, work: Path, agents: Path = package.AGENTS) -> Path:
     if work.exists():
         shutil.rmtree(work)
-    for path, source in contents(build):
+    for path, source in contents(build, agents):
         target = work / path
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(source if isinstance(source, bytes) else source.read_bytes())
@@ -107,6 +109,7 @@ def main(argv=None) -> int:
         "--manufacturer", default=os.environ.get("PORTOS_MSI_MANUFACTURER"), help="the publisher (default $PORTOS_MSI_MANUFACTURER)"
     )
     parser.add_argument("--stage-only", action="store_true", help="stage the files, then stop")
+    parser.add_argument("--agents", type=Path, default=package.AGENTS, help="the agents' catalog and models (default assets/agents)")
     args = parser.parse_args(argv)
 
     if not args.stage_only:
@@ -117,11 +120,16 @@ def main(argv=None) -> int:
             print("package_msi: the WiX toolset (`wix`, v4 or later) is not on PATH; use --stage-only without it", file=sys.stderr)
             return 2
     build = args.target_dir / args.profile
-    missing = [str(source) for _, source in contents(build) if not isinstance(source, bytes) and not source.is_file()]
+    missing = [str(source) for _, source in contents(build, args.agents) if not isinstance(source, bytes) and not source.is_file()]
     if missing:
         print(f"package_msi: missing {', '.join(missing)}; run `cargo build --workspace --release` on Windows first", file=sys.stderr)
         return 1
-    staged = stage(build, args.target_dir / "msi" / PLATFORM)
+    problems = package.agent_problems(args.agents)
+    for problem in problems:
+        print(f"package_msi: {problem}", file=sys.stderr)
+    if problems:
+        return 1
+    staged = stage(build, args.target_dir / "msi" / PLATFORM, args.agents)
     if args.stage_only:
         print(staged)
         return 0

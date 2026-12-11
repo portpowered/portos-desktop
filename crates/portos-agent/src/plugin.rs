@@ -379,10 +379,10 @@ impl Actor {
                     return;
                 };
                 self.call_up = true;
-                let voice = self.settings.voice;
+                let (voice, speaker) = (self.settings.voice, self.settings.voice_name.clone());
                 eprintln!("agent: voice call requested");
                 tokio::spawn(async move {
-                    let answer = brain.call(&sdp, voice).await.map_err(|e| e.message);
+                    let answer = brain.call(&sdp, voice, speaker.as_deref()).await.map_err(|e| e.message);
                     if let Err(why) = &answer {
                         eprintln!("agent: voice call failed: {why}");
                     }

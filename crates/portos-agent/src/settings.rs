@@ -51,6 +51,9 @@ pub struct Settings {
     pub portos_path: Option<PathBuf>,
     pub model: Option<String>,
     pub voice: Voice,
+    /// The voice the droid speaks in (`voice_name`), such as `juniper`;
+    /// `None` keeps GPT-Live's account voice (and the Realtime API's `marin`).
+    pub voice_name: Option<String>,
     pub wake_engine: WakeEngine,
     pub wake_model: Option<PathBuf>,
     pub wake_threshold: f32,
@@ -102,6 +105,15 @@ impl Settings {
             Some("off") => Voice::Off,
             Some(other) => return Err(invalid_config("VOICE_INVALID", format!("voice {other:?} is not live, realtime or off"))),
         };
+        let voice_name = text(config, "voice_name");
+        if let Some(name) = &voice_name
+            && !(name.len() <= 32 && name.bytes().all(|b| b.is_ascii_lowercase()))
+        {
+            return Err(invalid_config(
+                "VOICE_NAME_INVALID",
+                format!("voice_name {name:?} is not a voice name (lowercase letters, such as juniper)"),
+            ));
+        }
         let wake_engine = match text(config, "wake_engine").as_deref() {
             None | Some("template") => WakeEngine::Template,
             Some("tone") => WakeEngine::Tone,
@@ -141,6 +153,7 @@ impl Settings {
             portos_path: path(config, "portos_path"),
             model: text(config, "model"),
             voice,
+            voice_name,
             wake_engine,
             wake_model,
             wake_threshold,
@@ -175,6 +188,9 @@ mod tests {
         assert_eq!(s.session_idle, Duration::from_secs(30));
         assert!(s.unattended);
         assert!(!s.camera);
+        assert_eq!(s.voice_name, None, "GPT-Live's account voice");
+        let named = Settings::from_config(&json!({"wake_engine": "off", "voice_name": "juniper"})).unwrap();
+        assert_eq!(named.voice_name.as_deref(), Some("juniper"));
         let live = Settings::from_config(&json!({"wake_engine": "off", "camera": true})).unwrap();
         assert!(live.sees() && !live.stills(), "GPT-Live sees through the tool only");
         let realtime = Settings::from_config(&json!({"wake_engine": "off", "camera": true, "voice": "realtime"})).unwrap();
@@ -197,6 +213,7 @@ mod tests {
     fn bad_values_are_typed() {
         for (config, why) in [
             (json!({"wake_engine": "off", "voice": "loud"}), "VOICE_INVALID"),
+            (json!({"wake_engine": "off", "voice_name": "Juniper; rm"}), "VOICE_NAME_INVALID"),
             (json!({"wake_engine": "nope"}), "WAKE_ENGINE_INVALID"),
             (json!({"wake_engine": "off", "avatar": "huge"}), "AVATAR_INVALID"),
             (json!({"wake_engine": "off", "session_idle_seconds": 1}), "SESSION_IDLE_INVALID"),

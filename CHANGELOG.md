@@ -6,6 +6,18 @@ Each release also calls out every change to permissions, data retention, network
 
 ## [Unreleased]
 
+### Added
+
+- **Choose your agent.** The tray's first window, and its new **Choose agent…** menu item, show a carousel of the agents the droid can be: three VRM characters that now come with Port OS (Vita, Shibu and Shino, pixiv's CC0 VRoid samples) and the droid's own face. Each is drawn live, as the droid will draw it, with three sample lines you can play in its own voice. Choosing one sets the droid's `vrm` and its new `voice_name`, restarts it and brings it forward. Keyboard and screen-reader accessible. See [the tray launcher](docs/guides/cli.md#the-tray-launcher-portos-tray).
+- **Port OS starting, step by step.** The tray's window shows Starting Port OS, Setting up your agent and Ready while Port OS starts; when the start fails it says which step and why, with the error code and Try again. A droid that the daemon could not start is reported as `DROID_NOT_STARTED`.
+- **`voice_name`**, the droid's voice: a GPT-Live voice (such as `juniper`) on `live`, or a Realtime API voice (such as `cedar`) on `realtime`, where an unknown name falls back to `marin`. Invalid names are refused with `VOICE_NAME_INVALID`. New tray reasons: `AGENT_UNKNOWN`, `AGENT_NOT_INSTALLED`, `AGENT_NOT_SAVED`.
+- The MSI and the Windows and macOS archives install the agents' models under `agents/`, with their notices in `agents/NOTICE.md`. The release build checks each model against `assets/agents/agents.json` (size and SHA-256).
+
+### Security and privacy
+
+- **Bundled VRM models.** Port OS now installs three VRM files (about 45 MB together) from pixiv's VRoid sample models, released under CC0 1.0; see `agents/NOTICE.md`. They are read only by the tray (to show them) and the droid (when chosen). Nothing is downloaded: the models and the voice samples come with Port OS, and the carousel plays the samples offline.
+- **Choosing an agent changes only the droid's own settings** (`vrm` and `voice_name`, through `portos instances update agent`), never your ChatGPT account's voice. The voice is chosen per call, in the realtime call Codex already makes.
+
 ## [0.4.0] - 2026-12-11
 
 ### Added

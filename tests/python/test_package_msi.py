@@ -22,6 +22,7 @@ Never set PORTOS_MSI_INSTALL_TEST on a machine whose Port OS you use.
 """
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -52,6 +53,22 @@ def run(*args):
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         code = package_msi.main(list(args))
     return code, out.getvalue(), err.getvalue()
+
+
+def fake_agents(into: Path) -> Path:
+    """assets/agents with small stand-ins for the models (CI checks out
+    without Git LFS), and a catalog that names them."""
+    catalog = json.loads((package_msi.package.AGENTS / "agents.json").read_text(encoding="utf-8"))
+    into.mkdir(parents=True)
+    for agent in catalog["agents"]:
+        if agent.get("model"):
+            data = f"glTF stand-in for {agent['id']}".encode()
+            (into / agent["id"]).mkdir()
+            (into / agent["id"] / agent["model"]["file"]).write_bytes(data)
+            agent["model"].update(bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+    (into / "agents.json").write_text(json.dumps(catalog), encoding="utf-8")
+    shutil.copy(package_msi.package.AGENTS / "NOTICE.md", into / "NOTICE.md")
+    return into
 
 
 def fake_build(build: Path):
@@ -184,6 +201,7 @@ class StagerTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.build = self.tmp / "target" / "release"
         fake_build(self.build)
+        self.agents = fake_agents(self.tmp / "agents")
 
     def test_msi_versions(self):
         self.assertEqual(package_msi.msi_version("1.2.3"), "1.2.3")
@@ -193,11 +211,15 @@ class StagerTests(unittest.TestCase):
                 package_msi.msi_version(bad)
 
     def test_the_files_are_staged_and_wix_gets_the_variables(self):
-        staged = package_msi.stage(self.build, self.tmp / "work")
+        staged = package_msi.stage(self.build, self.tmp / "work", self.agents)
         self.assertEqual(
             sorted(p.relative_to(staged).as_posix() for p in staged.rglob("*") if p.is_file()),
             [p for p, _ in package_msi.contents(self.build)],
         )
+        # The agents' models, beside the tray, with their notices.
+        models = sorted(p.relative_to(staged).as_posix() for p in (staged / "agents").rglob("*") if p.is_file())
+        self.assertEqual(models, ["agents/NOTICE.md", "agents/shibu/model.vrm", "agents/shino/model.vrm", "agents/vita/model.vrm"])
+        self.assertEqual((staged / "agents" / "vita" / "model.vrm").read_bytes(), (self.agents / "vita" / "model.vrm").read_bytes())
         self.assertEqual((staged / "portos.managed").read_bytes(), b"msi\n")
         self.assertEqual((staged / "portosw.exe").read_bytes(), b"MZ portosw.exe")
         self.assertEqual((staged / "portos-tray.exe").read_bytes(), b"MZ portos-tray.exe")
@@ -223,17 +245,24 @@ class StagerTests(unittest.TestCase):
         with unittest.mock.patch("shutil.which", return_value=None):
             code, _, err = run("--target-dir", target, "--manufacturer", "Example Inc.")
         self.assertEqual((code, "WiX toolset" in err), (2, True))
-        code, out, err = run("--target-dir", target, "--stage-only")
+        code, out, err = run("--target-dir", target, "--stage-only", "--agents", str(self.agents))
         self.assertEqual(code, 0, err)
         self.assertEqual(Path(out.strip()), self.tmp / "target" / "msi" / "windows-x64")
+        # A Git LFS pointer is not a model.
+        model = self.agents / "shino" / "model.vrm"
+        model.write_bytes(b"version https://git-lfs.github.com/spec/v1\noid sha256:0\nsize 1\n")
+        code, _, err = run("--target-dir", target, "--stage-only", "--agents", str(self.agents))
+        self.assertEqual((code, "git lfs pull" in err), (1, True), err)
         (self.build / "portos-tray.exe").unlink()
-        code, _, err = run("--target-dir", target, "--stage-only")
+        code, _, err = run("--target-dir", target, "--stage-only", "--agents", str(self.agents))
         self.assertEqual((code, "portos-tray.exe" in err), (1, True))
 
     @unittest.skipUnless(shutil.which("wix"), "the WiX toolset is not installed")
     def test_wix_builds_it(self):
         out = self.tmp / "dist"
-        code, stdout, err = run("--target-dir", str(self.tmp / "target"), "--out", str(out), "--version", "1.2.3", "--manufacturer", "Example Inc.")
+        code, stdout, err = run(
+            "--target-dir", str(self.tmp / "target"), "--out", str(out), "--version", "1.2.3", "--manufacturer", "Example Inc.", "--agents", str(self.agents)
+        )
         self.assertEqual(code, 0, err)
         msi = Path(stdout.strip())
         self.assertEqual(msi.name, "portos-1.2.3-windows-x64.msi")
@@ -305,6 +334,10 @@ class InstallTests(unittest.TestCase):
     def check_installed(self):
         names = sorted(p.relative_to(self.folder).as_posix() for p in self.folder.rglob("*") if p.is_file())
         self.assertEqual(names, [p for p, _ in package_msi.contents(Path("build"))])
+        # The agents' models are installed whole, as agents.json names them.
+        for agent, model in package_msi.package.agent_models():
+            data = (self.folder / "agents" / agent / "model.vrm").read_bytes()
+            self.assertEqual((len(data), hashlib.sha256(data).hexdigest()), (model["bytes"], model["sha256"]), agent)
         self.assertTrue(self.shortcut.is_file(), self.shortcut)
         self.assertIn(str(self.folder).lower(), (reg_query(r"HKCU\Environment", "Path") or "").lower())
 

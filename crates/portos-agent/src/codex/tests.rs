@@ -58,10 +58,31 @@ async fn call_returns_the_sdp_answer_and_close_is_reported() {
     let home = tempfile::tempdir().unwrap();
     let (tx, mut rx) = mpsc::channel(8);
     let brain = CodexBrain::start(&fake(), home.path(), tx, None).await.unwrap();
-    assert_eq!(brain.call("v=0 offer", Voice::Live).await.unwrap(), "v=0 fake-answer");
+    assert_eq!(brain.call("v=0 offer", Voice::Live, None).await.unwrap(), "v=0 fake-answer");
     brain.end_call().await;
     let event = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.unwrap();
     assert_eq!(event, Some(BrainEvent::CallClosed));
+    brain.stop().await;
+}
+
+#[tokio::test]
+async fn a_call_speaks_in_the_chosen_voice() {
+    let home = tempfile::tempdir().unwrap();
+    let (tx, _rx) = mpsc::channel(8);
+    let brain = CodexBrain::start(&fake(), home.path(), tx, None).await.unwrap();
+    for (voice, speaker) in [
+        (Voice::Live, None),
+        (Voice::Live, Some("juniper")),
+        (Voice::Realtime, Some("cedar")),
+        // GPT-Live's voices are not the Realtime API's: it keeps `marin`.
+        (Voice::Realtime, Some("juniper")),
+        (Voice::Realtime, None),
+    ] {
+        assert_eq!(brain.call("v=0 offer", voice, speaker).await.unwrap(), "v=0 fake-answer");
+        brain.end_call().await;
+    }
+    let calls = lines(home.path(), "calls.log", 5).await;
+    assert_eq!(calls, ["v3 voice: none", "v3 voice: juniper", "v2 voice: cedar", "v2 voice: marin", "v2 voice: marin"]);
     brain.stop().await;
 }
 
@@ -83,7 +104,7 @@ async fn hanging_up_stops_a_running_turn() {
     let home = tempfile::tempdir().unwrap();
     let (tx, mut rx) = mpsc::channel(8);
     let brain = std::sync::Arc::new(CodexBrain::start(&fake(), home.path(), tx, None).await.unwrap());
-    assert_eq!(brain.call("v=0 offer", Voice::Live).await.unwrap(), "v=0 fake-answer");
+    assert_eq!(brain.call("v=0 offer", Voice::Live, None).await.unwrap(), "v=0 fake-answer");
     let turn = tokio::spawn({
         let brain = brain.clone();
         async move { brain.turn("hold this").await }
@@ -166,7 +187,7 @@ async fn the_camera_answers_a_call_and_not_a_text_turn() {
     // A text turn holds Codex's IO until it ends: the tool says so at once.
     assert_eq!(brain.turn("look").await.unwrap(), "camera: NO_CAMERA");
     // In a call the page is asked; with no page open, the error is typed.
-    assert_eq!(brain.call("v=0 offer", Voice::Live).await.unwrap(), "v=0 fake-answer");
+    assert_eq!(brain.call("v=0 offer", Voice::Live, None).await.unwrap(), "v=0 fake-answer");
     let answers = lines(home.path(), "camera.jsonl", 2).await;
     let answers: Vec<Value> = answers.iter().map(|l| serde_json::from_str(l).unwrap()).collect();
     assert_eq!(answers[0], json!({"success": false, "image": null, "reason": "NO_CAMERA"}));

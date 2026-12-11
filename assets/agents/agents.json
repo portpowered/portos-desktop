@@ -1,0 +1,73 @@
+{
+  "agents": [
+    {
+      "id": "vita",
+      "name": "Vita",
+      "about": "Quick and precise. Keeps your agents on task.",
+      "voice": "aube",
+      "lines": [
+        "Hi, I'm Vita. Want me to check what's on your calendar?",
+        "I can dim the living room for movie night.",
+        "Your agents are done. Shall I read you the results?"
+      ],
+      "model": {
+        "file": "model.vrm",
+        "bytes": 14198800,
+        "sha256": "d8eff1ed09b41afb94e30da27997560fb901dde925c813f835ab1986708521bb",
+        "title": "ヴィータ",
+        "source": "https://hub.vroid.com/characters/6193066630030526355/models/3525604181073039892",
+        "licence": "https://vroid.pixiv.help/hc/en-us/articles/360014900113"
+      }
+    },
+    {
+      "id": "shibu",
+      "name": "Shibu",
+      "about": "Cheerful and curious. Happy to help with anything.",
+      "voice": "juniper",
+      "lines": [
+        "Hey, I'm Shibu! I can turn off your lights.",
+        "Want me to put some music on in the kitchen?",
+        "Ask me anything. I'll hand it to Codex."
+      ],
+      "model": {
+        "file": "model.vrm",
+        "bytes": 16851352,
+        "sha256": "9adf1b44e959d2688d62c2dd558e74315d6aa40e3bf8d281390b7a85dc0df9b7",
+        "title": "千駄ヶ谷渋",
+        "source": "https://hub.vroid.com/characters/675572020956181239/models/4479743608263344465",
+        "licence": "https://vroid.pixiv.help/hc/en-us/articles/360012381793"
+      }
+    },
+    {
+      "id": "shino",
+      "name": "Shino",
+      "about": "Calm and steady. Good company at the end of the day.",
+      "voice": "maple",
+      "lines": [
+        "Hello, I'm Shino. I'll keep an eye on your builds.",
+        "Want me to check what's on your calendar?",
+        "Good night. I'll turn everything off."
+      ],
+      "model": {
+        "file": "model.vrm",
+        "bytes": 14870776,
+        "sha256": "f11b2648e7e588ae171ad1c32e465f84e5b130b1d1789e3a3702946c0981d2a9",
+        "title": "千駄ヶ谷篠",
+        "source": "https://hub.vroid.com/characters/5860098757548846785/models/6567311261748429976",
+        "licence": "https://vroid.pixiv.help/hc/en-us/articles/360013482714"
+      }
+    },
+    {
+      "id": "droid",
+      "name": "Droid",
+      "about": "The classic Port OS face. Light and fast, no 3D model.",
+      "voice": "spruce",
+      "lines": [
+        "Hello. I'm the droid. I can turn off your lights.",
+        "Your build finished. Want the summary?",
+        "Just click me when you need me."
+      ],
+      "model": null
+    }
+  ]
+}

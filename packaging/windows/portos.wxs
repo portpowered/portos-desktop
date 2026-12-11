@@ -16,7 +16,9 @@
 
   Installs portos.exe, portosw.exe, the tray launcher portos-tray.exe and
   the bundled plugins (computer-use, the RTC receiver, and the agent with
-  its avatar window beside its worker), and:
+  its avatar window beside its worker), the agents' VRM models for the
+  tray's Choose agent... (agents\<id>\model.vrm, with their notices in
+  agents\NOTICE.md), and:
 
   - the Start-menu shortcut "Port OS" to portos-tray.exe;
   - the install folder on the user's PATH.
@@ -72,6 +74,11 @@
               <Directory Id="AgentBinFolder" Name="bin" />
             </Directory>
           </Directory>
+          <Directory Id="AgentsFolder" Name="agents">
+            <Directory Id="AgentsVitaFolder" Name="vita" />
+            <Directory Id="AgentsShibuFolder" Name="shibu" />
+            <Directory Id="AgentsShinoFolder" Name="shino" />
+          </Directory>
         </Directory>
       </Directory>
     </StandardDirectory>
@@ -82,6 +89,7 @@
       <ComponentGroupRef Id="ComputerUsePlugin" />
       <ComponentGroupRef Id="RtcReceiverPlugin" />
       <ComponentGroupRef Id="AgentPlugin" />
+      <ComponentGroupRef Id="Agents" />
       <ComponentRef Id="Folders" />
       <ComponentRef Id="UserPath" />
       <ComponentRef Id="StartMenuShortcut" />
@@ -192,9 +200,36 @@
   </Fragment>
 
   <Fragment>
+    <!-- The agents' models (CC0 VRoid samples; see NOTICE.md), which the
+         tray finds in agents beside itself. -->
+    <ComponentGroup Id="Agents">
+      <Component Directory="AgentsFolder" Guid="C8263F76-E938-43CB-951B-8690F9F35463">
+        <File Id="agents.NOTICE.md" Source="$(var.Stage)\agents\NOTICE.md" />
+        <RegistryValue Root="HKCU" Key="Software\PortOS\Installer" Name="agents.NOTICE.md" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+      <Component Directory="AgentsVitaFolder" Guid="4A27068A-3019-4614-AB93-AADDD7BF3796">
+        <File Id="agents.vita.model.vrm" Source="$(var.Stage)\agents\vita\model.vrm" />
+        <RegistryValue Root="HKCU" Key="Software\PortOS\Installer" Name="agents.vita.model.vrm" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+      <Component Directory="AgentsShibuFolder" Guid="9CFC7DE5-340A-4DCC-B010-5821012AA60C">
+        <File Id="agents.shibu.model.vrm" Source="$(var.Stage)\agents\shibu\model.vrm" />
+        <RegistryValue Root="HKCU" Key="Software\PortOS\Installer" Name="agents.shibu.model.vrm" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+      <Component Directory="AgentsShinoFolder" Guid="55AE9B25-1ABE-4241-B7D1-7923745102F9">
+        <File Id="agents.shino.model.vrm" Source="$(var.Stage)\agents\shino\model.vrm" />
+        <RegistryValue Root="HKCU" Key="Software\PortOS\Installer" Name="agents.shino.model.vrm" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+
+  <Fragment>
     <!-- Every folder this package creates is removed on uninstall
          (Programs only when empty: other per-user apps live there). -->
     <Component Id="Folders" Directory="INSTALLFOLDER" Guid="7F8545B5-759E-4FE0-AFED-528B7C2F5E0F">
+      <RemoveFolder Id="RemoveAgentsVitaFolder" Directory="AgentsVitaFolder" On="uninstall" />
+      <RemoveFolder Id="RemoveAgentsShibuFolder" Directory="AgentsShibuFolder" On="uninstall" />
+      <RemoveFolder Id="RemoveAgentsShinoFolder" Directory="AgentsShinoFolder" On="uninstall" />
+      <RemoveFolder Id="RemoveAgentsFolder" Directory="AgentsFolder" On="uninstall" />
       <RemoveFolder Id="RemoveAgentBinFolder" Directory="AgentBinFolder" On="uninstall" />
       <RemoveFolder Id="RemoveAgentFolder" Directory="AgentFolder" On="uninstall" />
       <RemoveFolder Id="RemoveRtcReceiverBinFolder" Directory="RtcReceiverBinFolder" On="uninstall" />

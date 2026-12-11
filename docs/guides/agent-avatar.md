@@ -100,7 +100,7 @@ Frames are kept in memory only: they are not stored or logged, on this computer 
 
 ## 3. Use your own character
 
-With no model, the droid is a pair of glowing eyes. To use a VRM character (VRM 0.x or 1.0, at most 48 MiB):
+With no model, the droid is a pair of glowing eyes. On Windows and macOS, the tray's **Choose agent…** offers three VRM characters that come with Port OS, each with its own voice, and the eyes; see [the tray launcher](cli.md#the-tray-launcher-portos-tray). To use a VRM character of your own (VRM 0.x or 1.0, at most 48 MiB):
 
 ```sh
 portos agent avatar my-character.vrm
@@ -140,6 +140,7 @@ The droid's instance is `config/instances.d/agent.toml`. Its `[config]` keys:
 | `portos_path` | string | beside the worker, then `PATH` | The `portos` the droid's Codex starts as its MCP server. `setup` sets it. |
 | `model` | string | Codex's default | The Codex model for agent turns. |
 | `voice` | `"live"`, `"realtime"` or `"off"` | `"live"` | See [talk to it](#2-talk-to-it). |
+| `voice_name` | string | the voice's own | The voice it speaks in, such as `juniper` on `live` or `cedar` on `realtime`. The tray's Choose agent… sets it. Your ChatGPT account's voice is not changed. |
 | `camera` | bool | `false` | During a voice call, the droid can look through the camera when asked (its `camera` tool); on `realtime` a frame also goes to the realtime model when you start speaking. See [the camera](#the-camera). |
 | `wake_engine` | `"template"`, `"tone"` or `"off"` | `"template"` | See [the wake word](#4-the-wake-word). |
 | `wake_model` | string | none | The enrolled wake word (`wake.json`). Required with `template`. |
@@ -148,7 +149,7 @@ The droid's instance is `config/instances.d/agent.toml`. Its `[config]` keys:
 | `microphone_device` | string | the default input | Part of the input device's name, any case. |
 | `avatar` | `"window"` or `"none"` | `"window"` | `none` opens no window; the avatar page is still served on loopback (tests, or another screen). |
 | `avatar_port` | integer, 0 to 65535 | `0` | The avatar page server's loopback port; 0 picks a free one. |
-| `vrm` | string | none (the eyes) | The character's `.vrm` file. `portos agent avatar` sets it. |
+| `vrm` | string | none (the eyes) | The character's `.vrm` file. `portos agent avatar` and the tray's Choose agent… set it. |
 | `session_idle_seconds` | integer, 5 to 3600 | `30` | How long a session waits without activity before it ends. |
 | `unattended` | bool | `true` | Safeguards off: Codex runs with full access and never asks for approval. `false` keeps Codex's workspace sandbox and approvals. |
 

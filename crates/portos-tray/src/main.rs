@@ -25,9 +25,7 @@
 #![cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 
 mod autostart;
-mod first_run;
 mod instance;
-mod portos;
 #[cfg(any(windows, target_os = "macos"))]
 mod tray;
 
@@ -36,6 +34,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use portos_config::Home;
+use portos_tray::{first_run, portos};
 
 const USAGE: &str = "usage: portos-tray [--home <dir>] [--setup | --quit | --start-at-sign-in on|off] | [--home <dir>] --check [--show]";
 

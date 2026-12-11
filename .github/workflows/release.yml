@@ -21,6 +21,8 @@ on:
       - scripts/sbom.py
       # The installer tests that only this workflow runs (the MSI install).
       - tests/python/test_package*.py
+      # The agents' models, which the Windows and macOS packages install.
+      - assets/agents/**
 
 permissions:
   contents: read
@@ -119,7 +121,12 @@ jobs:
         os: [ubuntu-24.04, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
+      # The agents' VRM models are in Git LFS, and only the Windows and
+      # macOS packages have them (scripts/package.py checks each against
+      # assets/agents/agents.json). Nothing else fetches LFS files.
       - uses: actions/checkout@v4
+        with:
+          lfs: ${{ matrix.os != 'ubuntu-24.04' }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.9"
