@@ -6,6 +6,8 @@ Each release also calls out every change to permissions, data retention, network
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-11
+
 ### Added
 
 - **Choose your agent.** The tray's first window, and its new **Choose agent…** menu item, show a carousel of the agents the droid can be: three VRM characters that now come with Port OS (Vita, Shibu and Shino, pixiv's CC0 VRoid samples) and the droid's own face. Each is drawn live, as the droid will draw it, with three sample lines you can play in its own voice. Choosing one sets the droid's `vrm` and its new `voice_name`, restarts it and brings it forward. Keyboard and screen-reader accessible. See [the tray launcher](docs/guides/cli.md#the-tray-launcher-portos-tray).
@@ -19,6 +21,7 @@ Each release also calls out every change to permissions, data retention, network
 
 ### Fixed
 
+- **`portos mcp` outlives a daemon restart.** An MCP session that used a daemon kept failing with `peer closed` after the daemon stopped, even once a new one ran, until the MCP client restarted it (for example after `portos update` restarted the service). Now each call while no daemon runs fails with `UNAVAILABLE` and the new reason `DAEMON_STOPPED` (nothing was sent), and the first call after a daemon starts again uses it. A command that was running when the daemon stopped is still `OUTCOME_UNKNOWN`.
 - **A slow voice call no longer ends the session.** The session's idle time (`session_idle_seconds`) ran while the window set its call up, so a slow machine (the window slow to ask for its call, or Codex slow to answer it) could close the session first; the window then hung up and the droid never listened. The session now stays open while the call is being answered and counts its idle time from when the call is up.
 - **A VRM character's emote definitions load.** The VRM runtime asks for a definition by its bare name (`/v1/emotes/wave`); the droid's window served only exact file names, so every emote failed with 404.
 - **`portos update` on Windows waits out an antivirus scan.** Moving the running `portos.exe` aside could fail with "being used by another process" (os error 32) while a scanner held the file open for a moment. Each rename in an update or rollback now waits up to two seconds for the file to be let go.
@@ -29,6 +32,13 @@ Each release also calls out every change to permissions, data retention, network
 - **Bundled VRM models.** Port OS now installs three VRM files (about 45 MB together) from pixiv's VRoid sample models, released under CC0 1.0; see `agents/NOTICE.md`. They are read only by the tray (to show them) and the droid (when chosen). Nothing is downloaded: the models and the voice samples come with Port OS, and the carousel plays the samples offline.
 - **Choosing an agent changes only the droid's own settings** (`vrm` and `voice_name`, through `portos instances update agent`), never your ChatGPT account's voice. The voice is chosen per call, in the realtime call Codex already makes.
 - **Cards draw only the catalog's components.** Every text is shown as text, never HTML, nothing in a card runs code, and images load only from `https://` addresses (with no referrer), so a card that shows an image makes the droid's window fetch it. The page reaches cards and clicks through the droid's local page server with its token. Cards are held in memory only. As a canonical interface, `generative-ui` is not local-only: any client allowed to send the droid messages (`portos devices control`, `portos mcp`, and Port OS Cloud wherever it can reach the droid's route) can show a card, under the same policy as `assistant-session`.
+
+### Upgrade notes
+
+- **MSI:** upgrading replaces the bundled droid plugin in your home when the tray starts (`portos agent setup`), so the gestures, cards and `voice_name` come with it. Your droid's settings are kept.
+- **Archive:** reinstall the agent plugin from the release (`portos plugin install --from <the release's plugins/agent>`) or run `portos agent setup`; until then the old home copy no longer matches the bundle and is refused unless `allow_unsigned` is set.
+- **`portos agent doctor --json`:** `codex.patched` is gone; with `voice = "realtime"`, read `realtime.state` (`works`, `refused` or `unknown`) and `realtime.refusal` instead. The text output no longer says `(patched)`.
+- **`voice = "realtime"` with the stock Codex** now fails with `REALTIME_NEEDS_PATCHED_CODEX`, and the droid's status says so. Set `voice = "live"`, or point `codex_path` at a patched Codex (with `codex-code-mode-host` beside it).
 
 ## [0.4.0] - 2026-12-11
 
@@ -45,7 +55,6 @@ Each release also calls out every change to permissions, data retention, network
 ### Fixed
 
 - **The droid no longer stays in `speaking`.** A reply shown during a voice call, or a page that stopped reporting its voice, could leave the droid's state at `speaking` until the session ended. It now returns to `listening` when the voice stops, or after two minutes with no news of the voice (the page repeats the flag while a long reply plays).
-- **`portos mcp` outlives a daemon restart.** An MCP session that used a daemon kept failing with `peer closed` after the daemon stopped, even once a new one ran, until the MCP client restarted it (for example after `portos update` restarted the service). Now each call while no daemon runs fails with `UNAVAILABLE` and the new reason `DAEMON_STOPPED` (nothing was sent), and the first call after a daemon starts again uses it. A command that was running when the daemon stopped is still `OUTCOME_UNKNOWN`.
 
 ### Security and privacy
 
