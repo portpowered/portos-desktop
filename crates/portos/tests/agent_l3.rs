@@ -1,10 +1,18 @@
 //! L3, opt-in (`PORTOS_L3_CODEX=1`): the droid with the real Codex and real
 //! audio. A daemon runs the mock light and the droid (`voice = "live"`, or
 //! `realtime` with `PORTOS_L3_VOICE=realtime`; the camera with
-//! `PORTOS_L3_CAMERA=1`; no window). The avatar page runs in headless Chrome or Edge, whose fake
-//! microphone plays a WAV of "turn off the kitchen light"; the call goes to
-//! Codex's realtime voice, and the light must go off. The droid's spoken
-//! reply must show as a subtitle on the page.
+//! `PORTOS_L3_CAMERA=1`; no window). The avatar page runs in headless Chrome
+//! or Edge.
+//!
+//! - `l3_real_codex_hears_and_turns_off_the_light`: the browser's fake
+//!   microphone plays a WAV of "turn off the kitchen light"; the call goes to
+//!   Codex's realtime voice, and the light must go off. The droid's spoken
+//!   reply must show as a subtitle on the page.
+//! - `l3_real_codex_is_cut_off_and_answers_again`: the test speaks into the
+//!   page's microphone itself. It asks the droid to count slowly to thirty,
+//!   and once the droid is counting, talks over it with a question. The
+//!   server must cut the reply, the page must stop its voice and subtitles
+//!   there, and the droid must answer the question.
 //!
 //! Needs: `codex` on `PATH` (or `PORTOS_L3_CODEX_PATH`), signed in
 //! (`~/.codex/auth.json`, copied into the test's own Codex home only), and
@@ -19,6 +27,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
 use portos_testkit::browser::{self, Browser};
 use portos_testkit::{TestHome, workspace_bin};
 use serde_json::{Value, json};
@@ -98,22 +107,29 @@ fn speech(dir: &Path) -> PathBuf {
     if let Some(p) = std::env::var_os("PORTOS_L3_WAV") {
         return PathBuf::from(p);
     }
-    let raw = dir.join("speech-raw.wav");
+    let raw = synthesize(dir, "speech-raw", SAID);
     let out = dir.join("speech.wav");
+    pad_with_silence(&raw, &out, Duration::from_secs(10));
+    out
+}
+
+/// `text` spoken by Windows SAPI or macOS `say`: `dir/name.wav`, 48 kHz
+/// 16-bit mono.
+fn synthesize(dir: &Path, name: &str, text: &str) -> PathBuf {
+    let raw = dir.join(format!("{name}.wav"));
     let status = if cfg!(windows) {
         let script = format!(
             "Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; \
              $f = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(48000, [System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen, [System.Speech.AudioFormat.AudioChannel]::Mono); \
-             $s.SetOutputToWaveFile('{}', $f); $s.Speak('{SAID}'); $s.Dispose()",
+             $s.SetOutputToWaveFile('{}', $f); $s.Speak('{text}'); $s.Dispose()",
             raw.display()
         );
         Command::new("powershell").args(["-NoProfile", "-Command", &script]).status()
     } else {
-        Command::new("say").args(["-o"]).arg(&raw).args(["--data-format=LEI16@48000", SAID]).status()
+        Command::new("say").args(["-o"]).arg(&raw).args(["--data-format=LEI16@48000", text]).status()
     };
     assert!(status.is_ok_and(|s| s.success()) && raw.is_file(), "cannot synthesize speech; set PORTOS_L3_WAV");
-    pad_with_silence(&raw, &out, Duration::from_secs(10));
-    out
+    raw
 }
 
 /// Copies a 16-bit mono PCM WAV file and appends `silence`.
@@ -165,12 +181,39 @@ fn state(home: &Path) -> Value {
     serde_json::from_slice::<Value>(&o.stdout).map_or(Value::Null, |v| v["attributes"]["state"].clone())
 }
 
-#[test]
-fn l3_real_codex_hears_and_turns_off_the_light() {
-    if std::env::var("PORTOS_L3_CODEX").as_deref() != Ok("1") {
+fn enabled() -> bool {
+    let on = std::env::var("PORTOS_L3_CODEX").as_deref() == Ok("1");
+    if !on {
         eprintln!("skipped: set PORTOS_L3_CODEX=1 to talk to the real Codex");
-        return;
     }
+    on
+}
+
+/// `PORTOS_L3_VOICE=realtime`: the Realtime API (needs the patched Codex)
+/// rather than GPT-Live.
+fn voice() -> &'static str {
+    if std::env::var("PORTOS_L3_VOICE").as_deref() == Ok("realtime") { "realtime" } else { "live" }
+}
+
+/// A daemon with the mock light and the droid on the real Codex, ready,
+/// with a session started.
+struct Droid {
+    th: TestHome,
+    _daemon: Kill,
+}
+
+impl Droid {
+    fn path(&self) -> &Path {
+        self.th.path()
+    }
+
+    fn url(&self) -> String {
+        std::fs::read_to_string(self.th.home.instance_data_dir("agent").join("avatar-url")).unwrap().trim().to_owned()
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn droid(voice: &str, camera: bool) -> Droid {
     let th = TestHome::new();
     let h = th.path();
     th.install_mock_light(&workspace_bin("portos-mock-light-worker"));
@@ -194,10 +237,6 @@ fn l3_real_codex_hears_and_turns_off_the_light() {
     std::fs::copy(codex_home.join("auth.json"), droid_codex.join("auth.json")).expect("Codex is not signed in (~/.codex/auth.json)");
 
     let q = |p: &Path| toml::Value::String(p.display().to_string()).to_string();
-    // `PORTOS_L3_VOICE=realtime`: the Realtime API (needs the patched Codex) rather than GPT-Live.
-    // `PORTOS_L3_CAMERA=1`: the browser's fake camera too (on `realtime` only; GPT-Live takes no images).
-    let voice = if std::env::var("PORTOS_L3_VOICE").as_deref() == Ok("realtime") { "realtime" } else { "live" };
-    let camera = std::env::var("PORTOS_L3_CAMERA").as_deref() == Ok("1");
     let body = format!(
         "schema_version = 1\n[instance]\nid = \"agent\"\nplugin = \"agent\"\nversion = \"0.1.0\"\n[config]\navatar = \"none\"\n\
          voice = \"{voice}\"\nwake_engine = \"off\"\nsession_idle_seconds = 120\ncamera = {camera}\ncodex_path = {}\nportos_path = {}\n",
@@ -207,7 +246,7 @@ fn l3_real_codex_hears_and_turns_off_the_light() {
     std::fs::write(th.home.instances_dir().join("agent.toml"), body).unwrap();
 
     let log = h.join("daemon.log");
-    let _daemon = Kill(
+    let daemon = Kill(
         portos(h)
             .arg("daemon")
             .env("PORTOS_LOG", "info")
@@ -243,14 +282,25 @@ fn l3_real_codex_hears_and_turns_off_the_light() {
         ],
     );
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    Droid { th, _daemon: daemon }
+}
 
-    let url = std::fs::read_to_string(th.home.instance_data_dir("agent").join("avatar-url")).unwrap();
+#[test]
+fn l3_real_codex_hears_and_turns_off_the_light() {
+    if !enabled() {
+        return;
+    }
+    let started = Instant::now();
+    // `PORTOS_L3_CAMERA=1`: the browser's fake camera too (on `realtime` only; GPT-Live takes no images).
+    let droid = droid(voice(), std::env::var("PORTOS_L3_CAMERA").as_deref() == Ok("1"));
+    let h = droid.path();
+    let url = droid.url();
     let wav = speech(h);
     let exe = browser::find().expect("no Chrome or Edge; set PORTOS_TEST_BROWSER");
     let extra: Vec<OsString> = vec![format!("--use-file-for-fake-audio-capture={}", wav.display()).into(), "--v=1".into()];
     let browser = Browser::launch(&exe, &h.join("browser-profile"), &h.join("browser.log"), &extra);
     let mut page = browser.page();
-    page.open_with(PROBE, url.trim()).unwrap();
+    page.open_with(PROBE, &url).unwrap();
     let deadline = Instant::now() + Duration::from_secs(120);
     while light(h) != "power = off" {
         assert!(Instant::now() < deadline, "the light is still on; {}", explain(h));
@@ -279,6 +329,267 @@ fn l3_real_codex_hears_and_turns_off_the_light() {
     let errors = page.eval("window.__errors || []").unwrap_or(Value::Null);
     eprintln!("error events: {errors}");
     eprintln!("transcript and turn order: {}", page.eval("(window.__trace || []).join(' ')").unwrap_or(Value::Null));
+    eprintln!("passed in {:.1} s", started.elapsed().as_secs_f64());
+}
+
+/// Added after [`PROBE`]: a microphone the test speaks into (`__say` plays
+/// a WAV into it), and a record of the call on the page's clock: the call's
+/// transcript, turn and audio events with the droid's words and the turns'
+/// fields (`__log`), the level of the droid's voice as received (`__voice`),
+/// the page's `speaking` posts (`__speaking`) and its subtitles
+/// (`__lines`). Only the droid's words and the test's own are recorded.
+const MIC: &str = r#"
+(() => {
+  const now = () => Math.round(performance.now());
+  const ctx = new AudioContext({ sampleRate: 48000 });
+  const mic = ctx.createMediaStreamDestination();
+  window.__said = [];
+  window.__say = async (b64) => {
+    const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    const clip = await ctx.decodeAudioData(bytes.buffer);
+    await ctx.resume();
+    const source = ctx.createBufferSource();
+    source.buffer = clip;
+    source.connect(mic);
+    source.start();
+    window.__said.push({ at: now(), seconds: clip.duration });
+    return clip.duration;
+  };
+  const md = navigator.mediaDevices;
+  const gum = md.getUserMedia.bind(md);
+  md.getUserMedia = async (c) => {
+    const tracks = mic.stream.getAudioTracks();
+    if (c && c.video) tracks.push(...(await gum({ video: c.video })).getVideoTracks());
+    return new MediaStream(tracks);
+  };
+  window.__voice = [];
+  window.__log = [];
+  const Peer = window.RTCPeerConnection;
+  window.RTCPeerConnection = class extends Peer {
+    constructor(...args) {
+      super(...args);
+      const tick = setInterval(async () => {
+        if (this.connectionState === "closed") return clearInterval(tick);
+        (await this.getStats()).forEach((r) => {
+          if (r.type === "inbound-rtp" && r.kind === "audio" && typeof r.audioLevel === "number") window.__voice.push([now(), r.audioLevel]);
+        });
+      }, 100);
+    }
+    createDataChannel(...args) {
+      const dc = super.createDataChannel(...args);
+      dc.addEventListener("message", (e) => {
+        let m;
+        try { m = JSON.parse(e.data); } catch { return; }
+        const t = String(m.type);
+        if (!/transcript|turn\.|output_audio_buffer|response\.done|speech_|error/.test(t)) return;
+        const turn = m.turn || {};
+        window.__log.push({
+          at: now(), type: t, role: turn.role, id: turn.id || m.response_id || (m.response && m.response.id) || (m.item && m.item.id),
+          text: (m.item && m.item.text) || turn.transcript || m.transcript || m.delta,
+          status: (m.response && m.response.status) || turn.status,
+          fields: Object.keys(turn).filter((k) => k !== "transcript"),
+        });
+      });
+      return dc;
+    }
+  };
+  window.__speaking = [];
+  const fetch0 = window.fetch;
+  window.fetch = (u, o) => {
+    if (String(u).startsWith("/v1/speaking")) window.__speaking.push([now(), String(o && o.body) === "1"]);
+    return fetch0(u, o);
+  };
+  window.__lines = [];
+  document.addEventListener("DOMContentLoaded", () => {
+    const strip = document.getElementById("subtitle");
+    let last = "";
+    new MutationObserver(() => {
+      const text = strip.textContent;
+      if (text !== last) window.__lines.push([now(), text]);
+      last = text;
+    }).observe(strip, { childList: true, characterData: true, subtree: true });
+  });
+})();
+"#;
+
+const COUNT: &str = "Please count slowly from one to thirty, one number at a time.";
+const QUESTION: &str = "Stop counting. What is two plus two?";
+
+/// A WAV file for `__say`, as base64.
+fn clip(path: &Path) -> String {
+    base64::engine::general_purpose::STANDARD.encode(std::fs::read(path).unwrap())
+}
+
+/// Waits for `what` from the page, up to `limit`.
+fn until(
+    page: &mut browser::Cdp,
+    h: &Path,
+    limit: Duration,
+    what: &str,
+    mut ready: impl FnMut(&mut browser::Cdp) -> Option<Value>,
+) -> Value {
+    let deadline = Instant::now() + limit;
+    loop {
+        if let Some(v) = ready(page) {
+            return v;
+        }
+        if Instant::now() >= deadline {
+            let log = page.eval("window.__log").unwrap_or(Value::Null);
+            panic!("timed out waiting for {what}; call log {log}; {}", explain(h));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// The droid's words so far in the call's events (GPT-Live's pieces, or
+/// the Realtime API's deltas).
+fn droid_words(log: &[Value]) -> String {
+    log.iter()
+        .filter(|e| {
+            matches!(
+                e["type"].as_str(),
+                Some("output_transcript.added" | "response.output_audio_transcript.delta" | "response.audio_transcript.delta")
+            )
+        })
+        .filter_map(|e| e["text"].as_str())
+        .collect()
+}
+
+fn has_number(text: &str, words: &[&str]) -> bool {
+    let text = text.to_lowercase();
+    words.iter().any(|w| text.split(|c: char| !c.is_alphanumeric()).any(|t| t == *w))
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn l3_real_codex_is_cut_off_and_answers_again() {
+    if !enabled() {
+        return;
+    }
+    let started = Instant::now();
+    let voice = voice();
+    let droid = droid(voice, false);
+    let h = droid.path();
+    let count = clip(&synthesize(h, "count", COUNT));
+    let question = clip(&synthesize(h, "question", QUESTION));
+    let exe = browser::find().expect("no Chrome or Edge; set PORTOS_TEST_BROWSER");
+    let browser = Browser::launch(&exe, &h.join("browser-profile"), &h.join("browser.log"), &[]);
+    let mut page = browser.page();
+    page.open_with(&[PROBE, MIC].join("\n"), &droid.url()).unwrap();
+
+    // The call is up: ask for a long reply.
+    until(&mut page, h, Duration::from_secs(60), "the call's data channel", |p| {
+        p.eval("window.__events && window.__events['(open)'] ? true : null").ok().filter(|v| v == &json!(true))
+    });
+    page.eval(&format!("window.__say('{count}')")).unwrap();
+
+    // Once the droid is counting (it has said "three"), talk over it.
+    until(&mut page, h, Duration::from_secs(60), "the droid to count to three", |p| {
+        let log = p.eval("window.__log").ok()?;
+        has_number(&droid_words(log.as_array()?), &["three", "3"]).then_some(Value::Null)
+    });
+    let spoke = page.eval(&format!("window.__say('{question}').then(() => window.__said[1].at)")).unwrap().as_f64().unwrap();
+
+    // The droid answers the question, and the answer ends.
+    let answered = until(&mut page, h, Duration::from_secs(60), "the droid's answer", |p| {
+        let log = p.eval("window.__log").ok()?;
+        let after: Vec<Value> = log.as_array()?.iter().filter(|e| e["at"].as_f64().unwrap_or(0.0) > spoke).cloned().collect();
+        let words = droid_words(&after);
+        has_number(&words, &["four", "4"]).then(|| json!(after.last().map_or(spoke, |e| e["at"].as_f64().unwrap_or(spoke))))
+    })
+    .as_f64()
+    .unwrap();
+    until(&mut page, h, Duration::from_secs(30), "the answer to end", |p| {
+        let log = p.eval("window.__log").ok()?;
+        let ended = log.as_array()?.iter().any(|e| {
+            e["at"].as_f64().unwrap_or(0.0) >= answered
+                && (e["type"] == "output_audio_buffer.stopped" || (e["type"] == "turn.done" && e["role"] == "assistant"))
+        });
+        ended.then_some(Value::Null)
+    });
+    let probe = page
+        .eval("({ log: window.__log, voice: window.__voice, speaking: window.__speaking, lines: window.__lines, said: window.__said })")
+        .unwrap();
+    let log = probe["log"].as_array().unwrap();
+    let at = |e: &Value| e["at"].as_f64().unwrap();
+
+    // The server's cut: on the Realtime API, the audio cleared or the
+    // response cancelled; on GPT-Live, which sends no cut event, the
+    // counting turn ends after the question started and before it got to
+    // thirty.
+    let (cut, cut_by) = if voice == "realtime" {
+        let e = log
+            .iter()
+            .find(|e| {
+                at(e) > spoke
+                    && (e["type"] == "output_audio_buffer.cleared" || (e["type"] == "response.done" && e["status"] == "cancelled"))
+            })
+            .unwrap_or_else(|| panic!("the server never cut the reply: {probe}"));
+        (at(e), format!("{} {}", e["type"].as_str().unwrap(), e["status"].as_str().unwrap_or_default()))
+    } else {
+        let e = log
+            .iter()
+            .find(|e| e["type"] == "turn.done" && e["role"] == "assistant" && at(e) > spoke)
+            .unwrap_or_else(|| panic!("the counting turn never ended: {probe}"));
+        let said = e["text"].as_str().unwrap_or_default();
+        assert!(!has_number(said, &["thirty", "30"]), "the counting turn was not cut; it said {said:?}");
+        (at(e), format!("turn.done {} fields {}", e["status"].as_str().unwrap_or("-"), e["fields"]))
+    };
+    let counted = droid_words(&log.iter().filter(|e| at(e) <= cut).cloned().collect::<Vec<_>>());
+    eprintln!("the droid counted {counted:?}");
+    eprintln!("cut {:.0} ms after the question started ({cut_by})", cut - spoke);
+    assert!(cut - spoke < 8000.0, "the cut came {} ms after the question", cut - spoke);
+
+    // The next reply's voice, on the page's clock.
+    let next = log
+        .iter()
+        .find(|e| {
+            at(e) > cut
+                && matches!(
+                    e["type"].as_str(),
+                    Some("output_transcript.added" | "output_audio_buffer.started" | "response.output_audio_transcript.delta")
+                )
+        })
+        .map_or(f64::INFINITY, at);
+
+    // The page: `speaking` off at the cut, and no subtitle line from the cut
+    // reply after it (a line shown before the next reply would be one).
+    let speaking: Vec<(f64, bool)> =
+        probe["speaking"].as_array().unwrap().iter().map(|s| (s[0].as_f64().unwrap(), s[1].as_bool().unwrap())).collect();
+    let off =
+        speaking.iter().find(|(t, on)| !on && *t >= cut - 1.0).unwrap_or_else(|| panic!("speaking never went off after the cut: {probe}"));
+    eprintln!("the page posted speaking 0 {:.0} ms after the cut", off.0 - cut);
+    assert!(off.0 - cut < 300.0, "the page posted speaking 0 {} ms after the cut", off.0 - cut);
+    let lines: Vec<(f64, &str)> =
+        probe["lines"].as_array().unwrap().iter().map(|l| (l[0].as_f64().unwrap(), l[1].as_str().unwrap())).collect();
+    let late: Vec<&(f64, &str)> = lines.iter().filter(|(t, text)| *t > cut + 100.0 && *t < next && !text.is_empty()).collect();
+    assert!(late.is_empty(), "subtitles of the cut reply after the cut: {late:?}");
+
+    // The droid's voice as received: quiet within 1.5 s of the cut, until the
+    // next reply starts.
+    let quiet_from = cut + 1500.0;
+    if next > quiet_from {
+        let loud: Vec<&Value> = probe["voice"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|v| (quiet_from..next).contains(&v[0].as_f64().unwrap()) && v[1].as_f64().unwrap() > 0.02)
+            .collect();
+        assert!(loud.is_empty(), "the droid's voice went on after the cut: {loud:?}");
+    }
+    let peak = probe["voice"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|v| v[0].as_f64().unwrap() < cut)
+        .map(|v| v[1].as_f64().unwrap())
+        .fold(0.0, f64::max);
+    assert!(peak > 0.02, "the droid's voice was never heard before the cut (peak level {peak})");
+
+    let answer = droid_words(&log.iter().filter(|e| at(e) > cut).cloned().collect::<Vec<_>>());
+    eprintln!("the droid answered {answer:?}");
+    eprintln!("subtitles: {:?}", lines.iter().map(|l| l.1).filter(|t| !t.is_empty()).collect::<Vec<_>>());
+    eprintln!("passed in {:.1} s", started.elapsed().as_secs_f64());
 }
 
 /// The droid's state and the log lines that say where the call stopped;
