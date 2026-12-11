@@ -41,17 +41,6 @@ impl Drop for Kill {
     }
 }
 
-fn wait_for<T>(within: Duration, what: &str, mut check: impl FnMut() -> Option<T>) -> T {
-    let deadline = Instant::now() + within;
-    loop {
-        if let Some(v) = check() {
-            return v;
-        }
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(250));
-    }
-}
-
 fn user_home() -> PathBuf {
     PathBuf::from(std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap())
 }
@@ -189,7 +178,16 @@ fn l3_real_codex_hears_and_turns_off_the_light() {
             .spawn()
             .unwrap(),
     );
-    wait_for(Duration::from_secs(90), "the droid to be ready", || (state(h) == "idle").then_some(()));
+    let ready = Instant::now() + Duration::from_secs(90);
+    while state(h) != "idle" {
+        assert!(
+            Instant::now() < ready,
+            "timed out waiting for the droid to be ready
+{}",
+            explain(h)
+        );
+        std::thread::sleep(Duration::from_millis(250));
+    }
     assert_eq!(light(h), "power = on");
 
     let o = run(
