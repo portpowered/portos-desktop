@@ -242,3 +242,46 @@ fn a_window_that_cannot_open_is_a_typed_error_and_none_is_not_opened() {
     assert_eq!(e.kind(), Some("UNAVAILABLE"));
     window.close();
 }
+
+/// `voice = "realtime"` refused by the stock Codex: the page's call fails
+/// with what to do, the droid's status says so, and the doctor's evidence
+/// is kept.
+#[tokio::test]
+async fn the_stock_codex_refusing_the_realtime_voice_is_reported_and_kept() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let dir = tempfile::tempdir().unwrap();
+    let codex_home = dir.path().join("codex");
+    std::fs::create_dir_all(&codex_home).unwrap();
+    std::fs::write(codex_home.join("fake-stock"), "").unwrap();
+    let codex = workspace_bin("portos-fake-codex");
+    let paths = Paths {
+        codex_home,
+        codex: codex.clone(),
+        portos: dir.path().join("portos"),
+        portos_home: dir.path().join("home"),
+        avatar_window: dir.path().join("no-window"),
+    };
+    let settings =
+        Settings::from_config(&json!({"avatar": "none", "wake_engine": "off", "session_idle_seconds": 30, "voice": "realtime"})).unwrap();
+    let droid = Droid::start(settings, paths, None).await.unwrap();
+    until(&droid, "idle", |s| s.state == "idle").await;
+    droid.handle().start_session(None, Origin::PortOs).await.unwrap();
+
+    let url = droid.url().unwrap().to_owned();
+    let (host, token) = url.trim_start_matches("http://").split_once("/?t=").unwrap();
+    let offer = b"v=0 offer";
+    let mut stream = tokio::net::TcpStream::connect(host).await.unwrap();
+    let head = format!("POST /v1/call?t={token} HTTP/1.1\r\nHost: {host}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", offer.len());
+    stream.write_all(head.as_bytes()).await.unwrap();
+    stream.write_all(offer).await.unwrap();
+    let mut reply = String::new();
+    tokio::time::timeout(Duration::from_secs(10), stream.read_to_string(&mut reply)).await.unwrap().unwrap();
+    assert!(reply.starts_with("HTTP/1.1 502") && reply.contains("voice = \"live\""), "{reply}");
+
+    let s = until(&droid, "the problem", |s| s.problem.as_deref().is_some_and(|p| p.contains("patched Codex"))).await;
+    assert!(s.problem.unwrap().contains("AVAS"));
+    let evidence = std::fs::read_to_string(dir.path().join(crate::doctor::REALTIME_EVIDENCE)).unwrap();
+    let evidence: crate::doctor::RealtimeEvidence = serde_json::from_str(&evidence).unwrap();
+    assert_eq!((evidence.codex, evidence.works), (codex, false));
+    assert!(evidence.refusal.unwrap().contains("AVAS"));
+}

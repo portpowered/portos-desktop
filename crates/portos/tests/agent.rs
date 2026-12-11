@@ -322,8 +322,48 @@ fn agent_setup_and_doctor() {
     assert!(o.status.success(), "{}", text(&o));
     let v: Value = serde_json::from_slice(&o.stdout).unwrap();
     assert_eq!(v["ready"], true);
-    assert_eq!(v["codex"]["patched"], true);
+    assert_eq!(v["codex"]["version"], "0.0.0-portos");
     assert_eq!(v["instance"], true);
+    assert!(v.get("realtime").is_none(), "{v}");
+
+    // With `voice = "realtime"`, whether it works is unknown until a call
+    // with this Codex; a call it refused makes it `refused`, with advice.
+    let instance = th.home.instances_dir().join("agent.toml");
+    let file = std::fs::read_to_string(&instance).unwrap();
+    assert!(
+        file.contains(
+            "[config]
+"
+        ) && !file.contains("voice ="),
+        "{file}"
+    );
+    std::fs::write(
+        &instance,
+        file.replace(
+            "[config]
+",
+            "[config]
+voice = \"realtime\"
+",
+        ),
+    )
+    .unwrap();
+    let doctor = || {
+        let o = portos(h).args(["--json", "agent", "doctor"]).env("PATH", "").output().unwrap();
+        assert!(o.status.success(), "{}", text(&o));
+        serde_json::from_slice::<Value>(&o.stdout).unwrap()
+    };
+    assert_eq!(doctor()["realtime"], json!({"state": "unknown"}));
+    let data = th.home.instance_data_dir("agent");
+    std::fs::create_dir_all(&data).unwrap();
+    portos_agent::doctor::record_realtime(&data, &fake, Some("invalid request: AVAS realtime calls require realtime v1 or v3".into()));
+    let v = doctor();
+    assert_eq!(v["realtime"]["state"], "refused", "{v}");
+    assert!(v["advice"].to_string().contains("voice = \\\"live\\\""), "{v}");
+    let o = portos(h).args(["agent", "doctor"]).env("PATH", "").output().unwrap();
+    assert!(String::from_utf8_lossy(&o.stdout).contains("Realtime: refused by this Codex (invalid request: AVAS"), "{}", text(&o));
+    portos_agent::doctor::record_realtime(&data, &fake, None);
+    assert_eq!(doctor()["realtime"], json!({"state": "works"}));
 
     // A custom character: a bad file is refused, a VRM is copied and set.
     let bad = h.join("bad.vrm");

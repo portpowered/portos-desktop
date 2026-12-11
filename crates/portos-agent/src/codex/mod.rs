@@ -61,6 +61,11 @@ pub enum BrainEvent {
         role: String,
         text: String,
     },
+    /// More of a line of the call's transcript as it is said, by `role`.
+    TranscriptDelta {
+        role: String,
+        text: String,
+    },
     CallClosed,
     LoginCompleted {
         success: bool,
@@ -82,6 +87,26 @@ pub struct CodexBrain {
     /// a running turn is interrupted, so neither waits for it.
     cancel: watch::Sender<u64>,
     child: tokio::sync::Mutex<Option<CodexChild>>,
+}
+
+/// `voice = "realtime"` refused by a Codex that is not Echo's patched build.
+pub const REALTIME_NEEDS_PATCHED_CODEX: &str = "REALTIME_NEEDS_PATCHED_CODEX";
+
+/// What the stock Codex says when it refuses a call on the Realtime API
+/// (v2): it calls only GPT-Live's (v3) and v1 over `WebRTC`.
+const STOCK_REFUSAL: &str = "require realtime v1 or v3";
+
+/// The error for [`REALTIME_NEEDS_PATCHED_CODEX`], with what Codex said.
+#[must_use]
+pub fn realtime_needs_patched_codex(codex_said: &str) -> RpcError {
+    typed(
+        error_codes::UNAVAILABLE,
+        REALTIME_NEEDS_PATCHED_CODEX,
+        format!(
+            "voice = \"realtime\" needs Echo's patched Codex, and this Codex refused the call ({codex_said}): \
+             set voice = \"live\", or install the patched Codex"
+        ),
+    )
 }
 
 type Reply<T> = oneshot::Sender<Result<T, RpcError>>;
@@ -199,6 +224,10 @@ impl CodexBrain {
     /// GPT-Live speaks in the `ChatGPT` account's voice unless the call
     /// names one; the Realtime API takes `speaker` when it is one of its
     /// voices ([`REALTIME_VOICES`]), otherwise `marin`.
+    ///
+    /// # Errors
+    /// [`REALTIME_NEEDS_PATCHED_CODEX`] when the stock Codex refuses
+    /// `voice = "realtime"`; otherwise Codex's refusal or failure.
     pub async fn call(&self, offer: &str, voice: Voice, speaker: Option<&str>) -> Result<String, RpcError> {
         self.ask(|tx| Cmd::Call(offer.to_owned(), voice, speaker.map(str::to_owned), tx)).await
     }
@@ -565,7 +594,15 @@ async fn start_call(
     mut aside: impl FnMut(&mut CodexIo, Message),
 ) -> Result<String, RpcError> {
     const METHOD: &str = "thread/realtime/start";
-    let failed = |why: &str| typed(error_codes::UNAVAILABLE, "CALL_FAILED", if why.is_empty() { "the call was refused" } else { why });
+    // The stock Codex refuses a Realtime API call only once it has started
+    // it, with a message about AVAS: the error says what to do instead.
+    let failed = |why: &str| {
+        if why.contains(STOCK_REFUSAL) {
+            realtime_needs_patched_codex(why)
+        } else {
+            typed(error_codes::UNAVAILABLE, "CALL_FAILED", if why.is_empty() { "the call was refused" } else { why })
+        }
+    };
     let id = io.begin_request(METHOD, params).map_err(|e| rpc_error(METHOD, e))?;
     let driven = tokio::time::timeout(within, async {
         io.wait_reply_detailed(&id).await.map_err(|e| match e.remote {
@@ -675,6 +712,13 @@ fn aside(forward: &mpsc::UnboundedSender<BrainEvent>, tools: &Tools, wait: bool,
 }
 
 fn brain_event(message: &Message) -> Option<BrainEvent> {
+    // portos-codex reads only a transcript's `done`; its deltas are read here.
+    if let Message::Notification { method, params, .. } = message
+        && method == "thread/realtime/transcript/delta"
+    {
+        let text = |key: &str| params.get(key).and_then(Value::as_str).map(str::to_owned);
+        return Some(BrainEvent::TranscriptDelta { role: text("role")?, text: text("delta")? });
+    }
     Some(match CodexEvent::from_message(message)?.kind {
         EventKind::TranscriptDone { role, text, .. } => BrainEvent::Transcript { role, text },
         EventKind::CallClosed { .. } => BrainEvent::CallClosed,

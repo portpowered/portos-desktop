@@ -551,6 +551,12 @@ async fn a_gesture_goes_to_the_open_page() {
     }
     gestures.show("shake_head").unwrap();
     assert_eq!(page.gesture().await["name"], "shake_head");
+
+    // The same gesture while it plays is not started again (the brain's
+    // tool and the droid's words may both ask for it); another one is.
+    assert_eq!(gestures.show("shake_head").unwrap().name, "shake_head");
+    gestures.show("thumbs_up").unwrap();
+    assert_eq!(page.gesture().await["name"], "thumbs_up", "the second shake_head reached the page");
 }
 
 #[tokio::test]

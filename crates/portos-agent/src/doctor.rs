@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::plugin::find_codex;
 
@@ -18,6 +18,10 @@ pub struct DoctorInput {
     pub instance: bool,
     /// The installed agent plugin release, and whether it may load.
     pub plugin: Option<PluginCheck>,
+    /// Whether the droid is set to `voice = "realtime"`.
+    pub realtime: bool,
+    /// The droid's data folder, where it keeps [`REALTIME_EVIDENCE`].
+    pub data: Option<PathBuf>,
 }
 
 /// The agent plugin release the droid uses, as the trust check sees it.
@@ -36,8 +40,64 @@ pub struct CodexInfo {
     pub path: PathBuf,
     /// `codex --version`'s version, when it ran.
     pub version: Option<String>,
-    /// Echo's patched build (`-portos` version suffix): needed for `voice = "realtime"`.
-    pub patched: bool,
+}
+
+/// Whether `voice = "realtime"` works with this Codex, from the droid's
+/// last call on the Realtime API with it. Nothing short of a call tells:
+/// the patched Codex and the stock one have the same version.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RealtimeCheck {
+    /// `works`, `refused` or `unknown` (no call with this Codex yet).
+    pub state: String,
+    /// What Codex said when it refused.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<String>,
+}
+
+/// The file in the droid's data folder that holds [`RealtimeEvidence`].
+pub const REALTIME_EVIDENCE: &str = "realtime-call.json";
+
+/// How the droid's last call on the Realtime API went, and with which Codex.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RealtimeEvidence {
+    pub codex: PathBuf,
+    /// The Codex file's size and modification time ([`codex_stamp`]): a
+    /// Codex replaced since is not judged by the old one's call.
+    pub stamp: String,
+    pub works: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<String>,
+}
+
+/// The size and modification time of the file at `codex`.
+#[must_use]
+pub fn codex_stamp(codex: &Path) -> Option<String> {
+    let meta = std::fs::metadata(codex).ok()?;
+    let modified = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(format!("{} bytes, modified {}.{:09}", meta.len(), modified.as_secs(), modified.subsec_nanos()))
+}
+
+/// Keeps how a call on the Realtime API went with `codex`, in `data`, for
+/// the doctor. Best effort: a droid that cannot write it still calls.
+pub fn record_realtime(data: &Path, codex: &Path, refusal: Option<String>) {
+    let Some(stamp) = codex_stamp(codex) else { return };
+    let evidence = RealtimeEvidence { codex: codex.to_owned(), stamp, works: refusal.is_none(), refusal };
+    if let Ok(text) = serde_json::to_string_pretty(&evidence) {
+        let _ = std::fs::write(data.join(REALTIME_EVIDENCE), text);
+    }
+}
+
+/// What the evidence in `data` says about `voice = "realtime"` with `codex`.
+fn realtime_check(data: Option<&Path>, codex: Option<&Path>) -> RealtimeCheck {
+    let evidence = data
+        .and_then(|d| std::fs::read_to_string(d.join(REALTIME_EVIDENCE)).ok())
+        .and_then(|t| serde_json::from_str::<RealtimeEvidence>(&t).ok())
+        .filter(|e| codex.is_some_and(|c| e.codex == c && codex_stamp(c).as_deref() == Some(e.stamp.as_str())));
+    match evidence {
+        Some(e) if e.works => RealtimeCheck { state: "works".into(), refusal: None },
+        Some(e) => RealtimeCheck { state: "refused".into(), refusal: e.refusal },
+        None => RealtimeCheck { state: "unknown".into(), refusal: None },
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -50,6 +110,9 @@ pub struct Doctor {
     pub instance: bool,
     /// The installed agent plugin release, when there is one.
     pub plugin: Option<PluginCheck>,
+    /// With `voice = "realtime"`: whether it works with this Codex.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub realtime: Option<RealtimeCheck>,
     /// What to do, in order.
     pub advice: Vec<String>,
 }
@@ -58,12 +121,10 @@ pub struct Doctor {
 pub const INSTALL_CODEX: &str =
     "Install Codex: `npm install -g @openai/codex` (see https://developers.openai.com/codex), then run `portos agent setup` again";
 
-/// The version in `codex --version` output (`codex-cli 0.171.0`), and
-/// whether it is the patched build.
+/// The version in `codex --version` output (`codex-cli 0.171.0`).
 #[must_use]
-pub fn parse_version(output: &str) -> Option<(String, bool)> {
-    let word = output.split_whitespace().find(|w| w.chars().next().is_some_and(|c| c.is_ascii_digit()))?;
-    Some((word.to_owned(), word.ends_with("-portos")))
+pub fn parse_version(output: &str) -> Option<String> {
+    output.split_whitespace().find(|w| w.chars().next().is_some_and(|c| c.is_ascii_digit())).map(str::to_owned)
 }
 
 fn version_of(path: &Path) -> Option<String> {
@@ -84,14 +145,16 @@ fn on_path(names: &[&str]) -> Option<PathBuf> {
     std::env::split_paths(&path).flat_map(|dir| names.iter().map(move |n| dir.join(n))).find(|p| p.is_file())
 }
 
-/// Runs the checks. Runs `codex --version`, nothing else. A plugin
+/// Runs the checks. Runs `codex --version`, nothing else: whether
+/// `voice = "realtime"` works comes from the droid's last call. A plugin
 /// release that may not load makes the droid not ready.
 #[must_use]
 pub fn run(input: &DoctorInput) -> Doctor {
     let codex = find_codex(input.codex_path.as_deref(), input.beside.as_deref()).filter(|p| p.is_file()).map(|path| {
-        let parsed = version_of(&path).as_deref().and_then(parse_version);
-        CodexInfo { path, patched: parsed.as_ref().is_some_and(|p| p.1), version: parsed.map(|p| p.0) }
+        let version = version_of(&path).as_deref().and_then(parse_version);
+        CodexInfo { path, version }
     });
+    let realtime = input.realtime.then(|| realtime_check(input.data.as_deref(), codex.as_ref().map(|c| c.path.as_path())));
     let claude = on_path(if cfg!(windows) { &["claude.exe", "claude.cmd"] } else { &["claude"] });
     let mut advice = Vec::new();
     let refusal = input.plugin.as_ref().and_then(|p| p.refusal.clone());
@@ -106,13 +169,16 @@ pub fn run(input: &DoctorInput) -> Doctor {
     if let Some(why) = refusal {
         advice.push(format!("{why}; run `portos agent setup` to reinstall the bundled release"));
     }
+    if realtime.as_ref().is_some_and(|r| r.state == "refused") {
+        advice.push("This Codex refused `voice = \"realtime\"`: set `voice = \"live\"`, or install Echo's patched Codex".to_owned());
+    }
     if !input.instance {
         advice.push("Run `portos agent setup` to add the droid".to_owned());
     }
     if claude.is_none() {
         advice.push("Optional: install Claude Code (`claude`) so the droid can hand work to it".to_owned());
     }
-    Doctor { ready, codex, claude, instance: input.instance, plugin: input.plugin.clone(), advice }
+    Doctor { ready, codex, claude, instance: input.instance, plugin: input.plugin.clone(), realtime, advice }
 }
 
 #[cfg(test)]
@@ -120,16 +186,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn doctor_parses_patched_version() {
-        assert_eq!(parse_version("codex-cli 0.171.0\n"), Some(("0.171.0".into(), false)));
-        assert_eq!(parse_version("codex-cli 0.175.0-portos"), Some(("0.175.0-portos".into(), true)));
+    fn doctor_parses_the_version() {
+        assert_eq!(parse_version("codex-cli 0.171.0\n"), Some("0.171.0".into()));
         assert_eq!(parse_version("nothing here"), None);
+    }
+
+    #[test]
+    fn realtime_is_judged_by_the_last_call_with_this_codex() {
+        let dir = tempfile::tempdir().unwrap();
+        let codex = dir.path().join("codex");
+        std::fs::write(&codex, "a codex").unwrap();
+        let data = Some(dir.path());
+        assert_eq!(realtime_check(data, Some(&codex)).state, "unknown");
+        record_realtime(dir.path(), &codex, Some("AVAS realtime calls require realtime v1 or v3".into()));
+        let check = realtime_check(data, Some(&codex));
+        assert_eq!((check.state.as_str(), check.refusal.as_deref()), ("refused", Some("AVAS realtime calls require realtime v1 or v3")));
+        record_realtime(dir.path(), &codex, None);
+        assert_eq!(realtime_check(data, Some(&codex)), RealtimeCheck { state: "works".into(), refusal: None });
+        // Another Codex in its place: not judged by the old one's call.
+        std::fs::write(&codex, "another codex, longer").unwrap();
+        assert_eq!(realtime_check(data, Some(&codex)).state, "unknown");
     }
 
     #[test]
     fn missing_codex_advises_install() {
         let dir = tempfile::tempdir().unwrap();
-        let d = run(&DoctorInput { codex_path: Some(dir.path().join("none")), beside: None, instance: false, plugin: None });
+        let d = run(&DoctorInput {
+            codex_path: Some(dir.path().join("none")),
+            beside: None,
+            instance: false,
+            plugin: None,
+            realtime: false,
+            data: None,
+        });
         assert!(!d.ready);
         assert_eq!(d.codex, None);
         assert_eq!(d.advice[0], INSTALL_CODEX);
@@ -138,7 +227,7 @@ mod tests {
     #[test]
     fn a_refused_plugin_is_not_ready_and_says_why() {
         let plugin = PluginCheck { version: "0.1.0".into(), trust: "refused".into(), refusal: Some("plugin agent is unsigned".into()) };
-        let d = run(&DoctorInput { codex_path: None, beside: None, instance: true, plugin: Some(plugin) });
+        let d = run(&DoctorInput { codex_path: None, beside: None, instance: true, plugin: Some(plugin), realtime: false, data: None });
         assert!(!d.ready);
         assert!(d.advice.iter().any(|a| a.starts_with("plugin agent is unsigned; run `portos agent setup`")), "{:?}", d.advice);
     }

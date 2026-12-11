@@ -32,6 +32,10 @@
 //!   speaks (the fake Codex calls the tool mid-reply) plays with the voice:
 //!   the subtitles, the speaking flag and the voice's bounce of the eyes go
 //!   on as without it.
+//! - Gestures the droid says it makes (the worker's word map): on either
+//!   voice, a call whose transcript asks for a wave and a nod, and whose
+//!   droid answers without refusing, plays both on the page, in order, with
+//!   no `gesture` tool call.
 //!
 //! With no browser, the tests fail in CI (`CI` set) and are skipped
 //! elsewhere. Needs `cargo build --workspace` first.
@@ -590,6 +594,14 @@ fn voice_call_with(
     let starts = std::fs::read_to_string(codex.join("realtime.jsonl")).unwrap_or_default();
     let starts = starts.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
     let received = std::fs::read_to_string(codex.join(realtime::RECEIVED_FILE)).unwrap_or_default().lines().map(str::to_owned).collect();
+    // A call on the Realtime API that Codex answered is what the doctor
+    // tells of `voice = "realtime"`; GPT-Live's calls tell nothing.
+    let evidence = th.home.instance_data_dir("agent").join(portos_agent::doctor::REALTIME_EVIDENCE);
+    let evidence: Option<Value> = std::fs::read_to_string(&evidence).ok().and_then(|t| serde_json::from_str(&t).ok());
+    match voice {
+        Voice::Realtime => assert_eq!(evidence.as_ref().map(|e| &e["works"]), Some(&Value::Bool(true)), "{evidence:?}"),
+        Voice::Live => assert_eq!(evidence, None),
+    }
     drop(page);
     drop(browser);
     Some(Seen { probe, received, text_reply, camera, threads, gestures, gesture_answers, starts })
@@ -936,6 +948,42 @@ fn jpeg_size(b: &[u8]) -> Option<(u16, u16)> {
         i += 2 + len;
     }
     None
+}
+
+/// The call's transcript the fake Codex passes on: the user asks for a
+/// wave, the droid greets them (it never says "wave"), then the user asks
+/// for a nod and the droid says it nods.
+const ASKED_TO_WAVE_AND_NOD: &str = "user: Can you wave at me?
+assistant: Hi there! How are you doing?
+user: Nod if you agree.
+assistant: Sure, nodding along.
+";
+
+/// The droid's words played a wave, then a nod, on the page; the brain's
+/// `gesture` tool was never called.
+fn check_gestures_said(seen: &Seen) {
+    let g = &seen.gestures;
+    assert!(seen.gesture_answers.is_empty(), "the gesture tool was called: {:?}", seen.gesture_answers);
+    let played: Vec<&str> = g["played"].as_array().unwrap().iter().filter_map(|p| p["name"].as_str()).collect();
+    assert_eq!(played, ["wave", "nod"], "{g}");
+}
+
+#[test]
+fn realtime_gestures_the_droid_says_it_makes() {
+    let test = "realtime_gestures_the_droid_says_it_makes";
+    let files = [("fake-transcript-in-call", ASKED_TO_WAVE_AND_NOD)];
+    let Some(seen) = voice_call_with(test, Voice::Realtime, false, false, "", "", &files) else { return };
+    check_gestures_said(&seen);
+    check_subtitles_and_barge_in(&seen.probe, Voice::Realtime);
+}
+
+#[test]
+fn live_gestures_the_droid_says_it_makes() {
+    let test = "live_gestures_the_droid_says_it_makes";
+    let files = [("fake-transcript-in-call", ASKED_TO_WAVE_AND_NOD)];
+    let Some(seen) = voice_call_with(test, Voice::Live, false, false, "", "", &files) else { return };
+    check_gestures_said(&seen);
+    check_subtitles_and_barge_in(&seen.probe, Voice::Live);
 }
 
 /// The gesture the brain showed mid-reply played while the droid spoke, on

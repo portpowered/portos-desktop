@@ -12,6 +12,7 @@ pub mod doctor;
 pub mod gestures;
 pub mod machine;
 pub mod plugin;
+pub mod said;
 pub mod settings;
 pub mod surface;
 pub mod vrm;

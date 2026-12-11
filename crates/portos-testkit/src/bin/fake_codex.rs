@@ -2,6 +2,7 @@
 //! for the agent plugin's tests. It speaks the subset the droid uses, over
 //! newline-delimited JSON without the `"jsonrpc"` member, as Codex does:
 //!
+//! - `--version` prints `codex-cli 0.0.0-portos`.
 //! - `initialize`, `account/read`, `account/login/start` (device code;
 //!   signed out while `CODEX_HOME/fake-signed-out` exists, which the sign-in
 //!   removes; with `CODEX_HOME/fake-login-early` the sign-in's completion is
@@ -37,6 +38,14 @@
 //!   realtime start with a real offer also calls the `gesture` tool with
 //!   that name [`realtime::script::GESTURE_MS`] into the call's script
 //!   (see [`FakePeer::opened`]): while the droid is speaking.
+//! - With `CODEX_HOME/fake-transcript-in-call` (lines of `user: words` or
+//!   `assistant: words`), a realtime start with a real offer also passes
+//!   that transcript on, [`realtime::script::GESTURE_MS`] into the call's
+//!   script: each line word by word (`thread/realtime/transcript/delta`),
+//!   then whole (`.../done`), as Codex passes on what is said on the call.
+//! - With `CODEX_HOME/fake-stock`, a realtime start on the Realtime API
+//!   (`version` `v2`) is refused as the stock Codex refuses it: started,
+//!   then `thread/realtime/error` with its message about AVAS.
 //! - With `CODEX_HOME/fake-call-delay-ms` (holding a number), a realtime
 //!   start's SDP answer comes that many milliseconds late, as from a slow
 //!   network.
@@ -47,8 +56,8 @@
 //!   offer is answered with the SDP `v=0 fake-answer`. `thread/realtime/stop`
 //!   hangs the peer up.
 //!
-//! Run as `portos-fake-codex app-server`; `--version` prints a patched
-//! (`-portos`) version.
+//! Run as `portos-fake-codex app-server`; `--version` prints
+//! `codex-cli 0.0.0-portos`.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -273,6 +282,35 @@ fn gesture_in_call(opened: std::sync::Arc<std::sync::OnceLock<std::time::Instant
     });
 }
 
+/// Passes `lines` (`role: words`) on as the call's transcript,
+/// [`realtime::script::GESTURE_MS`] into the call's script, from its own
+/// thread, as [`gesture_in_call`] does.
+fn transcript_in_call(opened: std::sync::Arc<std::sync::OnceLock<std::time::Instant>>, thread: Value, lines: String) {
+    std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let at = loop {
+            if let Some(opened) = opened.get() {
+                break *opened + std::time::Duration::from_millis(realtime::script::GESTURE_MS);
+            }
+            if std::time::Instant::now() > deadline {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        std::thread::sleep(at.saturating_duration_since(std::time::Instant::now()));
+        let mut out = std::io::stdout();
+        for line in lines.lines() {
+            let Some((role, words)) = line.split_once(": ") else { continue };
+            for delta in words.split_inclusive(' ') {
+                let params = json!({"threadId": thread, "role": role, "delta": delta});
+                send(&mut out, &json!({"method": "thread/realtime/transcript/delta", "params": params}));
+            }
+            let params = json!({"threadId": thread, "role": role, "text": words});
+            send(&mut out, &json!({"method": "thread/realtime/transcript/done", "params": params}));
+        }
+    });
+}
+
 #[allow(clippy::too_many_lines)] // one scripted Codex, read top to bottom
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("--version") {
@@ -449,6 +487,12 @@ fn main() {
                 });
                 append(&home, "realtime.jsonl", &start.to_string());
                 send(&mut out, &json!({"id": id, "result": {}}));
+                if params["version"] == "v2" && home.join("fake-stock").exists() {
+                    send(&mut out, &json!({"method": "thread/realtime/started", "params": {"threadId": thread}}));
+                    let message = "invalid request: AVAS realtime calls require realtime v1 or v3";
+                    send(&mut out, &json!({"method": "thread/realtime/error", "params": {"threadId": thread, "message": message}}));
+                    continue;
+                }
                 // One call at a time: a new one hangs the last up.
                 _peer = None;
                 // A slow answer: before the peer exists, whose ICE would
@@ -463,6 +507,9 @@ fn main() {
                     let ask = format!("gesture-{asked}");
                     gestures.insert(ask.clone(), (name.trim().to_owned(), None));
                     gesture_in_call(peer.opened(), ask, thread.clone(), name.trim().to_owned());
+                }
+                if let (Some(peer), Ok(lines)) = (&call, std::fs::read_to_string(home.join("fake-transcript-in-call"))) {
+                    transcript_in_call(peer.opened(), thread.clone(), lines);
                 }
                 _peer = call;
                 send(&mut out, &json!({"method": "thread/realtime/sdp", "params": {"threadId": thread, "sdp": sdp}}));
