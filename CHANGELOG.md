@@ -6,11 +6,22 @@ Each release also calls out every change to permissions, data retention, network
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-11
+
 ### Changed
 
 - **The droid's Codex client now comes from the shared portos-rs `portos-codex` crate.** The agent plugin starts `codex app-server` and makes its calls (sign-in, threads, turns, voice calls) through the same client as Echo, instead of a copy of its own. It is a git dependency pinned to a portos-rs commit.
 - **Hanging up stops the droid's text request.** Ending the voice call or the session while the droid works on a text request now interrupts that turn (`TURN_CANCELLED`) instead of letting it run on; a hang-up mid-turn ends the session. When Codex refuses a request, the error is `CODEX_REFUSED` with Codex's own message.
 - **The droid comes forward for other agents.** When another agent starts a session (`assistant-session/start-session`, for example from a Claude Code Stop hook saying "your code just finished"), the droid's window comes to the front and the reply is said aloud with the computer's own speech voice (shown only with `voice = "off"`). Sessions you start by voice or a click are unchanged.
+
+### Upgrade notes
+
+- **From 0.2.0:** `portos update` replaces the agent plugin's files. An installed droid picks them up after `portos plugin install --from <the release's plugins/agent>`, as with any bundled plugin; its configuration and Codex home are unchanged.
+- Nothing in configuration, data or the local API changes. Two new error reasons may appear from the droid: `TURN_CANCELLED` (a hang-up stopped a text request) and `CODEX_REFUSED` (Codex refused it).
+
+### Security and privacy
+
+- **Another agent can now make the droid speak and come to the front.** A session started with `assistant-session/start-session`, by any local client allowed to control the droid (for example through `portos mcp`), brings its window forward and says the reply with the computer's own speech voice. Nothing new is sent off the computer: the speech is made locally, and the reply comes from the same Codex as before.
 
 ## [0.2.0] - 2026-12-10
 
