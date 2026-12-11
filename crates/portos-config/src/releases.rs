@@ -7,11 +7,12 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use crate::{Home, SignatureStatus, Trust, read_plugin};
+use crate::{Home, InstalledPlugin, SignatureStatus, Trust, TrustState, read_plugin};
 
 /// Every release under `plugins/`, checked against the home's trusted
-/// keys: `{id, version, name, signature, key, path}`, or `{id, version,
-/// error, path}` for one that does not load. Directories left by an
+/// keys and the plugins bundled with this executable: `{id, version, name,
+/// signature, key, trust, path}`, or `{id, version, error, path}` for one
+/// that does not load. `trust` is a [`TrustState`] label. Directories left by an
 /// interrupted install or removal (names starting with `.`) are skipped.
 #[must_use]
 pub fn installed_plugins(home: &Home) -> Vec<Value> {
@@ -35,6 +36,7 @@ pub fn installed_plugins(home: &Home) -> Vec<Value> {
                         "name": p.manifest.plugin.name,
                         "signature": signature,
                         "key": key,
+                        "trust": trust.state(&p).label(),
                         "path": p.dir.display().to_string(),
                     })
                 }
@@ -133,6 +135,8 @@ pub struct InstalledRelease {
     pub version: String,
     pub path: PathBuf,
     pub signature: SignatureStatus,
+    /// Whether instances may use it, with this home's `[plugins]` settings.
+    pub trust: TrustState,
 }
 
 /// Copies the plugin release in `from` (a directory holding
@@ -186,7 +190,9 @@ pub fn install_plugin(home: &Home, from: &Path, force: bool) -> Result<Installed
     }
     std::fs::rename(&staging, &dest).map_err(io(&dest))?;
     let _ = std::fs::remove_dir_all(&replaced);
-    Ok(InstalledRelease { id, version, path: dest, signature: copied.signature })
+    let copied = InstalledPlugin { dir: dest.clone(), ..copied };
+    let trust = trust.state(&copied);
+    Ok(InstalledRelease { id, version, path: dest, signature: copied.signature, trust })
 }
 
 /// Copies a release tree. Symbolic links are skipped: a plugin release is

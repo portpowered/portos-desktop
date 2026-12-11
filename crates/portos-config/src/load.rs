@@ -59,6 +59,10 @@ pub struct InstalledPlugin {
     pub executable: PathBuf,
     /// Result of checking `plugin.sig` against the trusted keys.
     pub signature: SignatureStatus,
+    /// Accepted because its files are the bundled copy beside the running
+    /// `portos` ([`TrustState::Bundled`]). Set when an instance loads it;
+    /// [`read_plugin`] leaves it `false`.
+    pub bundled: bool,
 }
 
 impl InstalledPlugin {
@@ -67,16 +71,27 @@ impl InstalledPlugin {
     /// was loaded. A restart long after loading otherwise runs whatever is on
     /// disk now. Without `[artifacts]` or a signature there is nothing to
     /// compare beyond the manifest.
-    pub fn reverify(&self, trusted_keys: &[ed25519_dalek::VerifyingKey]) -> Result<(), String> {
+    ///
+    /// A release accepted as bundled must still match the bundled copy: an
+    /// unsigned release has no signature to catch a changed file.
+    pub fn reverify(&self, trust: &Trust) -> Result<(), String> {
         let changed = |why: &str| {
             format!(
                 "plugin {} {} changed on disk since it was loaded ({why}); reinstall it, then run `portos config apply`",
                 self.manifest.plugin.id, self.manifest.plugin.version
             )
         };
-        match read_plugin(&self.dir, trusted_keys) {
-            Ok(fresh) if &fresh == self => Ok(()),
-            Ok(_) => Err(changed("manifest or signature differs")),
+        match read_plugin(&self.dir, &trust.keys) {
+            Ok(mut fresh) => {
+                fresh.bundled = self.bundled;
+                if &fresh != self {
+                    Err(changed("manifest or signature differs"))
+                } else if self.bundled && !trust.bundles(&fresh) {
+                    Err(changed("its files no longer match the copy bundled with portos"))
+                } else {
+                    Ok(())
+                }
+            }
             Err(e) => Err(changed(&e)),
         }
     }
@@ -93,10 +108,71 @@ impl InstalledPlugin {
 pub struct Trust {
     pub keys: Vec<ed25519_dalek::VerifyingKey>,
     pub allow_unsigned: bool,
+    /// Where the plugins bundled with the running `portos` are
+    /// ([`bundled_plugin_dirs`]). A release whose files are the same as the
+    /// bundled copy of its plugin is trusted like the binary itself.
+    pub bundled: Vec<PathBuf>,
+}
+
+/// Why a plugin release may load, or that it may not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrustState {
+    /// Signed by a key in `[plugins] trusted_keys`.
+    TrustedKey,
+    /// The same files as the copy bundled with the running `portos`.
+    Bundled,
+    /// Neither, but `[plugins] allow_unsigned = true`.
+    AllowUnsigned,
+    /// Neither, and unsigned plugins are not allowed.
+    Refused,
+}
+
+impl TrustState {
+    /// `trusted-key`, `bundled`, `allow-unsigned` or `refused`.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            TrustState::TrustedKey => "trusted-key",
+            TrustState::Bundled => "bundled",
+            TrustState::AllowUnsigned => "allow-unsigned",
+            TrustState::Refused => "refused",
+        }
+    }
+}
+
+/// Where plugins bundled with the running executable may be: `plugins`
+/// beside it (the Windows archive and MSI), or `../lib/portos/plugins` (the
+/// macOS and Debian packages put `portos` in a `bin` folder). Only folders
+/// that exist are returned.
+#[must_use]
+pub fn bundled_plugin_dirs() -> Vec<PathBuf> {
+    std::env::current_exe().ok().map_or_default(|exe| bundled_plugin_dirs_beside(&exe))
+}
+
+/// [`bundled_plugin_dirs`] for the executable `exe`.
+#[must_use]
+pub fn bundled_plugin_dirs_beside(exe: &Path) -> Vec<PathBuf> {
+    let Some(dir) = exe.parent() else { return Vec::new() };
+    [dir.join("plugins"), dir.join("..").join("lib").join("portos").join("plugins")].into_iter().filter(|d| d.is_dir()).collect()
+}
+
+/// The release of plugin `id` bundled with the running executable: the
+/// folder holding its `plugin.toml`.
+#[must_use]
+pub fn bundled_plugin(id: &str) -> Option<PathBuf> {
+    find_bundled(&bundled_plugin_dirs(), id)
+}
+
+fn find_bundled(dirs: &[PathBuf], id: &str) -> Option<PathBuf> {
+    if validate_name("plugin id", id).is_err() {
+        return None;
+    }
+    dirs.iter().map(|d| d.join(id)).find(|p| p.join("plugin.toml").is_file())
 }
 
 impl Trust {
-    /// From `[plugins]`; invalid keys are returned as messages.
+    /// From `[plugins]`, with the plugins bundled with the running
+    /// executable; invalid keys are returned as messages.
     pub fn from_config(config: &PortosConfig) -> Result<Self, Vec<String>> {
         let mut keys = Vec::new();
         let mut errors = Vec::new();
@@ -106,35 +182,68 @@ impl Trust {
                 Err(e) => errors.push(format!("[plugins] trusted_keys[{i}]: {e}")),
             }
         }
-        if errors.is_empty() { Ok(Self { keys, allow_unsigned: config.plugins.allow_unsigned }) } else { Err(errors) }
+        if errors.is_empty() {
+            Ok(Self { keys, allow_unsigned: config.plugins.allow_unsigned, bundled: bundled_plugin_dirs() })
+        } else {
+            Err(errors)
+        }
+    }
+
+    /// Whether `plugin`'s files are the bundled copy of its plugin: every
+    /// file and its SHA-256 the same (the statement a signature covers), so
+    /// a different release cannot borrow a bundled plugin's id.
+    #[must_use]
+    pub fn bundles(&self, plugin: &InstalledPlugin) -> bool {
+        let Some(copy) = find_bundled(&self.bundled, &plugin.manifest.plugin.id) else { return false };
+        match (signing::statement(&copy), signing::statement(&plugin.dir)) {
+            (Ok(bundled), Ok(installed)) => bundled == installed,
+            _ => false,
+        }
+    }
+
+    /// Why `plugin` may load, or that it may not. A bundled release is
+    /// reported as bundled even when unsigned plugins are allowed.
+    #[must_use]
+    pub fn state(&self, plugin: &InstalledPlugin) -> TrustState {
+        if plugin.trusted() {
+            TrustState::TrustedKey
+        } else if self.bundles(plugin) {
+            TrustState::Bundled
+        } else if self.allow_unsigned {
+            TrustState::AllowUnsigned
+        } else {
+            TrustState::Refused
+        }
     }
 
     /// Why `plugin` may not load, if it may not.
     #[must_use]
     pub fn refusal(&self, plugin: &InstalledPlugin) -> Option<String> {
-        if plugin.trusted() || self.allow_unsigned {
-            return None;
-        }
-        let why = match &plugin.signature {
-            SignatureStatus::UntrustedKey { key } => format!("is signed by {key}, which is not in `[plugins] trusted_keys`"),
-            _ => "is unsigned".to_owned(),
-        };
-        Some(format!(
-            "plugin {} {why}. Add its key to `[plugins] trusted_keys`, or set `[plugins] allow_unsigned = true` to load development plugins",
-            plugin.manifest.plugin.id
-        ))
+        (self.state(plugin) == TrustState::Refused).then(|| refusal_message(plugin))
     }
 
     /// Best effort for commands that only inspect plugins: the home's
-    /// `portos.toml` if it parses, otherwise no trusted keys.
+    /// `portos.toml` if it parses, otherwise no trusted keys. The bundled
+    /// plugins count either way.
     #[must_use]
     pub fn of_home(home: &Home) -> Self {
         std::fs::read_to_string(home.config_file())
             .ok()
             .and_then(|t| toml::from_str::<PortosConfig>(&t).ok())
             .and_then(|c| Self::from_config(&c).ok())
-            .unwrap_or_default()
+            .unwrap_or_else(|| Self { bundled: bundled_plugin_dirs(), ..Self::default() })
     }
+}
+
+fn refusal_message(plugin: &InstalledPlugin) -> String {
+    let why = match &plugin.signature {
+        SignatureStatus::UntrustedKey { key } => format!("is signed by {key}, which is not in `[plugins] trusted_keys`"),
+        _ => "is unsigned".to_owned(),
+    };
+    format!(
+        "plugin {} {why}, and is not the copy bundled with this portos. Add its key to `[plugins] trusted_keys`, or set `[plugins] allow_unsigned = true` to load development plugins",
+        plugin.manifest.plugin.id
+    )
 }
 
 /// Loads `portos.toml` alone, for commands that do not need the instances.
@@ -369,7 +478,7 @@ fn instance_from_text(
         return None;
     }
     let plugin_dir = home.plugin_dir(&spec.instance.plugin, &spec.instance.version);
-    let plugin = match read_plugin(&plugin_dir, &trust.keys) {
+    let mut plugin = match read_plugin(&plugin_dir, &trust.keys) {
         Ok(p) => p,
         Err(e) => {
             issues.push(file, format!("plugin {}@{}: {e}", spec.instance.plugin, spec.instance.version));
@@ -390,9 +499,12 @@ fn instance_from_text(
         );
         return None;
     }
-    if let Some(problem) = trust.refusal(&plugin) {
-        issues.push(file, problem);
-        return None;
+    match trust.state(&plugin) {
+        TrustState::Refused => {
+            issues.push(file, refusal_message(&plugin));
+            return None;
+        }
+        state => plugin.bundled = state == TrustState::Bundled,
     }
     let config = match serde_json::to_value(&spec.config) {
         Ok(v) => v,
@@ -501,7 +613,7 @@ pub fn read_plugin(dir: &Path, trusted_keys: &[ed25519_dalek::VerifyingKey]) -> 
         }
     }
     let signature = signing::verify(dir, trusted_keys)?;
-    Ok(InstalledPlugin { dir: dir.to_path_buf(), manifest, executable, signature })
+    Ok(InstalledPlugin { dir: dir.to_path_buf(), manifest, executable, signature, bundled: false })
 }
 
 /// `"3.12"` → `(3, 12)`.

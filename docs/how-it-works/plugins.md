@@ -32,7 +32,7 @@ The [configuration reference](../reference/config.md) lists every instance and m
 
 To start an instance, the runtime:
 
-1. Checks the plugin release on disk again: its manifest, artifact digests and signature must be what was loaded (see [trust](#trust-and-signatures)).
+1. Checks the plugin release on disk again: its manifest, artifact digests and signature must be what was loaded, and a release loaded as bundled must still match the bundled copy (see [trust](#trust-and-signatures)).
 2. Creates the data directory and starts the worker with private stdin, stdout and stderr pipes.
 3. Sends `initialize`, then `initialized`, `instance/start` with the instance's settings, and `routes/enumerate`. Each must answer within the manifest's `execution.startup_timeout_ms` (30 seconds by default).
 4. Marks the instance `ready` and lists its routes.
@@ -111,7 +111,7 @@ A worker that fails while starting (its release changed on disk, the handshake f
 
 ## Trust and signatures
 
-The runtime loads a release only if it is signed by a key in `[plugins] trusted_keys`, or if `[plugins] allow_unsigned = true`. A signature that does not match the files is always refused. Paths in the manifest must stay inside the release directory, and every file listed under `[artifacts]` must match its SHA-256.
+The runtime loads a release only if it is signed by a key in `[plugins] trusted_keys`, if it is bundled with the running `portos` (its files, by SHA-256, are the same as the copy in the `plugins` folder beside the binary or in `../lib/portos/plugins`), or if `[plugins] allow_unsigned = true`. A bundled plugin is trusted like the binary: whoever can change one can change the other. Comparing every file, not the id, means another release cannot borrow a bundled plugin's id. A signature that does not match the files is always refused. Paths in the manifest must stay inside the release directory, and every file listed under `[artifacts]` must match its SHA-256.
 
 Trust is checked when the configuration is loaded, so `portos config validate` reports an untrusted plugin, and again right before each worker starts, including restarts. If a release changed on disk since it was loaded, the instance stays `degraded` until you reinstall the plugin and run `portos config apply`; workers already running are not stopped.
 

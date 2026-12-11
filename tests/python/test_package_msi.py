@@ -12,9 +12,12 @@ Installing it (I14, test plan §8 Windows checks) runs only where
 PORTOS_MSI_INSTALL_TEST=1 and PORTOS_MSI (the release MSI) are set: the
 release workflow's Windows runner. It installs silently (`/qn LAUNCH=0`)
 for the runner's user and checks the files, the Start-menu shortcut, the
-user PATH and start at sign-in; runs the installed `portos-tray --check`
-in a test home; turns start at sign-in off and upgrades, which keeps it
-off; turns it on and uninstalls, and checks that everything is gone.
+user PATH and start at sign-in; installs the bundled droid plugin into a
+test home with `portos init`'s settings (no `allow_unsigned`), and runs
+the installed `portos-tray --check` there, which must report the droid
+ready (a fake Codex from the same release build stands in for Codex);
+turns start at sign-in off and upgrades, which keeps it off; turns it on
+and uninstalls, and checks that everything is gone.
 Never set PORTOS_MSI_INSTALL_TEST on a machine whose Port OS you use.
 """
 
@@ -305,20 +308,44 @@ class InstallTests(unittest.TestCase):
         self.assertTrue(self.shortcut.is_file(), self.shortcut)
         self.assertIn(str(self.folder).lower(), (reg_query(r"HKCU\Environment", "Path") or "").lower())
 
+    def portos_json(self, home, *args):
+        result = subprocess.run(
+            [str(self.folder / "portos.exe"), "--home", str(home), "--json", *args],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            stdin=subprocess.DEVNULL,
+        )
+        self.assertEqual(result.returncode, 0, f"{args}: {result.stdout}{result.stderr}")
+        return json.loads(result.stdout)
+
     def check_the_tray_starts_port_os(self):
-        """`portos-tray --check` in a test home: it starts the daemon (with
-        portosw) and returns with its output captured, though the daemon
-        keeps running."""
+        """`portos-tray --check` in a test home with `portos init`'s
+        settings: it starts the daemon (with portosw), the bundled droid
+        loads without `allow_unsigned`, and the tray returns with its output
+        captured, though the daemon keeps running. The droid has no window
+        and a fake Codex (`portos-fake-codex` from the release build)."""
         home = self.tmp / "home"
         self.addCleanup(self.stop_daemon, home)
+        installed = self.portos_json(home, "plugin", "install", "--from", str(self.folder / "plugins" / "agent"))
+        self.assertEqual((installed["signature"], installed["trust"]), ("unsigned", "bundled"), installed)
+        self.assertIn("allow_unsigned = false", (home / "config" / "portos.toml").read_text(encoding="utf-8"))
+        codex = Path(os.environ.get("CARGO_TARGET_DIR", package_msi.REPO / "target")) / "release" / "portos-fake-codex.exe"
+        self.assertTrue(codex.is_file(), f"{codex}: build the release workspace first")
+        (home / "config" / "instances.d" / "agent.toml").write_text(
+            "schema_version = 1\n[instance]\nid = \"agent\"\nplugin = \"agent\"\n"
+            f"version = {json.dumps(installed['version'])}\n[config]\n"
+            'avatar = "none"\nvoice = "off"\nwake_engine = "off"\n'
+            f"codex_path = {json.dumps(str(codex))}\nportos_path = {json.dumps(str(self.folder / 'portos.exe'))}\n",
+            encoding="utf-8",
+        )
         result = self.tray("--check", home=home)
-        self.assertIn(result.returncode, (0, 1), result.stderr)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         report = json.loads(result.stdout)
         self.assertEqual(report["daemon"], "started", report)
-        # The droid needs Codex and unsigned plugins allowed, which the
-        # runner does not have; a missing one is reported by reason.
-        if not report["ok"]:
-            self.assertIn(report["error"]["reason"], ("DROID_SETUP_FAILED", "DROID_UNREACHABLE"), report)
+        self.assertEqual(report["droid"]["status"], "ready", report)
+        listed = self.portos_json(home, "plugin", "list")["plugins"]
+        self.assertEqual([(p["id"], p["trust"]) for p in listed], [("agent", "bundled")], listed)
         self.assertTrue((home / "logs" / "daemon.log").is_file())
         self.assertEqual(self.status(home), 0, "the daemon runs")
         # The installer stops only the default home's daemon: stop this one

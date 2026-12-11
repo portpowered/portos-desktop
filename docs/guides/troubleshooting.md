@@ -89,9 +89,9 @@ An instance shown as `degraded` did not start, stopped and is not restarted, or 
 
 ### A plugin is refused as unsigned or untrusted
 
-The runtime loads a plugin only if it is signed by a key in `[plugins] trusted_keys`, or if `[plugins] allow_unsigned = true`. Otherwise the configuration is invalid (exit code 3), and the message says the plugin `is unsigned` or `is signed by` a key that is not trusted. `portos plugin list` shows each release as `trusted`, `untrusted` or `unsigned`.
+The runtime loads a plugin only if it is signed by a key in `[plugins] trusted_keys`, if its files are the same as the copy bundled with the running `portos`, or if `[plugins] allow_unsigned = true`. Otherwise the configuration is invalid (exit code 3), and the message says the plugin `is unsigned` or `is signed by` a key that is not trusted, `and is not the copy bundled with this portos`. `portos plugin list` shows each release's signature (`trusted`, `untrusted` or `unsigned`) and trust (`trusted-key`, `bundled`, `allow-unsigned` or `refused`).
 
-Trust the key the plugin was signed with, or, for a plugin you are developing, allow unsigned plugins. Both are described in [plugin signatures](cli.md#plugin-signatures). The computer-use plugin in the archive is unsigned until Port OS release keys exist.
+A bundled plugin (computer use, the RTC receiver, the droid) that is refused is a copy from another build, usually left from before an upgrade: install it again from the `plugins` folder beside `portos` (`portos plugin install --force --from <folder>/plugins/<id>`, or `portos agent setup` for the droid), then run `portos config apply`. For any other plugin, trust the key it was signed with, or, for a plugin you are developing, allow unsigned plugins. Both are described in [plugin signatures](cli.md#plugin-signatures).
 
 A signature that does not match the files is always refused, whatever the settings: a file was changed, added or removed after signing. Reinstall the plugin from its original release.
 

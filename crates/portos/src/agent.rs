@@ -2,8 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
-use portos_agent::doctor::{self, DoctorInput};
-use portos_config::{Home, read_plugin};
+use portos_agent::doctor::{self, DoctorInput, PluginCheck};
+use portos_config::{Home, Trust, TrustState, read_plugin};
 use serde_json::{Map, Value, json};
 
 use crate::AgentCmd;
@@ -86,19 +86,40 @@ async fn call(home: &Home, ne: bool, method: &str, params: Value, out: Out) -> R
     Ok(())
 }
 
-/// The bundled plugin: beside this executable (Windows archive and MSI),
-/// or in `../lib/portos` (the macOS package puts `portos` in `/usr/local/bin`).
-fn bundled_plugin() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let dir = exe.parent()?;
-    [dir.join("plugins").join(PLUGIN), dir.join("../lib/portos/plugins").join(PLUGIN)].into_iter().find(|p| p.join("plugin.toml").is_file())
-}
-
 fn doctor_for(home: &Home) -> doctor::Doctor {
     let config = current_config(home).ok().flatten();
     let codex_path = config.as_ref().and_then(|c| c.get("codex_path")).and_then(Value::as_str).map(PathBuf::from);
     let beside = installed_bin_dir(home);
-    doctor::run(&DoctorInput { codex_path, beside, instance: config.is_some() })
+    doctor::run(&DoctorInput { codex_path, beside, instance: config.is_some(), plugin: plugin_check(home) })
+}
+
+/// The release the instance names (the newest installed one before there is
+/// an instance), as the trust check sees it.
+fn plugin_check(home: &Home) -> Option<PluginCheck> {
+    let named = std::fs::read_to_string(instance_file(home))
+        .ok()
+        .and_then(|t| toml::from_str::<toml::Value>(&t).ok())
+        .and_then(|v| v.get("instance")?.get("version")?.as_str().map(str::to_owned));
+    let dir = match named {
+        Some(version) => home.plugin_dir(PLUGIN, &version),
+        None => installed_bin_dir(home)?.parent()?.to_owned(),
+    };
+    let trust = Trust::of_home(home);
+    let version = dir.file_name()?.to_string_lossy().into_owned();
+    Some(match read_plugin(&dir, &trust.keys) {
+        Ok(plugin) => {
+            let state = trust.state(&plugin);
+            let refusal = if state == TrustState::Refused { trust.refusal(&plugin) } else { None };
+            PluginCheck { version, trust: state.label().to_owned(), refusal }
+        }
+        Err(e) => PluginCheck { version, trust: TrustState::Refused.label().to_owned(), refusal: Some(format!("plugin {PLUGIN}: {e}")) },
+    })
+}
+
+/// Whether two plugin release folders hold the same files.
+fn same_release(a: &Path, b: &Path) -> bool {
+    use portos_config::signing::statement;
+    matches!((statement(a), statement(b)), (Ok(x), Ok(y)) if x == y)
 }
 
 /// The `bin` folder of the newest installed agent release.
@@ -125,6 +146,9 @@ fn print_doctor(d: &doctor::Doctor, out: Out) {
     }
     println!("Claude:  {}", d.claude.as_ref().map_or_else(|| "not found".to_owned(), |p| p.display().to_string()));
     println!("Droid:   {}", if d.instance { "set up" } else { "not set up" });
+    if let Some(p) = &d.plugin {
+        println!("Plugin:  agent {} ({})", p.version, p.trust);
+    }
     for a in &d.advice {
         println!("- {a}");
     }
@@ -141,12 +165,16 @@ async fn setup(
 ) -> Result<(), Failure> {
     home.init()?;
     let from = from
-        .or_else(bundled_plugin)
+        .or_else(|| portos_config::bundled_plugin(PLUGIN))
         .ok_or_else(|| Failure::new(exit::FAILURE, "the agent plugin is not bundled with this portos; pass --from <plugin dir>"))?;
     let plugin = read_plugin(&from, &[]).map_err(|e| Failure::new(exit::FAILURE, format!("{}: {e}", from.display())))?;
     let version = plugin.manifest.plugin.version.clone();
-    if force || !home.plugin_dir(PLUGIN, &version).join("plugin.toml").is_file() {
-        portos_config::install_plugin(home, &from, force).map_err(|e| Failure::new(exit::FAILURE, e.to_string()))?;
+    // A copy of the same version with other files (left by an earlier
+    // build, before an upgrade) is replaced: only the bundled files load
+    // without `allow_unsigned`.
+    let installed = home.plugin_dir(PLUGIN, &version);
+    if force || !installed.join("plugin.toml").is_file() || !same_release(&from, &installed) {
+        portos_config::install_plugin(home, &from, true).map_err(|e| Failure::new(exit::FAILURE, e.to_string()))?;
     }
     let portos = std::env::current_exe()?;
     let mut set = vec![("portos_path", json!(portos.display().to_string()))];

@@ -32,11 +32,19 @@ pub struct TestHome {
 impl TestHome {
     #[must_use]
     pub fn new() -> Self {
+        let th = Self::as_initialized();
+        let text = std::fs::read_to_string(th.home.config_file()).unwrap_or_else(|e| fail(&e));
+        std::fs::write(th.home.config_file(), text.replace("allow_unsigned = false", "allow_unsigned = true")).unwrap_or_else(|e| fail(&e));
+        th
+    }
+
+    /// A home exactly as `portos init` leaves it: unsigned plugins are not
+    /// allowed, as on a fresh installation.
+    #[must_use]
+    pub fn as_initialized() -> Self {
         let dir = tempfile::tempdir().unwrap_or_else(|e| fail(&e));
         let home = Home::new(dir.path().join("home"));
         home.init().unwrap_or_else(|e| fail(&e));
-        let text = std::fs::read_to_string(home.config_file()).unwrap_or_else(|e| fail(&e));
-        std::fs::write(home.config_file(), text.replace("allow_unsigned = false", "allow_unsigned = true")).unwrap_or_else(|e| fail(&e));
         Self { _dir: dir, home }
     }
 
