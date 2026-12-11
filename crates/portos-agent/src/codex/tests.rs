@@ -20,7 +20,7 @@ fn reason(e: &RpcError) -> Option<&str> {
 async fn start_without_codex_reports_error() {
     let home = tempfile::tempdir().unwrap();
     let (tx, _rx) = mpsc::channel(8);
-    let Err(e) = CodexBrain::start(&home.path().join("no-codex"), home.path(), tx, None, None).await else { panic!("started") };
+    let Err(e) = CodexBrain::start(&home.path().join("no-codex"), home.path(), tx, None, None, None).await else { panic!("started") };
     assert_eq!(e.code, error_codes::UNAVAILABLE);
     assert_eq!(reason(&e), Some("CODEX_NOT_FOUND"));
 }
@@ -29,7 +29,7 @@ async fn start_without_codex_reports_error() {
 async fn turn_returns_the_final_message() {
     let home = tempfile::tempdir().unwrap();
     let (tx, _rx) = mpsc::channel(8);
-    let brain = CodexBrain::start(&fake(), home.path(), tx, None, None).await.unwrap();
+    let brain = CodexBrain::start(&fake(), home.path(), tx, None, None, None).await.unwrap();
     assert!(brain.signed_in().await.unwrap());
     assert_eq!(brain.turn("hello there").await.unwrap(), "You said: hello there");
     assert_eq!(brain.turn("again").await.unwrap(), "You said: again");
@@ -43,7 +43,7 @@ async fn signed_out_codex_offers_a_device_code() {
     let home = tempfile::tempdir().unwrap();
     std::fs::write(home.path().join("fake-signed-out"), "").unwrap();
     let (tx, mut rx) = mpsc::channel(8);
-    let brain = CodexBrain::start(&fake(), home.path(), tx, None, None).await.unwrap();
+    let brain = CodexBrain::start(&fake(), home.path(), tx, None, None, None).await.unwrap();
     assert!(!brain.signed_in().await.unwrap());
     let login = brain.login().await.unwrap();
     assert_eq!(login, Login { url: "https://auth.example.test/device".into(), code: "FAKE-CODE".into() });
@@ -57,7 +57,7 @@ async fn signed_out_codex_offers_a_device_code() {
 async fn call_returns_the_sdp_answer_and_close_is_reported() {
     let home = tempfile::tempdir().unwrap();
     let (tx, mut rx) = mpsc::channel(8);
-    let brain = CodexBrain::start(&fake(), home.path(), tx, None, None).await.unwrap();
+    let brain = CodexBrain::start(&fake(), home.path(), tx, None, None, None).await.unwrap();
     assert_eq!(brain.call("v=0 offer", Voice::Live, None).await.unwrap(), "v=0 fake-answer");
     brain.end_call().await;
     let event = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.unwrap();
@@ -69,7 +69,7 @@ async fn call_returns_the_sdp_answer_and_close_is_reported() {
 async fn a_call_speaks_in_the_chosen_voice() {
     let home = tempfile::tempdir().unwrap();
     let (tx, _rx) = mpsc::channel(8);
-    let brain = CodexBrain::start(&fake(), home.path(), tx, None, None).await.unwrap();
+    let brain = CodexBrain::start(&fake(), home.path(), tx, None, None, None).await.unwrap();
     for (voice, speaker) in [
         (Voice::Live, None),
         (Voice::Live, Some("juniper")),
@@ -103,7 +103,7 @@ async fn logged(home: &Path, line: &str) {
 async fn hanging_up_stops_a_running_turn() {
     let home = tempfile::tempdir().unwrap();
     let (tx, mut rx) = mpsc::channel(8);
-    let brain = std::sync::Arc::new(CodexBrain::start(&fake(), home.path(), tx, None, None).await.unwrap());
+    let brain = std::sync::Arc::new(CodexBrain::start(&fake(), home.path(), tx, None, None, None).await.unwrap());
     assert_eq!(brain.call("v=0 offer", Voice::Live, None).await.unwrap(), "v=0 fake-answer");
     let turn = tokio::spawn({
         let brain = brain.clone();
@@ -127,7 +127,7 @@ async fn hanging_up_stops_a_running_turn() {
 async fn stopped_codex_is_reported() {
     let home = tempfile::tempdir().unwrap();
     let (tx, mut rx) = mpsc::channel(8);
-    let brain = CodexBrain::start(&fake(), home.path(), tx, None, None).await.unwrap();
+    let brain = CodexBrain::start(&fake(), home.path(), tx, None, None, None).await.unwrap();
     brain.turn("first").await.unwrap();
     brain.stop().await;
     let event = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.unwrap();
@@ -164,7 +164,7 @@ async fn avatar() -> crate::avatar::AvatarServer {
 async fn the_camera_tool_comes_only_with_a_camera() {
     let home = tempfile::tempdir().unwrap();
     let (tx, _rx) = mpsc::channel(8);
-    let brain = CodexBrain::start(&fake(), home.path(), tx, None, None).await.unwrap();
+    let brain = CodexBrain::start(&fake(), home.path(), tx, None, None, None).await.unwrap();
     brain.turn("hi").await.unwrap();
     brain.stop().await;
     assert_eq!(lines(home.path(), "threads.log", 1).await, ["thread-1 tools: none"]);
@@ -172,7 +172,7 @@ async fn the_camera_tool_comes_only_with_a_camera() {
     let home = tempfile::tempdir().unwrap();
     let (tx, _rx) = mpsc::channel(8);
     let server = avatar().await;
-    let brain = CodexBrain::start(&fake(), home.path(), tx, Some(server.camera()), None).await.unwrap();
+    let brain = CodexBrain::start(&fake(), home.path(), tx, Some(server.camera()), None, None).await.unwrap();
     brain.turn("hi").await.unwrap();
     brain.stop().await;
     assert_eq!(lines(home.path(), "threads.log", 1).await, ["thread-1 tools: camera"]);
@@ -183,7 +183,7 @@ async fn the_camera_answers_a_call_and_not_a_text_turn() {
     let home = tempfile::tempdir().unwrap();
     let (tx, _rx) = mpsc::channel(8);
     let server = avatar().await;
-    let brain = CodexBrain::start(&fake(), home.path(), tx, Some(server.camera()), None).await.unwrap();
+    let brain = CodexBrain::start(&fake(), home.path(), tx, Some(server.camera()), None, None).await.unwrap();
     // A text turn holds Codex's IO until it ends: the tool says so at once.
     assert_eq!(brain.turn("look").await.unwrap(), "camera: NO_CAMERA");
     // In a call the page is asked; with no page open, the error is typed.
@@ -249,7 +249,7 @@ async fn the_gesture_tool_plays_on_the_page_from_a_text_turn() {
     let home = tempfile::tempdir().unwrap();
     let (tx, _rx) = mpsc::channel(8);
     let server = avatar().await;
-    let brain = CodexBrain::start(&fake(), home.path(), tx, Some(server.camera()), Some(server.gestures())).await.unwrap();
+    let brain = CodexBrain::start(&fake(), home.path(), tx, Some(server.camera()), Some(server.gestures()), None).await.unwrap();
     // No page open: the error is typed, and Codex goes on.
     assert_eq!(brain.turn("gesture nod").await.unwrap(), "gesture: NO_AVATAR_PAGE");
     let mut page = Page::open(&server).await;
@@ -319,4 +319,35 @@ fn transcript_and_login_notes_become_events() {
     );
     assert_eq!(note(json!({"method": "thread/realtime/closed", "params": {"threadId": "t"}})), Some(BrainEvent::CallClosed));
     assert_eq!(note(json!({"method": "item/started", "params": {}})), None);
+}
+
+#[tokio::test]
+async fn the_surface_tools_draw_in_any_turn() {
+    let home = tempfile::tempdir().unwrap();
+    let (tx, _rx) = mpsc::channel(8);
+    let surfaces = Surfaces::new();
+    let brain = CodexBrain::start(&fake(), home.path(), tx, None, None, Some(surfaces.clone())).await.unwrap();
+    // A text turn holds the IO, and the tool still answers at once.
+    assert_eq!(brain.turn("show me the kitchen").await.unwrap(), "surface: Shown, sequence 1.");
+    let shown = surfaces.get(&Value::Null).unwrap();
+    assert_eq!(shown["surfaceId"], "kitchen");
+    assert_eq!(shown["dataModel"], json!({"light": {"status": "On"}}));
+    brain.stop().await;
+    assert_eq!(lines(home.path(), "threads.log", 1).await, ["thread-1 tools: show_surface,update_surface,close_surface"]);
+    assert_eq!(lines(home.path(), "surfaces.jsonl", 1).await, [r#"{"success":true,"text":"Shown, sequence 1."}"#]);
+}
+
+#[test]
+fn a_surface_tool_answers_the_typed_error() {
+    let surfaces = Surfaces::new();
+    let failed = surface_answer(
+        &surfaces,
+        "update_surface",
+        &json!({"surfaceId": "kitchen", "a2ui": [{"version": "1.0", "updateDataModel": {"surfaceId": "kitchen", "value": {}}}]}),
+    );
+    assert_eq!(failed["success"], false);
+    let error: Value = serde_json::from_str(failed["contentItems"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(error["data"]["reason"], "SURFACE_NOT_HELD");
+    let closed = surface_answer(&surfaces, "close_surface", &json!({"surfaceId": "kitchen"}));
+    assert_eq!(closed["success"], false);
 }

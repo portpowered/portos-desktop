@@ -623,7 +623,11 @@ fn no_video(seen: &Seen) {
 fn the_tool_saw(seen: &Seen) {
     let media = seen.probe["media"].as_array().unwrap();
     assert!(media.first().is_some_and(|c| c["video"].is_object() && c["audio"].is_object()), "{media:?}");
-    assert!(seen.threads.lines().all(|l| l.ends_with("tools: camera,gesture")), "threads: {}", seen.threads);
+    assert!(
+        seen.threads.lines().all(|l| l.ends_with("tools: show_surface,update_surface,close_surface,camera,gesture")),
+        "threads: {}",
+        seen.threads
+    );
     let first = &seen.camera[0];
     assert_eq!(first["success"], true, "{first}");
     assert_eq!(first["image"]["mime"], "image/jpeg", "{first}");
@@ -705,7 +709,11 @@ fn live_subtitles_barge_in_the_camera_tool_and_a_text_reply() {
 fn live_the_camera_tool_without_a_camera() {
     let Some(seen) = voice_call("live_the_camera_tool_without_a_camera", Voice::Live, true, false, NO_CAMERA, None) else { return };
     check_subtitles_and_barge_in(&seen.probe, Voice::Live);
-    assert!(seen.threads.lines().all(|l| l.ends_with("tools: camera,gesture")), "threads: {}", seen.threads);
+    assert!(
+        seen.threads.lines().all(|l| l.ends_with("tools: show_surface,update_surface,close_surface,camera,gesture")),
+        "threads: {}",
+        seen.threads
+    );
     assert_eq!(seen.camera[0], json!({"success": false, "image": null, "reason": "NO_CAMERA"}));
     assert!(camera_notes(&seen.messages()).is_empty(), "a camera note was sent with no camera");
     assert_eq!(gesture_notes(&seen.messages()).len(), 1, "notes: {:?}", notes(&seen.messages()));
@@ -734,7 +742,11 @@ fn jpeg_size(b: &[u8]) -> Option<(u16, u16)> {
 fn check_gesture_while_speaking(seen: &Seen, name: &str) {
     let g = &seen.gestures;
     assert_eq!(seen.gesture_answers, [json!({"name": name, "success": true, "reason": null})]);
-    assert!(seen.threads.lines().all(|l| l.ends_with("tools: gesture")), "threads: {}", seen.threads);
+    assert!(
+        seen.threads.lines().all(|l| l.ends_with("tools: show_surface,update_surface,close_surface,gesture")),
+        "threads: {}",
+        seen.threads
+    );
     let played = g["played"].as_array().unwrap();
     assert_eq!(played.len(), 1, "{g}");
     let at = played[0]["at"].as_f64().unwrap();

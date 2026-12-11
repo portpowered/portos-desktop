@@ -28,6 +28,11 @@
 //!   call. GPT-Live must hand each to the brain. It does not yet do so
 //!   reliably: in December 2026 it handed over the first request in two
 //!   runs of three and the second in none, saying "nodding now" instead.
+//! - `l3_real_codex_shows_a_card_and_its_button_works`: asked by text (no
+//!   call) to "show me a card with the kitchen light status and a button to
+//!   turn it off", the brain must draw a card with a button on the page
+//!   (its `show_surface` tool); a click on the button must turn the light
+//!   off (the click comes back to the brain as a turn).
 //!
 //! Needs: `codex` on `PATH` (or `PORTOS_L3_CODEX_PATH`), signed in
 //! (`~/.codex/auth.json`, copied into the test's own Codex home only), and
@@ -952,4 +957,79 @@ fn explain(h: &Path) -> String {
         tail("daemon.log", |l| l.contains("agent") || l.contains("codex")),
         tail("browser.log", |l| l.contains("CONSOLE") || l.contains("ERROR")),
     )
+}
+
+const CARD_ASK: &str = "Show me a card with the kitchen light status and a button to turn it off.";
+
+/// The surface tools the brain called, from the daemon's log (names only).
+fn surface_calls(h: &Path) -> Vec<String> {
+    let log = std::fs::read_to_string(h.join("daemon.log")).unwrap_or_default();
+    log.lines()
+        .filter_map(|l| l.split_once("codex note: ")?.1.split_whitespace().next())
+        .filter(|n| n.ends_with("_surface"))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn l3_real_codex_shows_a_card_and_its_button_works() {
+    if !enabled() {
+        return;
+    }
+    let started = Instant::now();
+    // Text only: no call, so no realtime voice is used.
+    let droid = droid("off", false);
+    let h = droid.path();
+    let exe = browser::find().expect("no Chrome or Edge; set PORTOS_TEST_BROWSER");
+    let browser = Browser::launch(&exe, &h.join("browser-profile"), &h.join("browser.log"), &[]);
+    let mut page = browser.page();
+    page.open_with("", &droid.url()).unwrap();
+
+    let ask = json!({"initialText": CARD_ASK}).to_string();
+    let o = run(h, &["--no-ephemeral", "devices", "control", "agent/assistant", "assistant-session", "start-session", "--body", &ask]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+
+    // The card shows, with a button.
+    let buttons = "Array.from(document.querySelectorAll('#a2ui:not([hidden]) .a2ui-body button')).map((b) => b.textContent)";
+    let deadline = Instant::now() + Duration::from_secs(180);
+    let labels = loop {
+        if let Ok(v) = page.eval(buttons)
+            && v.as_array().is_some_and(|b| !b.is_empty())
+        {
+            break v;
+        }
+        assert!(Instant::now() < deadline, "no card with a button; surface tools {:?}; {}", surface_calls(h), explain(h));
+        std::thread::sleep(Duration::from_millis(500));
+    };
+    let shown = started.elapsed();
+    let text = page.eval("document.querySelector('#a2ui .a2ui-body').textContent").unwrap();
+    eprintln!("the card: {text}; its buttons: {labels}");
+    let o = run(h, &["--no-ephemeral", "--json", "devices", "control", "agent/assistant", "generative-ui", "get-surface", "--body", "{}"]);
+    let got: Value = serde_json::from_slice(&o.stdout).unwrap();
+    let components = got["response"]["body"]["components"].as_array().cloned().unwrap_or_default();
+    assert!(components.iter().any(|c| c["component"] == "Button"), "{got}");
+    assert_eq!(light(h), "power = on", "the light went off before the click");
+
+    // The click: once the brain's turn is over, the "off" button.
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while state(h) == "thinking" {
+        assert!(Instant::now() < deadline, "the turn did not end; {}", explain(h));
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    let click = "(() => { const all = Array.from(document.querySelectorAll('#a2ui .a2ui-body button')); \
+        const b = all.find((b) => /off/i.test(b.textContent)) || all[0]; b.click(); return b.textContent; })()";
+    let clicked = page.eval(click).unwrap();
+    let pressed = Instant::now();
+    let deadline = Instant::now() + Duration::from_secs(180);
+    while light(h) != "power = off" {
+        assert!(Instant::now() < deadline, "the light is still on after the click on {clicked}; {}", explain(h));
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    eprintln!(
+        "card after {:.1} s, light off {:.1} s after the click on {clicked}; surface tools {:?}; passed in {:.1} s",
+        shown.as_secs_f64(),
+        pressed.elapsed().as_secs_f64(),
+        surface_calls(h),
+        started.elapsed().as_secs_f64()
+    );
 }

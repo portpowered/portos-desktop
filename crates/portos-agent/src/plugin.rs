@@ -1,4 +1,6 @@
-//! The plugin: one `assistant` route over the droid.
+//! The plugin: one `assistant` route over the droid, with two interfaces:
+//! `assistant-session` (talk to it) and `generative-ui` (show a surface in
+//! its window, [`crate::surface`]).
 //!
 //! [`Droid`] is an actor. One task owns the [`Machine`] and feeds it from the
 //! wake loop, the avatar page, Codex and the route; it runs the machine's
@@ -24,6 +26,7 @@ use crate::avatar::{AvatarRequest, AvatarServer, Frame, Say};
 use crate::codex::{BrainEvent, CodexBrain, Login, TURN_CANCELLED, home};
 use crate::machine::{Effect, Event, Machine, MachineError, Origin, State};
 use crate::settings::{AvatarMode, Settings, Voice, typed};
+use crate::surface::{self, Surfaces};
 use crate::wake;
 
 /// The one route this plugin offers.
@@ -146,6 +149,7 @@ fn lock_window(w: &SharedWindow) -> MutexGuard<'_, Window> {
 /// A running droid. Dropping it stops everything it started.
 pub struct Droid {
     cmds: mpsc::Sender<Cmd>,
+    surfaces: Surfaces,
     status: watch::Receiver<Status>,
     url: Option<String>,
     task: JoinHandle<()>,
@@ -163,6 +167,7 @@ impl Droid {
             .await
             .map_err(|e| typed(error_codes::UNAVAILABLE, "AVATAR_SERVER_FAILED", format!("cannot start the avatar server: {e}")))?;
         let url = avatar.url();
+        let surfaces = avatar.surfaces();
         let mut window = Window {
             program: paths.avatar_window.clone(),
             url: url.clone(),
@@ -213,7 +218,7 @@ impl Droid {
         };
         actor.handle(Event::SetupNeeded("Starting Codex".into()));
         let task = tokio::spawn(actor.run(paths, cmds, requests, wakes));
-        Ok(Droid { cmds: cmds_tx, status, url: Some(url), task, window })
+        Ok(Droid { cmds: cmds_tx, surfaces, status, url: Some(url), task, window })
     }
 
     /// The avatar page's URL, with its token.
@@ -236,7 +241,7 @@ impl Droid {
     /// A cheap handle for commands, usable without holding the plugin's lock.
     #[must_use]
     pub fn handle(&self) -> DroidHandle {
-        DroidHandle { cmds: self.cmds.clone(), window: Arc::clone(&self.window) }
+        DroidHandle { cmds: self.cmds.clone(), surfaces: self.surfaces.clone(), window: Arc::clone(&self.window) }
     }
 }
 
@@ -311,9 +316,9 @@ impl Actor {
         let (events_tx, mut events) = mpsc::channel::<BrainEvent>(64);
         let start = done_tx.clone();
         let camera = self.settings.sees().then(|| self.avatar.camera());
-        let gestures = Some(self.avatar.gestures());
+        let (gestures, surfaces) = (Some(self.avatar.gestures()), Some(self.avatar.surfaces()));
         tokio::spawn(async move {
-            let brain = CodexBrain::start(&paths.codex, &paths.codex_home, events_tx, camera, gestures).await;
+            let brain = CodexBrain::start(&paths.codex, &paths.codex_home, events_tx, camera, gestures, surfaces).await;
             let _ = start.send(Done::Brain(brain.map(Box::new))).await;
         });
         let mut tick = tokio::time::interval(TICK);
@@ -321,7 +326,7 @@ impl Actor {
         loop {
             tokio::select! {
                 Some(cmd) = cmds.recv() => self.command(cmd, &done_tx),
-                Some(req) = requests.recv() => self.request(req),
+                Some(req) = requests.recv() => self.request(req, &done_tx),
                 Some(()) = wakes.recv() => {
                     if self.brain.is_some() {
                         let _ = self.try_handle(Event::Wake(Origin::Wake), &done_tx);
@@ -360,8 +365,17 @@ impl Actor {
         }
     }
 
-    fn request(&mut self, req: AvatarRequest) {
+    fn request(&mut self, req: AvatarRequest, done: &mpsc::Sender<Done>) {
         match req {
+            // A click on a surface's button: a turn, as if the user said it.
+            AvatarRequest::Action { text, reply } => {
+                let started = if self.brain.is_some() {
+                    self.try_handle(Event::StartSession { text: Some(text), origin: Origin::User }, done)
+                } else {
+                    Err(MachineError::NotReady)
+                };
+                let _ = reply.send(started);
+            }
             AvatarRequest::Wake => {
                 if self.brain.is_some() {
                     self.handle(Event::Wake(Origin::User));
@@ -725,7 +739,15 @@ impl Plugin for AgentPlugin {
             routes: vec![WorkerRoute {
                 native_id: ROUTE_ID.into(),
                 display_name: name,
-                interfaces: vec![InterfaceRef { name: ns(), version: "1.0".into(), messages: None, configuration: None }],
+                interfaces: vec![
+                    InterfaceRef { name: ns(), version: "1.0".into(), messages: None, configuration: None },
+                    InterfaceRef {
+                        name: surface::namespace(),
+                        version: "1.0".into(),
+                        messages: None,
+                        configuration: Some(surface::configuration()),
+                    },
+                ],
                 availability: Availability::Ready,
                 attributes: self.status().attributes(),
                 ontological_types: vec!["VOICE_ASSISTANT".into()],
@@ -742,11 +764,16 @@ impl Plugin for AgentPlugin {
         }
         let h = &params.message.header;
         let body = &params.message.body;
-        if h.namespace != ns() {
+        let surface_message = h.namespace == surface::namespace();
+        if h.namespace != ns() && !surface_message {
             return Err(RpcError::new(error_codes::UNSUPPORTED, format!("unsupported message {}/{}", h.namespace, h.name)));
         }
         let droid =
             self.lock().droid.as_ref().map(Droid::handle).ok_or_else(|| typed(error_codes::UNAVAILABLE, "NOT_STARTED", "not started"))?;
+        if surface_message {
+            let response = droid.surface_message(h, body).await?;
+            return Ok(DispatchResult { outcome: Outcome::Completed, response });
+        }
         let response = match h.name.as_str() {
             "start-session" => {
                 let text = body.get("initialText").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned);
@@ -812,6 +839,7 @@ impl Plugin for AgentPlugin {
 #[derive(Clone)]
 pub struct DroidHandle {
     cmds: mpsc::Sender<Cmd>,
+    surfaces: Surfaces,
     window: SharedWindow,
 }
 
@@ -838,6 +866,34 @@ impl DroidHandle {
         let (reply, rx) = oneshot::channel();
         self.cmds.send(Cmd::Show { reply }).await.map_err(|_| stopped())?;
         rx.await.map_err(|_| stopped())
+    }
+
+    /// The surface the droid's window draws.
+    #[must_use]
+    pub fn surfaces(&self) -> &Surfaces {
+        &self.surfaces
+    }
+
+    /// A `generative-ui` message, and its response if it has one. A shown
+    /// surface brings the window forward (and opens it if it was closed).
+    async fn surface_message(&self, h: &MessageHeader, body: &Value) -> Result<Option<Message>, RpcError> {
+        let reply = |name: &str, body: Value| {
+            Some(Message { header: MessageHeader { namespace: h.namespace.clone(), name: name.into(), version: h.version.clone() }, body })
+        };
+        match h.name.as_str() {
+            "show-surface" => {
+                self.surfaces.show(body)?;
+                if let Err(e) = self.show_avatar().await {
+                    eprintln!("agent: {}", e.message);
+                }
+                Ok(None)
+            }
+            "update-surface" => self.surfaces.update(body).map(|_| None),
+            "close-surface" => self.surfaces.close(body).map(|()| None),
+            "get-surface" => Ok(reply("get-surface-response", self.surfaces.get(body)?)),
+            "get-components" => Ok(reply("get-components-response", surface::components())),
+            other => Err(RpcError::new(error_codes::UNSUPPORTED, format!("unsupported message {}/{other}", surface::INTERFACE))),
+        }
     }
 
     /// Closes the droid's window. The droid keeps running; `show_avatar`

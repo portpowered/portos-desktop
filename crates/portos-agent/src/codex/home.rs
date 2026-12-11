@@ -80,6 +80,7 @@ Other agents can reach you through Port OS (`assistant-session/start-session`). 
 do what it asks, and say the result out loud.\n",
         name = spec.name,
     ) + GESTURES
+        + SURFACES
         + if spec.camera { CAMERA } else { "" }
 }
 
@@ -89,6 +90,19 @@ const GESTURES: &str = "
 
 Your character in the droid's window can gesture: call your `gesture` tool with the gesture's name (its description lists them), and the window plays it, a short movement, while you go on. When the person asks you to wave, nod, shake your head and so on, call `gesture` first, then answer in a few words. Use one now and then when it fits what you say, such as a wave for hello; not in every reply. If it fails, say so briefly.
 ";
+
+/// How the droid shows things in its window: the surface tools.
+const SURFACES: &str = "\n## Showing things in your window\n\n\
+When a card, a list or a button would help more than words (the person asks to see something, or to get a button for it), \
+show it in your window with your `show_surface` tool. Its `a2ui` is A2UI 1.0: first `createSurface` with the basic catalog, \
+then `updateComponents` with the components, one of them with the id `root`, and `updateDataModel` for values the components \
+bind with `{\"@path\": \"/pointer\"}`. The components are Text (Markdown headings and emphasis), Image (https only), Icon, Row, \
+Column, List, Card, Divider and Button; nothing else is drawn. Change a shown surface with `update_surface` and take it away \
+with `close_surface`. A tool error says what was wrong: fix it and call again.\n\n\
+A Button's `action` is `{\"event\": {\"name\": \"...\", \"context\": {...}}}`. When the person clicks it, you get a turn that \
+starts with \"Screen action <name> on surface <id>\", with the context and the surface's data: do what the button says, \
+for example call `control` on the device the context names, then update the surface to show the result. \
+Keep speaking short: the window shows the details.\n";
 
 /// What the droid is told when the `camera` setting is on.
 const CAMERA: &str = "\n## The camera\n\n\
@@ -152,6 +166,8 @@ mod tests {
         assert!(md.starts_with("# You are Droid"));
         assert!(!md.contains("camera"));
         assert!(md.contains("## Gestures") && md.contains("call `gesture` first"));
+        assert!(md.contains("## Showing things in your window") && md.contains("`show_surface`"));
+        assert!(md.contains("Screen action <name> on surface <id>"));
         let seeing = agents_md(&HomeSpec { camera: true, ..spec(true) });
         assert!(seeing.contains("## The camera") && seeing.contains("see through this computer's camera"));
         assert!(seeing.contains("`camera` tool") && seeing.contains("call `camera` first"));

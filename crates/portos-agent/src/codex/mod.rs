@@ -17,6 +17,11 @@
 //! With an avatar page server the threads also have `gesture`
 //! ([`GESTURE_TOOL`]): the page plays a gesture (a wave, a nod) on the
 //! droid's character ([`Gestures`]), in a text turn or a call.
+//!
+//! The droid's threads also have the surface tools ([`SURFACE_TOOLS`]):
+//! `show_surface`, `update_surface` and `close_surface` take the
+//! `generative-ui` messages' bodies and change the surface the avatar page
+//! draws ([`Surfaces`]). They answer at once, in any turn.
 
 pub mod home;
 
@@ -37,6 +42,7 @@ use tokio::time::Instant;
 
 use crate::avatar::{Camera, Gestures, LOOK_TIMEOUT, no_camera};
 use crate::settings::{Voice, typed};
+use crate::surface::{self, Surfaces};
 
 /// Each request to Codex, and the voice call's answer, must come within this.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -106,13 +112,14 @@ impl CodexBrain {
     /// Starts `program app-server` with `CODEX_HOME=codex_home` and
     /// initializes it. Events go to `events` until Codex exits. With a
     /// `camera`, the droid's threads have the `camera` tool; with
-    /// `gestures`, the `gesture` tool.
+    /// `gestures`, the `gesture` tool; with `surfaces`, the surface tools.
     pub async fn start(
         program: &Path,
         codex_home: &Path,
         events: mpsc::Sender<BrainEvent>,
         camera: Option<Camera>,
         gestures: Option<Gestures>,
+        surfaces: Option<Surfaces>,
     ) -> Result<CodexBrain, RpcError> {
         if !program.is_file() {
             return Err(not_found(program, "no such file"));
@@ -148,7 +155,7 @@ impl CodexBrain {
         let (cmds, cmds_rx) = mpsc::channel(16);
         let (cancel, _) = watch::channel(0);
         let (answers, answers_rx) = mpsc::unbounded_channel();
-        let tools = Tools { camera, gestures, answers };
+        let tools = Tools { camera, gestures, surfaces, answers };
         let owner = Owner { io, forward, tools, cancel: cancel.clone(), thread: None, cwd: user_home(), alive: true };
         tokio::spawn(owner.run(cmds_rx, answers_rx));
         Ok(CodexBrain { cmds, cancel, child: tokio::sync::Mutex::new(Some(child)) })
@@ -220,6 +227,7 @@ impl CodexBrain {
 struct Tools {
     camera: Option<Camera>,
     gestures: Option<Gestures>,
+    surfaces: Option<Surfaces>,
     answers: mpsc::UnboundedSender<(RequestId, Value)>,
 }
 
@@ -268,6 +276,64 @@ fn gesture_answer(shown: Result<crate::gestures::Gesture, RpcError>) -> Value {
         Ok(g) => json!({"contentItems": [
             {"type": "inputText", "text": format!("Showing {} on the droid's character for {} ms.", g.name, g.duration_ms)},
         ], "success": true}),
+        Err(e) => {
+            let text = serde_json::to_string(&e).unwrap_or_else(|_| e.message.clone());
+            json!({"contentItems": [{"type": "inputText", "text": text}], "success": false})
+        }
+    }
+}
+
+/// The surface tools' names: each takes the `generative-ui` message's body.
+pub const SURFACE_TOOLS: [&str; 3] = ["show_surface", "update_surface", "close_surface"];
+
+/// The surface tools as `thread/start`'s `dynamicTools` declares them.
+fn surface_tools() -> Vec<Value> {
+    let a2ui = json!({
+        "type": "array",
+        "description": "A2UI 1.0 messages, applied in order. Each is {\"version\": \"1.0\"} plus one of createSurface {surfaceId, catalogId}, \
+            updateComponents {surfaceId, components} or updateDataModel {surfaceId, path, value}.",
+        "items": {"type": "object"},
+    });
+    let components = surface::catalog::names().join(", ");
+    vec![
+        json!({
+            "name": SURFACE_TOOLS[0],
+            "description": format!("Show a card of UI in your window, beside your face: replaces any surface shown. a2ui starts with \
+                createSurface (catalogId {}), then updateComponents with a component whose id is \"root\". Components: {components}. \
+                A Button's action {{\"event\": {{\"name\", \"context\"}}}} comes back to you as a turn when it is clicked.", surface::catalog::BASIC_CATALOG),
+            "inputSchema": {
+                "type": "object",
+                "properties": {"surfaceId": {"type": "string"}, "a2ui": a2ui},
+                "required": ["surfaceId", "a2ui"],
+            },
+        }),
+        json!({
+            "name": SURFACE_TOOLS[1],
+            "description": "Change the surface shown: updateComponents (by id) and updateDataModel messages, no createSurface.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"surfaceId": {"type": "string"}, "a2ui": a2ui},
+                "required": ["surfaceId", "a2ui"],
+            },
+        }),
+        json!({
+            "name": SURFACE_TOOLS[2],
+            "description": "Take the surface away.",
+            "inputSchema": {"type": "object", "properties": {"surfaceId": {"type": "string"}}, "required": ["surfaceId"]},
+        }),
+    ]
+}
+
+/// A surface tool's call, answered as text: what changed, or the typed
+/// error (as JSON) for the brain to correct its surface.
+fn surface_answer(surfaces: &Surfaces, tool: &str, arguments: &Value) -> Value {
+    let done = match tool {
+        "show_surface" => surfaces.show(arguments).map(|sequence| format!("Shown, sequence {sequence}.")),
+        "update_surface" => surfaces.update(arguments).map(|sequence| format!("Updated, sequence {sequence}.")),
+        _ => surfaces.close(arguments).map(|()| "Closed.".to_owned()),
+    };
+    match done {
+        Ok(text) => json!({"contentItems": [{"type": "inputText", "text": text}], "success": true}),
         Err(e) => {
             let text = serde_json::to_string(&e).unwrap_or_else(|_| e.message.clone());
             json!({"contentItems": [{"type": "inputText", "text": text}], "success": false})
@@ -382,7 +448,7 @@ impl Owner {
         if let Some(id) = &self.thread {
             return Ok(id.clone());
         }
-        let mut dynamic_tools = Vec::new();
+        let mut dynamic_tools = if self.tools.surfaces.is_some() { surface_tools() } else { Vec::new() };
         if self.tools.camera.is_some() {
             dynamic_tools.push(camera_tool());
         }
@@ -441,11 +507,22 @@ impl Owner {
     }
 }
 
-/// A message no call is waiting for: a `camera` or `gesture` tool call is
+/// A message no call is waiting for: a surface, `camera` or `gesture` tool call is
 /// answered, any other request is refused, a notification the droid acts on
 /// is passed on. `wait` is false while a text turn holds the IO: a tool
 /// that must wait for the page answers at once that it cannot.
 fn aside(forward: &mpsc::UnboundedSender<BrainEvent>, tools: &Tools, wait: bool, io: &mut CodexIo, message: Message) {
+    if let Message::Request { id, method, params } = &message
+        && method == "item/tool/call"
+        && let Some(surfaces) = &tools.surfaces
+        && let Some(tool) = params.get("tool").and_then(Value::as_str).filter(|t| SURFACE_TOOLS.contains(t))
+    {
+        // The tool's name only: the surface can carry what the user said.
+        eprintln!("codex note: {tool} tool");
+        let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
+        let _ = io.respond(id, &surface_answer(surfaces, tool, &arguments));
+        return;
+    }
     if let Message::Request { id, method, params } = &message
         && method == "item/tool/call"
         && params.get("tool").and_then(Value::as_str) == Some(GESTURE_TOOL)

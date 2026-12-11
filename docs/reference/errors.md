@@ -462,6 +462,28 @@ Type `INVALID_PARAMS` (-32602). The droid's `gesture` tool was asked for a gestu
 
 Type `TIMEOUT`. No droid window answered the `camera` tool's picture request within 5 seconds. The error goes back to the droid's Codex turn; it does not reach the CLI. Nothing is kept.
 
+The droid's [surfaces](../guides/agent-avatar.md#surfaces) (`generative-ui`) refuse a bad call whole: nothing of it is drawn, and the surface stays as it was. The same errors go back to the droid's own Codex turn when its `show_surface`, `update_surface` or `close_surface` tool is called. The invalid-parameter ones (-32602, exit code 2) carry `data.type` `INVALID_PARAMS`, and `data.component` and `data.property` where they apply; the message starts with `a2ui[<index>]:`, the message at fault.
+
+#### `A2UI_INVALID`
+
+Invalid parameters. The A2UI is not what interface 1.0 allows: a message that is not `version` `1.0` with exactly one of `createSurface`, `updateComponents` and `updateDataModel`; a `show-surface` that does not start with `createSurface`, or an `update-surface` that has one; a message for another `surfaceId`; an unknown catalog; a property of the wrong kind, or one the component does not have; a missing `root`, a child that does not exist, a component with two parents or a cycle; a button inside a button; more than 1,000 components or deeper than 32. Fix the message the error names and send it again.
+
+#### `UNSUPPORTED_COMPONENT`
+
+Invalid parameters. A component the droid's catalog does not have, such as `TextField`. `get-components` lists the ones it draws: Text, Image, Icon, Row, Column, List, Card, Divider, Button, and Timer with the TV catalog.
+
+#### `A2UI_TOO_LARGE`
+
+Invalid parameters. One call's `a2ui` is over 512 KiB (the configuration's `maxPayloadBytes`). Send less, or split it over `update-surface` calls.
+
+#### `SURFACE_NOT_HELD`
+
+Type `CONFLICT` (exit code 7). `update-surface` or `close-surface` named a surface the droid does not show: it was closed, or replaced by another `show-surface`. `get-surface` says which one it holds.
+
+#### `SURFACE_TOO_LARGE`
+
+Type `CONFLICT` (exit code 7). The updates to one surface would pass 1 MiB in all. Send the surface again with `show-surface`, which starts it afresh.
+
 ### Tray launcher
 
 `portos-tray --check` prints these in its `error`, and the tray writes them to `logs/tray.log` in the home. See [the tray launcher](../guides/cli.md#the-tray-launcher-portos-tray).

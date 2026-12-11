@@ -106,6 +106,14 @@ To add a gesture, or change a built-in one, put a definition in Echo's emote for
 
 With no window open the tool answers [`NO_AVATAR_PAGE`](../reference/errors.md#no_avatar_page), and a name that is no gesture [`UNKNOWN_GESTURE`](../reference/errors.md#unknown_gesture); the droid says so.
 
+### Surfaces
+
+The droid can show a card in its window: a light's status with a button to turn it off, a list, a timer. Ask for one ("show me a card with the kitchen light status and a button to turn it off") and its Codex brain draws it with its `show_surface` tool; other agents and scripts show one with the `generative-ui` interface ([below](#6-the-droid-and-other-agents)). In the default narrow window the card covers the top of the face; in a window 640 px or wider it sits beside it. The × puts it away (it can be shown again by an update); a new card replaces the old one, and a new card brings the window forward.
+
+**Buttons.** Clicking a button asks the droid, as if you had said it: the click becomes a turn, `Screen action <name> on surface <id>. Context: {...}. Screen data: {...}`, with the button's event name, its context (values bound to the card's data filled in) and the card's data. The droid then does what the button says, for example turns the light off through `portos mcp`, and may update the card. While the droid is busy with a turn, a click does nothing; the page only names the card and the button, and the droid reads the action from the card it holds.
+
+**What is drawn.** Only the components of the droid's catalog: Text (Markdown headings and emphasis only), Image (`https://` only), Icon (the interface's names), Row, Column, List, Card, Divider and Button, and Timer with the TV catalog. Every text is shown as text, never as HTML, and nothing in a card runs code. Anything else is refused with a typed error ([`UNSUPPORTED_COMPONENT`](../reference/errors.md#unsupported_component), [`A2UI_INVALID`](../reference/errors.md#a2ui_invalid)) and nothing of the call is drawn. Cards stay in memory only, until they are closed or the droid stops.
+
 ## 3. Use your own character
 
 With no model, the droid is a pair of glowing eyes. On Windows and macOS, the tray's **Choose agent…** offers three VRM characters that come with Port OS, each with its own voice, and the eyes; see [the tray launcher](cli.md#the-tray-launcher-portos-tray). To use a VRM character of your own (VRM 0.x or 1.0, at most 48 MiB):
@@ -181,7 +189,7 @@ voice = "off"
 
 ## 6. The droid and other agents
 
-The droid is a Port OS device: route `agent/assistant`, named after `name`, with the `assistant-session` interface. Its attributes are `state` (`setup`, `idle`, `listening`, `thinking`, `speaking` or `error`), `session-id` and `origin` (`wake`, `user` or `port-os`).
+The droid is a Port OS device: route `agent/assistant`, named after `name`, with the `assistant-session` and `generative-ui` interfaces. Its attributes are `state` (`setup`, `idle`, `listening`, `thinking`, `speaking` or `error`), `session-id` and `origin` (`wake`, `user` or `port-os`).
 
 **Claude (or any MCP client) to the droid.** With [`portos mcp`](local-mcp-codex-claude.md) added to Claude Code, Claude calls the `control` tool with target `"Droid"`, message `"assistant-session/start-session"` and this body:
 
@@ -213,6 +221,20 @@ portos devices control Droid assistant-session show-avatar
 ```
 
 If the window cannot start, `show-avatar` fails with [`AVATAR_WINDOW_FAILED`](../reference/errors.md#avatar_window_failed).
+
+**Showing a card in the droid's window.** The route also has the canonical `generative-ui` interface 1.0, whose configuration says what the window draws (`catalogIds`, `maxPayloadBytes` 512 KiB, and a `display` of 360×480 at `TEN_FOOT`, the only viewing distance the interface has). `show-surface` replaces the card with a new one, `update-surface` changes it (components by id, or the data model at a JSON Pointer), `close-surface` takes it away, `get-surface` answers `get-surface-response` (the card's components, data model, `sequence` and `visible`) and `get-components` answers `get-components-response` (each component's properties as JSON Schema, and how it is drawn). The bodies are the interface's: `{"surfaceId", "a2ui": [A2UI 1.0 messages]}`.
+
+```sh
+portos devices control Droid generative-ui show-surface --body '{"surfaceId": "hello", "a2ui": [
+  {"version": "1.0", "createSurface": {"surfaceId": "hello", "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json"}},
+  {"version": "1.0", "updateComponents": {"surfaceId": "hello", "components": [
+    {"id": "root", "component": "Card", "child": "text"},
+    {"id": "text", "component": "Text", "text": "## Hello"}]}}]}'
+portos devices control Droid generative-ui get-surface --body '{}'
+portos devices control Droid generative-ui close-surface --body '{"surfaceId": "hello"}'
+```
+
+Interface 1.0 has no interactive components and no message for a user's action. Button is the droid's own addition, as on Port OS Echo: its `action` is `{"event": {"name", "context"}}` and a click goes to the droid's brain as a turn ([buttons](#surfaces)), not back to the agent that showed the card. A bad call is refused whole with `INVALID_PARAMS` (exit code 2); updating or closing a card the droid no longer shows is [`SURFACE_NOT_HELD`](../reference/errors.md#surface_not_held) (exit code 7).
 
 **The droid to your devices.** Its Codex has `portos mcp` (this home) as its `portos` MCP server, so it can find and control devices like any MCP client. MCP policy applies to it: to let it use computer use, set `[mcp] allow_computer_use = true` (see [Policy](cli.md#policy)).
 

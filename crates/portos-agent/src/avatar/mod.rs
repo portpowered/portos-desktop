@@ -7,6 +7,11 @@
 //! ([`Camera`]): a `look` event out, the page's JPEG back. Its `gesture`
 //! tool has the page play a gesture ([`Gestures`]): a `gesture` event out.
 //!
+//! The droid's `generative-ui` surface ([`Surfaces`]) reaches the page on its
+//! own stream, `GET /v1/surface/events`, which `a2ui.js` draws; a click on a
+//! surface's button comes back as `POST /v1/surface/action`, and the user
+//! putting the surface away as `POST /v1/surface/hide`.
+//!
 //! Every request must carry the server's random token (`?t=`) and a `Host`
 //! of `127.0.0.1:<port>` or `localhost:<port>` (against DNS rebinding);
 //! anything else gets an empty 403.
@@ -30,7 +35,9 @@ use tokio::time::{Instant, interval_at, timeout};
 use http::{Head, ReadError};
 use portos_jsonrpc::{RpcError, error_codes};
 
+use crate::machine::MachineError;
 use crate::settings::typed;
+use crate::surface::{Stale, Surfaces};
 
 const PAGE: &[u8] = include_bytes!("../../assets/index.html");
 const SCRIPT: &[u8] = include_bytes!("../../assets/avatar.js");
@@ -38,6 +45,8 @@ const CAPTIONS: &[u8] = include_bytes!("../../assets/captions.js");
 const STYLE: &[u8] = include_bytes!("../../assets/avatar.css");
 const SUBTITLES: &[u8] = include_bytes!("../../assets/subtitles.css");
 const VRM_RUNTIME: &[u8] = include_bytes!("../../assets/vrm.js");
+const A2UI_SCRIPT: &[u8] = include_bytes!("../../assets/a2ui.js");
+const A2UI_STYLE: &[u8] = include_bytes!("../../assets/a2ui.css");
 // The shared Port OS brand assets (repository `assets/brand`).
 const TOKENS: &[u8] = include_bytes!("../../../../assets/brand/tokens.css");
 const FONT: &[u8] = include_bytes!("../../../../assets/brand/manrope.woff2");
@@ -128,6 +137,10 @@ pub enum AvatarRequest {
     Speaking(bool),
     /// `POST /v1/ended`: the page closed the call on its side.
     Ended,
+    /// `POST /v1/surface/action`: a click on a surface's button, as the
+    /// brain turn it makes ([`Surfaces::action`]). Reply whether the turn
+    /// started.
+    Action { text: String, reply: oneshot::Sender<Result<(), MachineError>> },
 }
 
 /// The running server; dropping it stops it.
@@ -151,6 +164,8 @@ struct Shared {
     /// Gestures for the open pages to play (`event: gesture`), as JSON.
     gestures: broadcast::Sender<String>,
     next_gesture: AtomicU64,
+    /// The `generative-ui` surface the page draws.
+    surfaces: Surfaces,
     stop: watch::Sender<bool>,
 }
 
@@ -195,6 +210,7 @@ impl AvatarServer {
             pending: Mutex::new(HashMap::new()),
             gestures,
             next_gesture: AtomicU64::new(0),
+            surfaces: Surfaces::new(),
             stop,
         });
         tokio::spawn(accept(listener, Arc::clone(&shared)));
@@ -230,6 +246,13 @@ impl AvatarServer {
     /// Stops accepting connections and ends the event streams.
     pub fn stop(&self) {
         self.shared.stop.send_replace(true);
+    }
+
+    /// The surface the page draws: the route's `generative-ui` messages and
+    /// the brain's surface tools change it.
+    #[must_use]
+    pub fn surfaces(&self) -> Surfaces {
+        self.shared.surfaces.clone()
     }
 
     /// A handle that asks the open pages for a camera picture.
@@ -492,6 +515,8 @@ async fn route(stream: &mut TcpStream, shared: &Shared, mut head: Head) -> Done 
         "/avatar.css" => Some((STYLE, CSS)),
         "/subtitles.css" => Some((SUBTITLES, CSS)),
         "/vrm.js" => Some((VRM_RUNTIME, JAVASCRIPT)),
+        "/a2ui.js" => Some((A2UI_SCRIPT, JAVASCRIPT)),
+        "/a2ui.css" => Some((A2UI_STYLE, CSS)),
         "/tokens.css" => Some((TOKENS, CSS)),
         "/manrope.woff2" => Some((FONT, WOFF2)),
         "/favicon.ico" => Some((ICON, ICO)),
@@ -507,12 +532,15 @@ async fn route(stream: &mut TcpStream, shared: &Shared, mut head: Head) -> Done 
     }
     let path = head.path.clone();
     match path.as_str() {
-        "/v1/model.vrm" | "/v1/events" if !get => http::status(stream, 405).await,
+        "/v1/model.vrm" | "/v1/events" | "/v1/surface/events" if !get => http::status(stream, 405).await,
         "/v1/model.vrm" => match &shared.model {
             Some(model) => send_file(stream, model, GLTF_BINARY, head_only).await,
             None => http::status(stream, 404).await,
         },
         "/v1/events" => return events(stream, shared, head_only).await,
+        "/v1/surface/events" => return surface_events(stream, shared, head_only).await,
+        "/v1/surface/action" | "/v1/surface/hide" if !post => http::status(stream, 405).await,
+        "/v1/surface/action" | "/v1/surface/hide" => return surface_post(stream, shared, &mut head).await,
         "/v1/wake" | "/v1/speaking" | "/v1/ended" | "/v1/call" if !post => http::status(stream, 405).await,
         "/v1/wake" | "/v1/speaking" | "/v1/ended" | "/v1/call" => return command(stream, shared, &mut head).await,
         _ => {
@@ -693,6 +721,110 @@ async fn picture(stream: &mut TcpStream, shared: &Shared, look: &str, head: &mut
     };
     let status = if shared.answer(id, picture) { 204 } else { 404 };
     http::status(stream, status).await;
+    Done::Respond
+}
+
+/// `GET /v1/surface/events`: the surface (or `null`) now, then after every
+/// change, as SSE. A page that falls behind gets the latest only.
+async fn surface_events(stream: &mut TcpStream, shared: &Shared, head_only: bool) -> Done {
+    let sse = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+    if head_only {
+        let _ = timeout(http::WRITE_TIMEOUT, stream.write_all(sse.as_bytes())).await;
+        return Done::Respond;
+    }
+    let mut surfaces = shared.surfaces.watch();
+    let mut out = sse.as_bytes().to_vec();
+    // Serialized JSON has no raw newlines: one `data:` line per surface.
+    out.extend_from_slice(format!("data: {}\n\n", *surfaces.borrow_and_update()).as_bytes());
+    let mut keepalive = interval_at(Instant::now() + KEEPALIVE, KEEPALIVE);
+    let (mut reader, mut writer) = stream.split();
+    let mut sink = [0u8; 512];
+    loop {
+        if !out.is_empty() {
+            let write = async {
+                writer.write_all(&out).await?;
+                writer.flush().await
+            };
+            if !matches!(timeout(http::WRITE_TIMEOUT, write).await, Ok(Ok(()))) {
+                break;
+            }
+        }
+        out = tokio::select! {
+            () = shared.stopped() => break,
+            read = reader.read(&mut sink) => match read {
+                Ok(0) | Err(_) => break,
+                Ok(_) => Vec::new(),
+            },
+            _ = keepalive.tick() => b": ka\n\n".to_vec(),
+            changed = surfaces.changed() => match changed {
+                Ok(()) => format!("data: {}\n\n", *surfaces.borrow_and_update()).into_bytes(),
+                Err(_) => break,
+            },
+        };
+    }
+    Done::Close
+}
+
+/// `POST /v1/surface/action` and `/v1/surface/hide`, with a JSON body
+/// `{"surfaceId", "componentId"}` (hide: `surfaceId` only). The page names
+/// the surface and the button; what the click does is read from the surface
+/// the droid holds. 204 when taken; 409 when the page is behind the droid
+/// (another surface, no such button) or, for a click, the droid is busy
+/// with a turn; 503 when it is not ready or not running.
+async fn surface_post(stream: &mut TcpStream, shared: &Shared, head: &mut Head) -> Done {
+    let body = match http::read_body(stream, head).await {
+        Ok(body) => body,
+        Err(ReadError::Gone) => return Done::Close,
+        Err(ReadError::Bad) => {
+            http::status(stream, 400).await;
+            return Done::Respond;
+        }
+        Err(ReadError::TooLarge) => {
+            http::status(stream, 413).await;
+            return Done::Respond;
+        }
+    };
+    let body: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+    let field = |key: &str| body.get(key).and_then(serde_json::Value::as_str);
+    let stale = |why: Stale| match why {
+        Stale::Surface => &b"the droid no longer holds this surface"[..],
+        Stale::Button => &b"the surface has no such button"[..],
+    };
+    let (Some(surface), hide) = (field("surfaceId"), head.path == "/v1/surface/hide") else {
+        http::status(stream, 400).await;
+        return Done::Respond;
+    };
+    if hide {
+        match shared.surfaces.hide(surface) {
+            Ok(()) => http::status(stream, 204).await,
+            Err(why) => http::respond(stream, 409, Some(TEXT), stale(why), false).await,
+        }
+        return Done::Respond;
+    }
+    let Some(component) = field("componentId") else {
+        http::status(stream, 400).await;
+        return Done::Respond;
+    };
+    let text = match shared.surfaces.action(surface, component) {
+        Ok(text) => text,
+        Err(why) => {
+            http::respond(stream, 409, Some(TEXT), stale(why), false).await;
+            return Done::Respond;
+        }
+    };
+    let (reply, started) = oneshot::channel();
+    if !shared.forward(AvatarRequest::Action { text, reply }).await {
+        http::respond(stream, 503, Some(TEXT), b"the agent is not running", false).await;
+        return Done::Respond;
+    }
+    match timeout(FORWARD_TIMEOUT, started).await {
+        Ok(Ok(Ok(()))) => http::status(stream, 204).await,
+        Ok(Ok(Err(MachineError::Busy))) => {
+            http::respond(stream, 409, Some(TEXT), b"the droid is still working on the last request", false).await;
+        }
+        Ok(Ok(Err(_))) => http::respond(stream, 503, Some(TEXT), b"the droid is not set up yet", false).await,
+        Ok(Err(_)) | Err(_) => http::respond(stream, 503, Some(TEXT), b"the agent did not answer", false).await,
+    }
     Done::Respond
 }
 
