@@ -5,7 +5,7 @@
 use std::borrow::Cow;
 use std::io::Write as _;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use portos_config::Home;
 use serde_json::{Value, json};
@@ -61,7 +61,14 @@ enum User {
     PageCommand(String),
     /// New state for the setup page.
     PageState(Value),
+    /// Quitting: the droid's window was asked to close (or could not be).
+    DroidClosed,
 }
+
+/// How long Quit waits for the droid's window to close before the tray
+/// exits anyway: a hung daemon must not keep the tray (or the installer's
+/// `--quit`) waiting.
+const QUIT_WAIT: Duration = Duration::from_secs(2);
 
 /// Sends events to the loop from any thread.
 #[derive(Clone)]
@@ -178,6 +185,8 @@ struct Tray {
     ready: bool,
     /// Show the droid once the start finishes.
     show_when_ready: bool,
+    /// Quitting: exit at this moment at the latest.
+    quitting: Option<Instant>,
 }
 
 impl Tray {
@@ -279,16 +288,32 @@ impl Tray {
         }
     }
 
-    fn quit(&mut self, flow: &mut ControlFlow) {
-        // The droid's window closes; the daemon keeps running for other agents.
-        let _ = portos::droid_message(&self.cli, "close-avatar");
+    /// Quits. From the menu, the droid's window closes too (the daemon
+    /// keeps running for other agents), asked on a worker thread and waited
+    /// for at most [`QUIT_WAIT`]. A `--quit` (the installer's, which stops
+    /// the daemon next) exits at once.
+    fn quit(&mut self, flow: &mut ControlFlow, close_droid: bool) {
         self.setup = None;
         self.icon = None;
         self.stop.cancel();
-        *flow = ControlFlow::Exit;
+        if !close_droid || !self.ready {
+            *flow = ControlFlow::Exit;
+            return;
+        }
+        if self.quitting.is_none() {
+            let (cli, proxy) = (self.cli.clone(), self.proxy.clone());
+            std::thread::spawn(move || {
+                let _ = portos::droid_message(&cli, "close-avatar");
+                proxy.send(User::DroidClosed);
+            });
+            self.quitting = Some(Instant::now() + QUIT_WAIT);
+        }
     }
 
     fn handle(&mut self, event: Event<'_, User>, target: &EventLoopWindowTarget<User>, flow: &mut ControlFlow) {
+        if self.quitting.is_some() && !matches!(event, Event::UserEvent(User::DroidClosed) | Event::NewEvents(_)) {
+            return;
+        }
         match event {
             Event::NewEvents(StartCause::Init) => {
                 // macOS needs the icon made once the loop runs.
@@ -318,10 +343,12 @@ impl Tray {
             Event::UserEvent(User::Menu(e)) if e.id == *self.open.id() => self.show_droid(),
             Event::UserEvent(User::Menu(e)) if e.id == *self.setup_item.id() => self.open_setup(target),
             Event::UserEvent(User::Menu(e)) if e.id == *self.start_at_sign_in.id() => self.toggle_start_at_sign_in(),
-            Event::UserEvent(User::Menu(e)) if e.id == *self.quit.id() => self.quit(flow),
+            Event::UserEvent(User::Menu(e)) if e.id == *self.quit.id() => self.quit(flow, true),
             Event::UserEvent(User::Launch(instance::Request::Show)) => self.show_droid(),
             Event::UserEvent(User::Launch(instance::Request::Setup)) => self.open_setup(target),
-            Event::UserEvent(User::Launch(instance::Request::Quit)) => self.quit(flow),
+            Event::UserEvent(User::Launch(instance::Request::Quit)) => self.quit(flow, false),
+            Event::UserEvent(User::DroidClosed) => *flow = ControlFlow::Exit,
+            Event::NewEvents(StartCause::ResumeTimeReached { .. }) if self.quitting.is_some() => *flow = ControlFlow::Exit,
             Event::UserEvent(User::Ready(report)) => {
                 self.ready = true;
                 match &report.problem {
@@ -356,8 +383,7 @@ impl Tray {
 /// hands it `request` and returns.
 pub fn run(home: Home, cli: Cli, request: instance::Request) -> Result<(), String> {
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().map_err(|e| e.to_string())?;
-    let hand_over = |rt: &tokio::runtime::Runtime| rt.block_on(instance::send(&home, request)).unwrap_or(false);
-    if hand_over(&rt) {
+    if rt.block_on(instance::send(&home, request)).unwrap_or(false) {
         return Ok(());
     }
 
@@ -371,17 +397,23 @@ pub fn run(home: Home, cli: Cli, request: instance::Request) -> Result<(), Strin
     }
     let proxy = Proxy(Arc::new(Mutex::new(event_loop.create_proxy())));
     let stop = CancellationToken::new();
-    {
+    let owner = {
         let _in_runtime = rt.enter();
         let p = proxy.clone();
-        if let Err(e) = instance::listen(&home, move |r| p.send(User::Launch(r)), stop.clone()) {
-            // Another tray started at the same moment.
-            if hand_over(&rt) {
-                return Ok(());
+        match instance::listen(&home, move |r| p.send(User::Launch(r)), stop.clone()) {
+            Ok(owner) => owner,
+            Err(e) => {
+                // Another tray holds the lock (started at the same moment, so
+                // it may not listen yet): hand it the request.
+                if e.kind() == std::io::ErrorKind::AddrInUse
+                    && rt.block_on(instance::hand_over(&home, request, Duration::from_secs(10))).unwrap_or(false)
+                {
+                    return Ok(());
+                }
+                return Err(format!("cannot listen for later launches: {e}"));
             }
-            return Err(format!("cannot listen for later launches: {e}"));
         }
-    }
+    };
     let p = proxy.clone();
     TrayIconEvent::set_event_handler(Some(move |e| p.send(User::Tray(e))));
     let p = proxy.clone();
@@ -414,17 +446,19 @@ pub fn run(home: Home, cli: Cli, request: instance::Request) -> Result<(), Strin
         setup: None,
         ready: false,
         show_when_ready: false,
+        quitting: None,
     };
     let mut first = open_setup_now;
     event_loop.run(move |event, target, flow| {
-        if *flow != ControlFlow::Exit {
-            *flow = ControlFlow::Wait;
-        }
-        let _keep = &rt;
+        // The runtime serves the endpoint; the owner keeps the tray's lock.
+        let _keep = (&rt, &owner);
         if first {
             first = false;
             tray.open_setup(target);
         }
         tray.handle(event, target, flow);
+        if *flow != ControlFlow::Exit {
+            *flow = tray.quitting.map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
+        }
     })
 }

@@ -25,6 +25,12 @@ toml.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+# Keeps the tray's standard handles from the daemon it starts
+# (`disinherit_std_handles`), so `portos-tray --check` with captured output
+# returns. A workspace crate; nothing new is downloaded.
+portos-ipc-security.workspace = true
+
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 # The setup window: the same native webview as the droid's window.
 tao = "0.38"

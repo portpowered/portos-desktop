@@ -71,24 +71,26 @@ impl Drop for StopDaemon<'_> {
     }
 }
 
-/// `portos-tray --home <home> --check [extra]`: its one JSON line and exit
-/// code. Only the first line is read: on Windows a daemon it starts may
-/// hold an inherited copy of its stdout, so the pipe does not close.
+/// `portos-tray --home <home> --check [extra]`, with its output captured
+/// to the end as a script's `$out = portos-tray --check` does: its JSON line
+/// and exit code. The daemon it starts must not keep the pipes open (on
+/// Windows it would inherit them), so the output ends when the tray exits.
 fn check(home: &Path, extra: &[&str]) -> (Value, Option<i32>) {
-    let mut child = Command::new(workspace_bin("portos-tray"))
+    let child = Command::new(workspace_bin("portos-tray"))
         .arg("--home")
         .arg(home)
         .arg("--check")
         .args(extra)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let mut line = String::new();
-    BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
-    let status = child.wait().unwrap();
-    (serde_json::from_str(&line).unwrap_or_else(|e| panic!("not JSON ({e}): {line}")), status.code())
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tx.send(child.wait_with_output()));
+    let out = rx.recv_timeout(Duration::from_secs(90)).expect("the output did not end: the daemon holds the tray's pipes").unwrap();
+    let line = String::from_utf8_lossy(&out.stdout);
+    (serde_json::from_str(line.trim()).unwrap_or_else(|e| panic!("not JSON ({e}): {line}")), out.status.code())
 }
 
 /// The droid page's event stream, read as its window does.

@@ -44,7 +44,7 @@ Policy refused the request before anything was done. The message names the rule.
 - a cloud command arrived without `[desktop] remote_control = true`;
 - a plugin refused the request: see the reasons below.
 
-Reasons: [`CONSENT_REQUIRED`](#consent_required), [`TARGET_NOT_ALLOWED`](#target_not_allowed), [`PERMISSION_DENIED`](#permission_denied), [`UNAUTHORIZED`](#unauthorized), [`PRINTING_DISABLED`](#printing_disabled), [`LINK_DENIED`](#link_denied), [`GRANT_REVOKED`](#grant_revoked), [`PAIRING_REFUSED`](#pairing_refused), [`UPDATE_SIGNATURE_INVALID`](#update_signature_invalid), [`UPDATE_EXPIRED`](#update_expired), [`UPDATE_DOWNGRADE`](#update_downgrade), [`UPDATE_CHECKSUM_MISMATCH`](#update_checksum_mismatch), [`UPDATE_TOO_LARGE`](#update_too_large), [`UPDATE_MANAGED_INSTALL`](#update_managed_install). See [Policy](../guides/cli.md#policy).
+Reasons: [`CONSENT_REQUIRED`](#consent_required), [`TARGET_NOT_ALLOWED`](#target_not_allowed), [`PERMISSION_DENIED`](#permission_denied), [`UNAUTHORIZED`](#unauthorized), [`PRINTING_DISABLED`](#printing_disabled), [`LINK_DENIED`](#link_denied), [`GRANT_REVOKED`](#grant_revoked), [`PAIRING_REFUSED`](#pairing_refused), [`UPDATE_SIGNATURE_INVALID`](#update_signature_invalid), [`UPDATE_EXPIRED`](#update_expired), [`UPDATE_DOWNGRADE`](#update_downgrade), [`UPDATE_CHECKSUM_MISMATCH`](#update_checksum_mismatch), [`UPDATE_TOO_LARGE`](#update_too_large), [`UPDATE_MANAGED_INSTALL`](#update_managed_install), [`LOCAL_ONLY`](#local_only). See [Policy](../guides/cli.md#policy).
 
 ### `TIMEOUT`
 
@@ -363,6 +363,10 @@ Type `UNAVAILABLE`. The droid's instance has not finished starting. Retry in a m
 #### `AVATAR_SERVER_FAILED`
 
 Type `UNAVAILABLE`. The avatar page server could not listen on loopback, usually because `avatar_port` is taken. The instance does not start. Set `avatar_port = 0` to pick a free port.
+
+#### `LOCAL_ONLY`
+
+Type `DENIED`. `show-avatar` and `close-avatar` are Port OS Desktop's own messages for clients on this computer (`portos devices control`, the tray). They are refused when they come from Port OS Cloud or an MCP client; an agent brings the droid forward with `start-session`.
 
 #### `AVATAR_WINDOW_FAILED`
 

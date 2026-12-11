@@ -6,6 +6,7 @@
 //! portos-tray [--home <dir>] [--setup]     the tray (one per user and home)
 //! portos-tray [--home <dir>] --check [--show]
 //! portos-tray [--home <dir>] --quit         the running tray quits
+//! portos-tray [--home <dir>] --start-at-sign-in on|off
 //! ```
 //!
 //! `--check` is the tray's start without the tray: it starts the daemon and
@@ -14,6 +15,9 @@
 //! It works on every system; the tray itself needs Windows or macOS.
 //! `--quit` asks the tray running for the home to quit, as its menu's Quit
 //! does, and waits for it (the installer runs it before changing files).
+//! `--start-at-sign-in` turns start at sign-in on or off, as the menu item
+//! does: the tray is the only one that writes it (the installer runs `on`
+//! after a first install and `off` before an uninstall).
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 // Elsewhere only `--check` and `--quit` are built in: the menu, the setup
@@ -33,7 +37,7 @@ use std::time::Duration;
 
 use portos_config::Home;
 
-const USAGE: &str = "usage: portos-tray [--home <dir>] [--setup | --quit] | [--home <dir>] --check [--show]";
+const USAGE: &str = "usage: portos-tray [--home <dir>] [--setup | --quit | --start-at-sign-in on|off] | [--home <dir>] --check [--show]";
 
 /// What this run does.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -47,6 +51,8 @@ enum Mode {
     Check { show: bool },
     /// Ask the running tray to quit.
     Quit,
+    /// Turn start at sign-in on or off.
+    StartAtSignIn(bool),
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -66,6 +72,11 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
             "--show" => show = true,
             "--setup" => modes.push(Mode::Setup),
             "--quit" => modes.push(Mode::Quit),
+            "--start-at-sign-in" => modes.push(Mode::StartAtSignIn(match args.next().as_deref() {
+                Some("on") => true,
+                Some("off") => false,
+                _ => return Err("--start-at-sign-in needs `on` or `off`".into()),
+            })),
             "-h" | "--help" => return Err(String::new()),
             other => return Err(format!("unknown argument `{other}`")),
         }
@@ -75,7 +86,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         ([Mode::Check { .. }], show) => Mode::Check { show },
         ([mode], false) => *mode,
         ([_] | [], true) => return Err("--show goes with --check (a second launch of the tray already shows the droid)".into()),
-        _ => return Err("--check, --setup and --quit go alone".into()),
+        _ => return Err("--check, --setup, --quit and --start-at-sign-in go alone".into()),
     };
     Ok(out)
 }
@@ -129,7 +140,36 @@ fn quit(home: &Home) -> ExitCode {
     }
 }
 
+/// `--start-at-sign-in on|off`: 0 when it is set, 1 if it could not be
+/// written, 2 where there is no start at sign-in (Linux).
+fn start_at_sign_in(args: &Args, on: bool) -> ExitCode {
+    let exe = match std::env::current_exe() {
+        Ok(exe) => exe,
+        Err(e) => {
+            eprintln!("portos-tray: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let Some(autostart) = autostart::for_this_system(&exe, args.home.as_deref()) else {
+        eprintln!("portos-tray: start at sign-in is supported on Windows and macOS only");
+        return ExitCode::from(2);
+    };
+    match autostart.set(on) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("portos-tray: cannot change start at sign-in: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn main() -> ExitCode {
+    // A daemon the tray starts must not hold its caller's pipes open, or
+    // `$out = portos-tray --check` waits until that daemon exits.
+    #[cfg(windows)]
+    if let Err(e) = portos_ipc_security::disinherit_std_handles() {
+        eprintln!("portos-tray: cannot keep the standard handles from children: {e}");
+    }
     let args = match parse(std::env::args().skip(1)) {
         Ok(a) => a,
         Err(e) => {
@@ -150,6 +190,7 @@ fn main() -> ExitCode {
     match args.mode {
         Mode::Check { show } => check(&args, &home, show),
         Mode::Quit => quit(&home),
+        Mode::StartAtSignIn(on) => start_at_sign_in(&args, on),
         Mode::Tray | Mode::Setup => run_tray(&args, home),
     }
 }
@@ -196,6 +237,11 @@ mod tests {
         assert_eq!(args(&["--check"]).unwrap().mode, Mode::Check { show: false });
         assert_eq!(args(&["--setup"]).unwrap().mode, Mode::Setup);
         assert_eq!(args(&["--quit"]).unwrap().mode, Mode::Quit);
+        assert_eq!(args(&["--start-at-sign-in", "on"]).unwrap().mode, Mode::StartAtSignIn(true));
+        assert_eq!(args(&["--start-at-sign-in", "off"]).unwrap().mode, Mode::StartAtSignIn(false));
+        assert!(args(&["--start-at-sign-in"]).is_err());
+        assert!(args(&["--start-at-sign-in", "yes"]).is_err());
+        assert!(args(&["--start-at-sign-in", "on", "--quit"]).is_err());
         assert!(args(&["--quit", "--setup"]).is_err());
         assert!(args(&["--show"]).is_err());
         assert!(args(&["--home"]).is_err());

@@ -143,7 +143,8 @@ pub fn listen(name: &str, on_connection: OnConnection, stop: CancellationToken) 
     {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
         let path = std::path::PathBuf::from(&name);
-        // We hold the home lock, so an existing socket file is stale.
+        // The caller holds the lock for this endpoint (the home lock, or
+        // the tray's `state/tray.lock`), so an existing socket file is stale.
         let _ = std::fs::remove_file(&path);
         let listener = tokio::net::UnixListener::bind(&path)?;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;

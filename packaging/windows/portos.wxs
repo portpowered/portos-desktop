@@ -19,17 +19,20 @@
   its avatar window beside its worker), and:
 
   - the Start-menu shortcut "Port OS" to portos-tray.exe;
-  - "Start at sign-in": the HKCU Run value PortOS, the same one the tray's
-    menu turns on and off. An upgrade keeps it off if the user turned it
-    off;
   - the install folder on the user's PATH.
+
+  "Start at sign-in" (the HKCU Run value PortOS) belongs to the tray, not
+  to a component: a first install has the tray turn it on, and an
+  uninstall (not the removal of the old version during an upgrade) has it
+  turn it off. An upgrade or a repair leaves it as the user set it from
+  the tray's menu.
 
   A normal (UI) install starts the tray when it finishes. A silent one
   (/qn, /qb) does not, unless LAUNCH=1; LAUNCH=0 stops a UI install from
   starting it. Before files change (install, upgrade or uninstall), the
-  running tray is asked to quit (portos-tray with its quit option, which closes the droid's
-  window) and the daemon to stop (portos stop), so their files are not in
-  use; both are skipped silently when nothing runs. Uninstalling removes
+  running tray is asked to quit (portos-tray with its quit option) and the
+  daemon to stop (portos stop), so their files are not in use; both are
+  skipped silently when nothing runs. Uninstalling removes
   the files, the shortcut, the Run value and the PATH entry; the Port OS
   home (%LOCALAPPDATA%\PortOS) is kept. portos.managed tells `portos
   update` that this installer owns the binary.
@@ -54,11 +57,6 @@
     <Property Id="ARPPRODUCTICON" Value="PortOS.ico" />
     <Property Id="ARPURLINFOABOUT" Value="https://portoperatingsystem.com" />
     <Property Id="ARPNOMODIFY" Value="1" />
-    <!-- The Run value as it is before this install: on an upgrade, empty
-         means the user turned "Start at sign-in" off. -->
-    <Property Id="RUNVALUE">
-      <RegistrySearch Id="RunValueSearch" Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Run" Name="PortOS" Type="raw" />
-    </Property>
 
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="ProgramsFolder" Name="Programs">
@@ -87,7 +85,6 @@
       <ComponentRef Id="Folders" />
       <ComponentRef Id="UserPath" />
       <ComponentRef Id="StartMenuShortcut" />
-      <ComponentRef Id="StartAtSignIn" />
     </Feature>
 
     <!-- Quit the tray and stop the daemon before files change. Both
@@ -95,12 +92,18 @@
          nothing installed yet. -->
     <CustomAction Id="QuitTray" FileRef="portos_tray.exe" ExeCommand="--quit" Execute="immediate" Impersonate="yes" Return="ignore" />
     <CustomAction Id="StopDaemon" FileRef="portos.exe" ExeCommand="stop" Execute="immediate" Impersonate="yes" Return="ignore" />
+    <!-- Start at sign-in, written by the tray: on after a first install,
+         off before an uninstall. A failure leaves the install as it is. -->
+    <CustomAction Id="StartAtSignInOn" FileRef="portos_tray.exe" ExeCommand="--start-at-sign-in on" Execute="immediate" Impersonate="yes" Return="ignore" />
+    <CustomAction Id="StartAtSignInOff" FileRef="portos_tray.exe" ExeCommand="--start-at-sign-in off" Execute="immediate" Impersonate="yes" Return="ignore" />
     <!-- Start the tray once the install has finished. -->
     <CustomAction Id="LaunchTray" FileRef="portos_tray.exe" ExeCommand="" Execute="immediate" Impersonate="yes" Return="asyncNoWait" />
     <InstallExecuteSequence>
       <Custom Action="QuitTray" Before="InstallValidate" Condition="Installed OR WIX_UPGRADE_DETECTED" />
       <Custom Action="StopDaemon" After="QuitTray" Condition="Installed OR WIX_UPGRADE_DETECTED" />
-      <Custom Action="LaunchTray" After="InstallFinalize" Condition="NOT (REMOVE~=&quot;ALL&quot;) AND ((UILevel &gt; 3 AND NOT (LAUNCH=&quot;0&quot;)) OR LAUNCH=&quot;1&quot;)" />
+      <Custom Action="StartAtSignInOff" After="StopDaemon" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="StartAtSignInOn" After="InstallFinalize" Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED AND NOT (REMOVE~=&quot;ALL&quot;)" />
+      <Custom Action="LaunchTray" After="StartAtSignInOn" Condition="NOT (REMOVE~=&quot;ALL&quot;) AND ((UILevel &gt; 3 AND NOT (LAUNCH=&quot;0&quot;)) OR LAUNCH=&quot;1&quot;)" />
     </InstallExecuteSequence>
   </Package>
 
@@ -224,15 +227,6 @@
         WorkingDirectory="INSTALLFOLDER"
         Icon="PortOS.ico" />
       <RegistryValue Root="HKCU" Key="Software\PortOS\Installer" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
-    </Component>
-  </Fragment>
-
-  <Fragment>
-    <!-- "Start at sign-in": the tray's own menu item turns the same value
-         on and off. Written on a first install, and on an upgrade only if
-         it is still there. -->
-    <Component Id="StartAtSignIn" Directory="INSTALLFOLDER" Guid="DF185A4A-2D69-421D-8AE5-7D40F4A47E04" Condition="NOT WIX_UPGRADE_DETECTED OR RUNVALUE">
-      <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Run" Name="PortOS" Type="string" Value="&quot;[#portos_tray.exe]&quot;" KeyPath="yes" />
     </Component>
   </Fragment>
 </Wix>

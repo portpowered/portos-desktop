@@ -3,7 +3,13 @@
 //! directory elsewhere; only this user can open either, see
 //! `portos_runtime::ipc`). A second launch sends it one line, such as
 //! `show`, reads `ok` and exits.
+//!
+//! The first tray holds `state/tray.lock` for as long as it runs, and only
+//! the holder listens. Two trays started at once cannot both listen: on
+//! macOS binding the socket replaces an existing socket file, so without
+//! the lock the second would take over the first's endpoint.
 
+use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
@@ -75,6 +81,22 @@ pub async fn send(home: &Home, request: Request) -> io::Result<bool> {
     }
 }
 
+/// Hands `request` to the tray that holds the lock for `home` (one started
+/// at the same moment may not listen yet), trying until `within` is up.
+/// `Ok(false)` when no tray took it.
+pub async fn hand_over(home: &Home, request: Request, within: Duration) -> io::Result<bool> {
+    let deadline = tokio::time::Instant::now() + within;
+    loop {
+        if send(home, request).await? {
+            return Ok(true);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Ok(false);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 /// Asks the tray running for `home`, if any, to quit, and waits up to
 /// `within` until it has gone. `Ok(false)` when none was running.
 pub async fn quit(home: &Home, within: Duration) -> io::Result<bool> {
@@ -91,11 +113,24 @@ pub async fn quit(home: &Home, within: Duration) -> io::Result<bool> {
     Err(io::Error::new(io::ErrorKind::TimedOut, "the running tray did not quit"))
 }
 
-/// Becomes the tray for `home`: every request a later launch sends goes to
-/// `on_request` until `stop` is cancelled. Fails when another tray took the
-/// endpoint first (Windows) or it cannot be created.
-pub fn listen(home: &Home, on_request: impl Fn(Request) + Send + Sync + 'static, stop: CancellationToken) -> io::Result<()> {
+/// Being the tray for a home: the lock, held until this is dropped.
+#[derive(Debug)]
+pub struct Owner {
+    _lock: File,
+}
+
+/// Becomes the tray for `home`: takes its lock, then every request a later
+/// launch sends goes to `on_request` until `stop` is cancelled. Fails with
+/// `AddrInUse` when another tray holds the lock, or when the endpoint cannot
+/// be created. Keep the [`Owner`] for as long as the tray runs.
+pub fn listen(home: &Home, on_request: impl Fn(Request) + Send + Sync + 'static, stop: CancellationToken) -> io::Result<Owner> {
     std::fs::create_dir_all(home.state_dir())?;
+    let lock = OpenOptions::new().create(true).truncate(false).write(true).open(home.state_dir().join("tray.lock"))?;
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => return Err(io::Error::new(io::ErrorKind::AddrInUse, "another tray runs for this home")),
+        Err(TryLockError::Error(e)) => return Err(e),
+    }
     let on_request = Arc::new(on_request);
     let on_connection: ipc::OnConnection = Arc::new(move |stream, peer| {
         if !peer.is_owner_or_root() {
@@ -121,7 +156,8 @@ pub fn listen(home: &Home, on_request: impl Fn(Request) + Send + Sync + 'static,
             let _ = w.flush().await;
         });
     });
-    ipc::listen(&ipc::tray_endpoint(home), on_connection, stop).map(drop)
+    ipc::listen(&ipc::tray_endpoint(home), on_connection, stop)?;
+    Ok(Owner { _lock: lock })
 }
 
 #[cfg(test)]
@@ -149,7 +185,7 @@ mod tests {
         let got = Arc::new(Mutex::new(Vec::new()));
         let stop = CancellationToken::new();
         let seen = Arc::clone(&got);
-        listen(&home, move |r| seen.lock().unwrap().push(r), stop.clone()).unwrap();
+        let _owner = listen(&home, move |r| seen.lock().unwrap().push(r), stop.clone()).unwrap();
         assert!(send(&home, Request::Show).await.unwrap());
         assert!(send(&home, Request::Setup).await.unwrap());
         assert_eq!(*got.lock().unwrap(), [Request::Show, Request::Setup]);
@@ -165,14 +201,38 @@ mod tests {
         stop.cancel();
     }
 
-    #[cfg(windows)]
     #[tokio::test]
     async fn only_one_tray_listens_per_home() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::new(dir.path().join("home"));
         let stop = CancellationToken::new();
-        listen(&home, |_| {}, stop.clone()).unwrap();
-        assert!(listen(&home, |_| {}, stop.clone()).is_err(), "the endpoint is taken");
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&got);
+        let first = listen(&home, move |r| seen.lock().unwrap().push(r), stop.clone()).unwrap();
+        // A second tray, as if started at the same moment, is refused and
+        // leaves the first's endpoint alone (on macOS binding would replace
+        // the socket file).
+        let second = listen(&home, |_| panic!("the second tray got a request"), stop.clone());
+        assert_eq!(second.unwrap_err().kind(), io::ErrorKind::AddrInUse);
+        assert!(hand_over(&home, Request::Show, Duration::from_secs(5)).await.unwrap());
+        assert_eq!(*got.lock().unwrap(), [Request::Show]);
+
+        // Once the first has gone, the next tray takes over.
+        stop.cancel();
+        drop(first);
+        let stop = CancellationToken::new();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let _next = loop {
+            match listen(&home, |_| {}, stop.clone()) {
+                Ok(owner) => break owner,
+                // The first's pipe instance (Windows) closes as its task ends.
+                Err(e) if std::time::Instant::now() < deadline => {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    let _ = e;
+                }
+                Err(e) => panic!("the next tray could not listen: {e}"),
+            }
+        };
         stop.cancel();
     }
 }

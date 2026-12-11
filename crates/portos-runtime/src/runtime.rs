@@ -245,6 +245,11 @@ pub const LOCAL_EVENT_BUFFER: usize = 1024;
 /// How often a running worker is asked for its health.
 const HEALTH_INTERVAL: Duration = Duration::from_secs(30);
 const DEFAULT_DISPATCH_TIMEOUT_MS: u64 = 30_000;
+/// Messages offered only to clients on this computer through the local API
+/// (`portos devices control`, the tray): Port OS Desktop's own additions to
+/// a canonical interface. Port OS Cloud never sends them, and MCP clients
+/// bring the droid forward with `start-session` instead.
+const LOCAL_ONLY_MESSAGES: &[(&str, &str)] = &[("assistant-session", "show-avatar"), ("assistant-session", "close-avatar")];
 /// How long an `on-demand` instance runs without a command, unless its
 /// `lifecycle.idle_timeout_seconds` says otherwise.
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(portos_config::model::DEFAULT_IDLE_TIMEOUT_SECONDS);
@@ -1095,6 +1100,15 @@ impl Runtime {
         origin: Origin,
         timeout_ms: Option<u64>,
     ) -> Result<DispatchReport, RpcError> {
+        // By the interface's last segment: any namespace of that name is refused.
+        let interface = message.namespace.rsplit('/').next().unwrap_or_default();
+        if origin != Origin::Local && LOCAL_ONLY_MESSAGES.contains(&(interface, message.name.as_str())) {
+            return Err(RpcError::new(
+                error_codes::DENIED,
+                format!("{interface}/{} is offered only to local clients on this computer", message.name),
+            )
+            .with_data("reason", json!("LOCAL_ONLY")));
+        }
         let route = self.resolve(target).await?;
         let lane = self.lane(&route.local_route_id);
         let _serial = lane.lock().await;

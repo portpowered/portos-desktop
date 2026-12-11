@@ -9,22 +9,25 @@ reach WiX. Where `wix` is installed it builds the MSI and runs the
 Windows Installer validation (ICE) rules on it.
 
 Installing it (I14, test plan §8 Windows checks) runs only where
-PORTOS_MSI_INSTALL_TEST=1 is set: the release workflow's Windows runner.
-It installs silently (`/qn LAUNCH=0`) for the runner's user, checks the
-files, the Start-menu shortcut, the Run value and the user PATH, then
-uninstalls and checks they are gone. PORTOS_MSI names the MSI to install
-(the release one); without it the test builds one from fake binaries.
+PORTOS_MSI_INSTALL_TEST=1 and PORTOS_MSI (the release MSI) are set: the
+release workflow's Windows runner. It installs silently (`/qn LAUNCH=0`)
+for the runner's user and checks the files, the Start-menu shortcut, the
+user PATH and start at sign-in; runs the installed `portos-tray --check`
+in a test home; turns start at sign-in off and upgrades, which keeps it
+off; turns it on and uninstalls, and checks that everything is gone.
 Never set PORTOS_MSI_INSTALL_TEST on a machine whose Port OS you use.
 """
 
 import contextlib
 import io
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import unittest.mock
 import xml.etree.ElementTree as ET
@@ -139,14 +142,22 @@ class WxsTests(unittest.TestCase):
         self.assertEqual((link.get("Name"), link.get("Target"), link.get("Icon")), ("Port OS", "[#portos_tray.exe]", "PortOS.ico"))
         icon = self.package.find("w:Icon", NS)
         self.assertEqual((icon.get("Id"), icon.get("SourceFile")), ("PortOS.ico", "$(var.Icon)"))
-        run_value = self.component("StartAtSignIn").find("w:RegistryValue", NS)
-        self.assertEqual(
-            {k: run_value.get(k) for k in ("Root", "Key", "Name", "Value")},
-            # The value the tray's "Start at sign-in" reads and writes.
-            {"Root": "HKCU", "Key": RUN_KEY[5:], "Name": "PortOS", "Value": '"[#portos_tray.exe]"'},
-        )
-        # An upgrade keeps it off when the user turned it off.
-        self.assertEqual(self.component("StartAtSignIn").get("Condition"), "NOT WIX_UPGRADE_DETECTED OR RUNVALUE")
+        # Start at sign-in belongs to the tray: no component writes the Run
+        # value (an upgrade or a repair would put back one the user turned
+        # off, and one the tray wrote would outlive an uninstall).
+        run_values = [r for r in self.wxs.iter(f"{W}RegistryValue") if r.get("Key", "").endswith("CurrentVersion\\Run")]
+        self.assertEqual(run_values, [])
+        actions = {a.get("Id"): a for a in self.package.iter(f"{W}CustomAction")}
+        custom = {c.get("Action"): c for c in self.package.iter(f"{W}Custom")}
+        for action_id, command in (("StartAtSignInOn", "--start-at-sign-in on"), ("StartAtSignInOff", "--start-at-sign-in off")):
+            action = actions[action_id]
+            self.assertEqual((action.get("FileRef"), action.get("ExeCommand"), action.get("Return")), ("portos_tray.exe", command, "ignore"))
+        # On after a first install only; off on an uninstall, not when an
+        # upgrade removes the old version.
+        self.assertEqual(custom["StartAtSignInOn"].get("Condition"), 'NOT Installed AND NOT WIX_UPGRADE_DETECTED AND NOT (REMOVE~="ALL")')
+        self.assertEqual(custom["StartAtSignInOn"].get("After"), "InstallFinalize")
+        self.assertEqual(custom["StartAtSignInOff"].get("Condition"), 'REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE')
+        self.assertEqual(custom["StartAtSignInOff"].get("After"), "StopDaemon")
 
     def test_the_tray_starts_after_a_ui_install_only_and_quits_before_changes(self):
         actions = {a.get("Id"): a for a in self.package.iter(f"{W}CustomAction")}
@@ -155,7 +166,7 @@ class WxsTests(unittest.TestCase):
         self.assertEqual(actions["LaunchTray"].get("Return"), "asyncNoWait")
         launch = custom["LaunchTray"].get("Condition")
         self.assertEqual(launch, 'NOT (REMOVE~="ALL") AND ((UILevel > 3 AND NOT (LAUNCH="0")) OR LAUNCH="1")')
-        self.assertEqual(custom["LaunchTray"].get("After"), "InstallFinalize")
+        self.assertEqual(custom["LaunchTray"].get("After"), "StartAtSignInOn")
         # Quit the tray and stop the daemon (both may not be running).
         self.assertEqual((actions["QuitTray"].get("ExeCommand"), actions["QuitTray"].get("Return")), ("--quit", "ignore"))
         self.assertEqual((actions["StopDaemon"].get("ExeCommand"), actions["StopDaemon"].get("Return")), ("stop", "ignore"))
@@ -245,11 +256,17 @@ def reg_query(key, name):
 
 
 @unittest.skipUnless(
-    os.name == "nt" and os.environ.get("PORTOS_MSI_INSTALL_TEST") == "1",
-    "installs Port OS for this user: set PORTOS_MSI_INSTALL_TEST=1 on a disposable machine (the release workflow's runner)",
+    os.name == "nt" and os.environ.get("PORTOS_MSI_INSTALL_TEST") == "1" and os.environ.get("PORTOS_MSI"),
+    "installs Port OS for this user: set PORTOS_MSI_INSTALL_TEST=1 and PORTOS_MSI on a disposable machine (the release workflow's runner)",
 )
 class InstallTests(unittest.TestCase):
-    """Installs the MSI silently for this user, checks it, uninstalls it."""
+    """Installs the release MSI (PORTOS_MSI) silently for this user, checks
+    it and its tray, upgrades it, and uninstalls it.
+
+    The upgrade installs a second MSI built from the same release build
+    (`package_msi.py --profile release`, so WiX must be on PATH): a new
+    ProductCode at the same version, which the package upgrades in place.
+    """
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -259,42 +276,103 @@ class InstallTests(unittest.TestCase):
         self.shortcut = Path(os.environ["APPDATA"]) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Port OS.lnk"
         if (self.local / "PortOS").exists() or self.folder.exists() or reg_query(RUN_KEY, "PortOS") is not None:
             self.skipTest("Port OS is already installed for this user; not touching it")
+        self.msi = Path(os.environ["PORTOS_MSI"]).resolve()
 
-    def msi(self):
-        if os.environ.get("PORTOS_MSI"):
-            return Path(os.environ["PORTOS_MSI"]).resolve()
-        if not shutil.which("wix"):
-            self.skipTest("set PORTOS_MSI, or install the WiX toolset to build one")
-        fake_build(self.tmp / "target" / "release")
-        code, stdout, err = run("--target-dir", str(self.tmp / "target"), "--out", str(self.tmp / "dist"), "--version", "1.2.3", "--manufacturer", "Test")
-        self.assertEqual(code, 0, err)
-        return Path(stdout.strip())
-
-    def msiexec(self, *args):
-        log = self.tmp / f"msiexec-{args[0][1:]}.log"
-        result = subprocess.run(["msiexec", *args, "/qn", "/l*v", str(log)], capture_output=True, text=True)
+    def msiexec(self, name, *args):
+        log = self.tmp / f"msiexec-{name}.log"
+        result = subprocess.run(["msiexec", *args, "/qn", "/l*v", str(log)], capture_output=True, text=True, timeout=300)
         text = log.read_text(encoding="utf-16", errors="replace") if log.exists() else ""
         return result.returncode, text
 
-    def test_a_silent_install_and_uninstall(self):
-        msi = self.msi()
-        code, log = self.msiexec("/i", str(msi), "LAUNCH=0")
-        self.addCleanup(self.msiexec, "/x", str(msi))
+    def install(self, name, msi):
+        code, log = self.msiexec(name, "/i", str(msi), "LAUNCH=0")
         self.assertEqual(code, 0, log[-4000:])
+        return log
+
+    def tray(self, *args, home=None):
+        """The installed tray, with its output captured to the end."""
+        home_args = ["--home", str(home)] if home else []
+        return subprocess.run(
+            [str(self.folder / "portos-tray.exe"), *home_args, *args], capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL
+        )
+
+    def run_value(self):
+        return reg_query(RUN_KEY, "PortOS")
+
+    def check_installed(self):
         names = sorted(p.relative_to(self.folder).as_posix() for p in self.folder.rglob("*") if p.is_file())
         self.assertEqual(names, [p for p, _ in package_msi.contents(Path("build"))])
         self.assertTrue(self.shortcut.is_file(), self.shortcut)
-        self.assertEqual(reg_query(RUN_KEY, "PortOS"), f'"{self.folder / "portos-tray.exe"}"')
-        self.assertIn(str(self.folder), reg_query(r"HKCU\Environment", "Path") or "")
-        # LAUNCH=0 (and /qn): the tray was not started.
-        self.assertNotIn("Doing action: LaunchTray", log)
+        self.assertIn(str(self.folder).lower(), (reg_query(r"HKCU\Environment", "Path") or "").lower())
 
-        code, log = self.msiexec("/x", str(msi))
+    def check_the_tray_starts_port_os(self):
+        """`portos-tray --check` in a test home: it starts the daemon (with
+        portosw) and returns with its output captured, though the daemon
+        keeps running."""
+        home = self.tmp / "home"
+        self.addCleanup(self.stop_daemon, home)
+        result = self.tray("--check", home=home)
+        self.assertIn(result.returncode, (0, 1), result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["daemon"], "started", report)
+        # The droid needs Codex and unsigned plugins allowed, which the
+        # runner does not have; a missing one is reported by reason.
+        if not report["ok"]:
+            self.assertIn(report["error"]["reason"], ("DROID_SETUP_FAILED", "DROID_UNREACHABLE"), report)
+        self.assertTrue((home / "logs" / "daemon.log").is_file())
+        self.assertEqual(self.status(home), 0, "the daemon runs")
+        # The installer stops only the default home's daemon: stop this one
+        # before the upgrade replaces its files.
+        self.stop_daemon(home)
+
+    def status(self, home):
+        portos = self.folder / "portos.exe"
+        return subprocess.run([str(portos), "--home", str(home), "--no-ephemeral", "status"], capture_output=True, timeout=60).returncode
+
+    def stop_daemon(self, home):
+        portos = self.folder / "portos.exe"
+        if not portos.exists():
+            return
+        subprocess.run([str(portos), "--home", str(home), "stop"], capture_output=True, timeout=60)
+        deadline = time.monotonic() + 30
+        while self.status(home) != 4:  # 4: no daemon
+            self.assertLess(time.monotonic(), deadline, "the daemon did not stop")
+            time.sleep(0.2)
+
+    def second_msi(self):
+        code, stdout, err = run("--profile", "release", "--out", str(self.tmp / "upgrade"), "--manufacturer", "Test")
+        self.assertEqual(code, 0, err)
+        return Path(stdout.strip())
+
+    def test_install_upgrade_and_uninstall(self):
+        upgrade = self.second_msi()
+        log = self.install("install", self.msi)
+        self.addCleanup(self.msiexec, "cleanup", "/x", str(upgrade))
+        self.addCleanup(self.msiexec, "cleanup-first", "/x", str(self.msi))
+        self.check_installed()
+        # LAUNCH=0 (and /qn): the tray was not started, but start at sign-in
+        # was turned on by it.
+        self.assertNotIn("Doing action: LaunchTray", log)
+        self.assertEqual((self.run_value() or "").lower(), f'"{self.folder / "portos-tray.exe"}"'.lower())
+        self.check_the_tray_starts_port_os()
+
+        # The user turns start at sign-in off; an upgrade (which quits the
+        # tray and stops the daemon first) keeps it off.
+        self.assertEqual(self.tray("--start-at-sign-in", "off").returncode, 0)
+        self.assertIsNone(self.run_value())
+        self.install("upgrade", upgrade)
+        self.check_installed()
+        self.assertIsNone(self.run_value(), "the upgrade turned start at sign-in back on")
+
+        # Turned on from the tray again, it is removed by the uninstall.
+        self.assertEqual(self.tray("--start-at-sign-in", "on").returncode, 0)
+        self.assertIsNotNone(self.run_value())
+        code, log = self.msiexec("uninstall", "/x", str(upgrade))
         self.assertEqual(code, 0, log[-4000:])
         self.assertFalse(self.folder.exists(), "the install folder is removed")
         self.assertFalse(self.shortcut.exists())
-        self.assertIsNone(reg_query(RUN_KEY, "PortOS"))
-        self.assertNotIn(str(self.folder), reg_query(r"HKCU\Environment", "Path") or "")
+        self.assertIsNone(self.run_value())
+        self.assertNotIn(str(self.folder).lower(), (reg_query(r"HKCU\Environment", "Path") or "").lower())
 
 
 if __name__ == "__main__":

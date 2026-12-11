@@ -3366,6 +3366,7 @@ version = "0.3.0"
 dependencies = [
  "png",
  "portos-config",
+ "portos-ipc-security",
  "portos-runtime",
  "serde_json",
  "tao",

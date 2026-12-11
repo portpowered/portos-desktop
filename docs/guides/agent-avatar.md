@@ -179,7 +179,7 @@ While a turn is running, another `start-session` is refused with [`AGENT_BUSY`](
 
 **The droid to Claude and Codex.** The droid's `AGENTS.md` tells it to hand coding work to `codex exec --cd <repo> "<task>"` or `claude -p "<task>"`, and to ask Claude what it has done with `claude -p --continue "<question>"` (or `--resume <session-id>`) in the repository. These are the `codex` and `claude` on its `PATH`; the doctor reports whether `claude` is there.
 
-**Showing and closing the window.** Two more messages on `assistant-session` are Port OS Desktop's own, for local clients such as the [tray launcher](cli.md#the-tray-launcher-portos-tray); Port OS Cloud never sends them. `show-avatar` opens the droid's window if it is closed and brings it to the front; `close-avatar` closes it (the instance keeps running, and the wake word still opens it). Neither takes a body or starts a session.
+**Showing and closing the window.** Two more messages on `assistant-session` are Port OS Desktop's own, for local clients such as the [tray launcher](cli.md#the-tray-launcher-portos-tray). From Port OS Cloud or an MCP client they are refused with [`LOCAL_ONLY`](../reference/errors.md#local_only). `show-avatar` opens the droid's window if it is closed and brings it to the front; `close-avatar` closes it (the instance keeps running, and the wake word still opens it). Neither takes a body or starts a session.
 
 ```sh
 portos devices control Droid assistant-session show-avatar

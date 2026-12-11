@@ -9,7 +9,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr;
 
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
-use windows_sys::Win32::Foundation::{HANDLE, LocalFree};
+use windows_sys::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, LocalFree, SetHandleInformation};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1, SE_KERNEL_OBJECT,
 };
@@ -162,6 +162,33 @@ pub fn is_owned_by_current_user(pipe: &impl AsRawHandle) -> io::Result<bool> {
         unsafe { sid_string(owner) }
     })?;
     Ok(owner == current_user_sid()?)
+}
+
+/// Makes this process's standard input, output and error handles
+/// non-inheritable, so a long-lived child (a daemon) started later does not
+/// keep them open. Without this, a caller that captures the output reads
+/// until that child exits, as Windows passes every inheritable handle to
+/// every child. `Stdio::inherit` still works: the standard library passes a
+/// duplicate. A process with no standard handles (a GUI one) has nothing to
+/// change.
+pub fn disinherit_std_handles() -> io::Result<()> {
+    let handles = [io::stdin().as_raw_handle(), io::stdout().as_raw_handle(), io::stderr().as_raw_handle()];
+    for handle in handles {
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            continue;
+        }
+        // SAFETY: the standard handles stay open for the process's life; the
+        // call changes only the handle's inherit flag.
+        if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) } == 0 {
+            let e = last_error();
+            // A console handle that is not a real handle cannot be changed
+            // and is not inherited as a pipe would be.
+            if e.raw_os_error() != Some(6) {
+                return Err(e);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Reads `info` from the pipe's security descriptor and hands the owner SID
