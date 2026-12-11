@@ -8,6 +8,8 @@
 //!   goes off. Once through the local API, once as Claude would, through
 //!   `portos mcp`.
 //! - Sessions end, and unknown ones are `NOT_FOUND`.
+//! - Another agent's session (Claude Code saying "your code just finished"
+//!   through `portos mcp`) brings the window forward with the reply.
 //! - `portos agent setup` and `doctor`.
 //!
 //! Needs `cargo build --workspace` first.
@@ -199,6 +201,60 @@ fn told_to_do_things_through_the_local_api_and_mcp() {
 }
 
 /// One MCP `tools/call control` through `portos mcp`.
+/// The avatar page's event stream (`/v1/events`), read as the window does.
+struct PageEvents {
+    lines: BufReader<std::net::TcpStream>,
+}
+
+impl PageEvents {
+    /// Connects to the droid's page and waits for its first frame.
+    fn open(home: &TestHome) -> PageEvents {
+        let url = std::fs::read_to_string(home.home.instance_data_dir("agent").join("avatar-url")).unwrap();
+        let rest = url.trim().strip_prefix("http://").unwrap();
+        let (host, query) = rest.split_once('/').unwrap();
+        let token = query.split_once("t=").unwrap().1;
+        let mut stream = std::net::TcpStream::connect(host).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        write!(stream, "GET /v1/events?t={token} HTTP/1.1\r\nHost: {host}\r\n\r\n").unwrap();
+        let mut events = PageEvents { lines: BufReader::new(stream) };
+        events.next_where(|_| true);
+        events
+    }
+
+    fn next_where(&mut self, pred: impl Fn(&Value) -> bool) -> Value {
+        let mut line = String::new();
+        loop {
+            line.clear();
+            assert!(self.lines.read_line(&mut line).unwrap() > 0, "the page's event stream ended");
+            if let Some(v) = line.trim_end().strip_prefix("data: ").and_then(|d| serde_json::from_str::<Value>(d).ok())
+                && pred(&v)
+            {
+                return v;
+            }
+        }
+    }
+}
+
+/// Claude Code (for example from its Stop hook) tells the user its work is
+/// done through the existing `start-session`: the droid comes forward and
+/// says the reply, with no new message type.
+#[test]
+fn another_agent_starts_a_session_through_mcp_and_the_droid_comes_forward() {
+    let th = home_with_droid("wake_engine = \"off\"\n");
+    let h = th.path();
+    let _d = start_daemon(h);
+    wait_state(h, "idle");
+    let mut page = PageEvents::open(&th);
+
+    let r = mcp_control(h, "Droid", "assistant-session/start-session", &json!({"initialText": "Tell me my code just finished"}));
+    assert_eq!(r["isError"], false, "{r}");
+    let frame = page.next_where(|v| v["say"].is_object());
+    assert_eq!(frame["say"]["text"], "You said: Tell me my code just finished");
+    // `voice = "off"`: the window comes forward and shows it, silently.
+    assert_eq!(frame["say"]["aloud"], false);
+    assert_eq!(frame["state"], "speaking");
+}
+
 fn mcp_control(home: &Path, target: &str, message: &str, body: &Value) -> Value {
     let mut child = portos(home).arg("mcp").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
     let mut stdin = child.stdin.take().unwrap();

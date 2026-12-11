@@ -10,6 +10,7 @@ Each release also calls out every change to permissions, data retention, network
 
 - **The droid's Codex client now comes from the shared portos-rs `portos-codex` crate.** The agent plugin starts `codex app-server` and makes its calls (sign-in, threads, turns, voice calls) through the same client as Echo, instead of a copy of its own. It is a git dependency pinned to a portos-rs commit.
 - **Hanging up stops the droid's text request.** Ending the voice call or the session while the droid works on a text request now interrupts that turn (`TURN_CANCELLED`) instead of letting it run on; a hang-up mid-turn ends the session. When Codex refuses a request, the error is `CODEX_REFUSED` with Codex's own message.
+- **The droid comes forward for other agents.** When another agent starts a session (`assistant-session/start-session`, for example from a Claude Code Stop hook saying "your code just finished"), the droid's window comes to the front and the reply is said aloud with the computer's own speech voice (shown only with `voice = "off"`). Sessions you start by voice or a click are unchanged.
 
 ## [0.2.0] - 2026-12-10
 

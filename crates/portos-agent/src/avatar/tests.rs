@@ -233,6 +233,7 @@ async fn events_stream_latest_frame() {
         login: Some(crate::codex::Login { url: "https://example.test/device".into(), code: "AB-12".into() }),
         voice: false,
         session: None,
+        say: None,
     });
     let mut events = Events::open(&server).await;
     let first = events.frame().await;

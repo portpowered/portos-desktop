@@ -162,7 +162,13 @@ The droid is a Port OS device: route `agent/assistant`, named after `name`, with
 { "initialText": "Turn off the kitchen light and tell me when it's done." }
 ```
 
-The text runs as the droid's next turn, in the current session or a new one, and its answer is shown as a caption. The reply to `start-session` comes at once: `{sessionId, state}`, with `state` `thinking`. From a terminal the same is:
+The text runs as the droid's next turn, in the current session or a new one, and its answer is shown as a caption. Because the user did not ask for it, the droid's window comes forward (even if it was minimized) and, unless `voice = "off"`, the answer is also said aloud in the computer's own voice; nothing leaves the computer for that. A session the user started by voice or with a click is answered by the call as usual.
+
+**"Your code just finished."** To have the droid tell you when Claude Code finishes, give Claude Code a [Stop hook](https://docs.claude.com/en/docs/claude-code/hooks) that runs:
+
+```sh
+portos devices control Droid assistant-session start-session --body '{"initialText": "Tell me in one short sentence that my Claude Code task just finished."}'
+``` The reply to `start-session` comes at once: `{sessionId, state}`, with `state` `thinking`. From a terminal the same is:
 
 ```sh
 portos devices control Droid assistant-session start-session --body '{"initialText": "What is on my calendar?"}'
