@@ -13,8 +13,11 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request cancels its older run. On main every commit
+# gets its own complete run: a release tag's test gates are main's run for
+# the tagged commit (release.yml's `tests` job).
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}${{ github.ref == 'refs/heads/main' && format('-{0}', github.sha) || '' }}
   cancel-in-progress: true
 
 env:
@@ -38,6 +41,10 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+  # release.yml's rust-tests and python-tests gates are this job's results
+  # for the commit (scripts/release.py ci-tests, by the names
+  # `test (<os>)`): keep the steps what those gates stand for. The job id
+  # `test` also keys the rust-cache.
   test:
     name: test (${{ matrix.os }})
     timeout-minutes: 12

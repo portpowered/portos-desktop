@@ -29,10 +29,11 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
-# Budget: the run finishes in under 10 minutes. Each target's tests and its
-# release build run as two jobs side by side, and the tests reuse the
-# compiled dependencies that ci.yml saves on main (same cache key, same
-# flags, same environment).
+# Budget: the run finishes in under 10 minutes, runner queueing included.
+# The tests are not run again here: the test gates come from ci.yml's test
+# jobs for the same commit (the `tests` job), which run at the same time on
+# a pull request and ran on main before a tag. Only the release builds take
+# runners, and they restore release-cache.yml's compiled dependencies.
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
@@ -57,62 +58,60 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
       - run: python3 scripts/release.py check-tag "${{ steps.tag.outputs.tag }}"
 
-  # The rust-tests and python-tests gates: the same steps as ci.yml's test
-  # job, on the tagged commit. A failure is recorded, not hidden, and fails
-  # the manifest step in the draft job.
-  test:
-    name: test (${{ matrix.os }})
-    needs: check
-    timeout-minutes: 12
-    strategy:
-      fail-fast: false
-      matrix:
-        # Ubuntu 24.04: setup-python has no 3.9 for the newer images.
-        os: [ubuntu-24.04, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+  # The rust-tests and python-tests gates, from ci.yml's test job on each
+  # OS for this commit: the same commands (cargo build --all-targets,
+  # nextest with the ci profile, the doctests, the SDK tests and
+  # tests/python/parallel.py), so the release does not run them twice. On a
+  # pull request that is ci.yml's pull_request run for the head commit
+  # (github.sha is the merge commit there; both runs test the same merge);
+  # on a tag, main's push run for the tagged commit. A target passes only
+  # when its ci.yml job concluded success; no run, a failed or unfinished
+  # job fails it, and the gate files carry the run and job URLs. The job
+  # waits for ci.yml, polling the API every 20 seconds for up to 12 minutes.
+  tests:
+    name: tests (from ci.yml)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.9"
-      # The job is named `test` like ci.yml's, so this restores main's cache.
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: false
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest
-      - id: target
-        shell: bash
-        run: echo "name=$(python -c 'import sys; sys.path.insert(0, "scripts"); import package; print(package.host_platform())')" >> "$GITHUB_OUTPUT"
-      - run: cargo build --workspace --all-targets --locked
-        timeout-minutes: 9
-      - id: rust
+      - id: ci
         continue-on-error: true
-        shell: bash
-        run: |
-          cargo nextest run --workspace --locked --no-fail-fast --profile ci
-          cargo test --workspace --locked --doc
-        timeout-minutes: 8
-      - id: python
-        continue-on-error: true
-        shell: bash
-        run: |
-          python -m unittest discover -s sdk/python/tests -v
-          python tests/python/parallel.py --timeout 240
-        timeout-minutes: 7
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          EVENT: ${{ github.event_name == 'pull_request' && 'pull_request' || 'push' }}
+        run: python3 scripts/release.py ci-tests --repository "$GITHUB_REPOSITORY" --sha "$SHA" --event "$EVENT" --output "$GITHUB_OUTPUT"
+      # No output (the step crashed) records no gate, which the manifest
+      # reports as missing.
       - if: always()
         uses: ./.github/actions/gates
         with:
-          file: ${{ steps.target.outputs.name }}-tests
-          target: ${{ steps.target.outputs.name }}
-          gates: '{"rust-tests": "${{ steps.rust.outcome }}", "python-tests": "${{ steps.python.outcome }}"}'
+          file: linux-amd64-tests
+          target: linux-amd64
+          gates: ${{ steps.ci.outputs.linux-amd64-gates || '{}' }}
+          evidence: ${{ steps.ci.outputs.linux-amd64-evidence || '{}' }}
+      - if: always()
+        uses: ./.github/actions/gates
+        with:
+          file: windows-x64-tests
+          target: windows-x64
+          gates: ${{ steps.ci.outputs.windows-x64-gates || '{}' }}
+          evidence: ${{ steps.ci.outputs.windows-x64-evidence || '{}' }}
+      - if: always()
+        uses: ./.github/actions/gates
+        with:
+          file: macos-arm64-tests
+          target: macos-arm64
+          gates: ${{ steps.ci.outputs.macos-arm64-gates || '{}' }}
+          evidence: ${{ steps.ci.outputs.macos-arm64-evidence || '{}' }}
 
-  # The package gate and the release files, built side by side with the
-  # tests from the same commit.
+  # The package gate and the release files. It does not wait for the tag
+  # check: the draft job needs both.
   package:
     name: package (${{ matrix.os }})
-    needs: check
     timeout-minutes: 12
     strategy:
       fail-fast: false
@@ -178,8 +177,8 @@ jobs:
 
   draft:
     name: evidence and draft release
-    needs: [check, test, package]
-    if: always() && needs.check.result == 'success' && needs.test.result != 'cancelled' && needs.package.result != 'cancelled'
+    needs: [check, tests, package]
+    if: always() && needs.check.result == 'success' && needs.tests.result != 'cancelled' && needs.package.result != 'cancelled'
     timeout-minutes: 5
     runs-on: ubuntu-latest
     permissions:
@@ -194,7 +193,7 @@ jobs:
         run: |
           mkdir -p gates
           # upload-artifact drops the common folder: an artifact with only
-          # gates/ (a test job's) has its results at the top.
+          # gates/ (the tests job's) has its results at the top.
           cp in/*/gates/*.json gates/ 2>/dev/null || true
           cp in/release-*-tests/*.json gates/ 2>/dev/null || true
           # A target without an archive is reported by the manifest step.

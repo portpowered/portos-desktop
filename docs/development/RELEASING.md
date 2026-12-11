@@ -18,7 +18,7 @@ Every step below runs locally as well as in CI. The scripts need Python 3.9 or l
    python scripts/release.py notes X.Y.Z
    ```
 
-5. Merge the change to `main` with the usual review.
+5. Merge the change to `main` with the usual review, and wait for its `ci` run on `main` to pass: the release takes its test gates from that run (step 2).
 
 ## 2. Tag and build
 
@@ -32,15 +32,16 @@ git push origin vX.Y.Z
 The tag starts `.github/workflows/release.yml`, once. Do not re-run it for the same tag; fix the problem and release a new version instead. It:
 
 1. checks the tag and the changelog;
-2. on Windows, macOS and Linux runners, runs the Rust and Python tests on the tagged commit and, in a parallel job per target, builds the release archive, the macOS `.pkg`, the `.deb` (when the `PORTOS_DEB_MAINTAINER` repository variable is set) and one CycloneDX SBOM per target, and records each gate's result;
-3. merges the targets' files and `SHA256SUMS`, writes the docs snapshot (`portos-X.Y.Z-docs.tar.gz`) and the unsigned build provenance (`provenance.intoto.json`);
-4. writes `evidence.json`, which fails the run on a missing, skipped or failed gate, a missing archive, SBOM or provenance, or incomplete release docs;
-5. writes `release.json`, the update metadata, and the Homebrew and winget manifests (winget only when `PORTOS_WINGET_IDENTIFIER` and `PORTOS_WINGET_PUBLISHER` are set);
-6. creates a **draft** pre-release with the changelog section as its notes.
+2. records each target's `rust-tests` and `python-tests` gates from `ci.yml`'s `test (<os>)` job for the tagged commit, `main`'s push run, instead of running the tests again (`python scripts/release.py ci-tests`). A target passes only when its job concluded success; the gate files and `evidence.json` (`gateEvidence`) carry the run and job URLs. The `tests` job waits up to 12 minutes for that run to finish; a tag on a commit with no `ci` run on `main`, or one that failed or was cancelled, fails the release (re-run `ci` for the commit, or tag a commit that passed);
+3. on Windows, macOS and Linux runners, side by side, builds the release archive, the macOS `.pkg`, the `.deb` (when the `PORTOS_DEB_MAINTAINER` repository variable is set) and one CycloneDX SBOM per target, and records each `package` gate's result;
+4. merges the targets' files and `SHA256SUMS`, writes the docs snapshot (`portos-X.Y.Z-docs.tar.gz`) and the unsigned build provenance (`provenance.intoto.json`);
+5. writes `evidence.json`, which fails the run on a missing, skipped or failed gate, a missing archive, SBOM or provenance, or incomplete release docs;
+6. writes `release.json`, the update metadata, and the Homebrew and winget manifests (winget only when `PORTOS_WINGET_IDENTIFIER` and `PORTOS_WINGET_PUBLISHER` are set);
+7. creates a **draft** pre-release with the changelog section as its notes.
 
 Nothing is published by the workflow.
 
-The whole run takes under 10 minutes. A pull request that changes the workflow, `scripts/release.py`, `scripts/package*.py` or `scripts/sbom.py` runs it as a dry run against the workspace version: every step except the draft release.
+The whole run takes under 10 minutes, runner queueing included. A pull request that changes the workflow, `scripts/release.py`, `scripts/package*.py` or `scripts/sbom.py` runs it as a dry run against the workspace version: every step except the draft release, with the test gates from the pull request's own `ci` run for its head commit.
 
 The Windows `package` job builds the MSI: it installs the WiX toolset 5.0.2 (`dotnet tool install --global wix`; WiX 6 and later need a maintenance-fee EULA accepted first), runs `python scripts/package_msi.py --profile release --manufacturer <name> --out dist`, which adds its line to `dist/SHA256SUMS`, and then installs it silently for the runner's user, checks it, runs the installed `portos-tray --check` in a test home, upgrades it with a second MSI built from the same build (start at sign-in, turned off, stays off) and uninstalls it (`PORTOS_MSI_INSTALL_TEST=1 PORTOS_MSI=<the msi> python -m unittest tests/python/test_package_msi.py`). The publisher is the repository variable `PORTOS_MSI_MANUFACTURER`, or `Port OS` when it is unset. The MSI is per user: it installs to `%LOCALAPPDATA%\Programs\PortOS` with no administrator rights, adds that folder to the user's `PATH`, a **Port OS** Start-menu shortcut to `portos-tray.exe` and the tray's start at sign-in, and starts the tray after an interactive install (`LAUNCH=1` starts it after a silent one, `LAUNCH=0` never). Uninstalling quits the tray, stops the daemon and removes all of it; the home in `%LOCALAPPDATA%\PortOS` is kept. Never set `PORTOS_MSI_INSTALL_TEST` on a computer whose Port OS you use.
 
@@ -50,6 +51,7 @@ Download the `evidence` artifact from the workflow run and check:
 
 - `"passed": true`, and `problems` is empty;
 - every target has its archive and SBOM, and `provenance` names the commit you tagged;
+- `gateEvidence` names, for every target's `rust-tests` and `python-tests`, a `ci.yml` run and job for the commit you tagged that concluded `success`;
 - every entry under `notShipped` is something this release does not advertise (test plan R08);
 - `docs` has `releaseNotes`, `upgradeNotes` and `snapshot`, and you accept each `notWritten` entry for this release.
 
