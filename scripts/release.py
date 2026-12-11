@@ -26,6 +26,7 @@ runs them; each also runs locally.
         OUT/SHA256SUMS (test plan DOC08).
 
     python scripts/release.py manifest OUT --gates DIR --commit SHA [--version V]
+            [--signing DIR] [--sign-jobs JSON] [--summary FILE]
         Writes OUT/evidence.json: the commit, every archive with its
         SHA-256, the gate results per target from DIR/*.json, the release
         docs, and what is not shipped yet (scripts/release-gates.json).
@@ -35,6 +36,15 @@ runs them; each also runs locally.
         release notes, its upgrade notes (after the first release), the
         docs snapshot, or a document of the docs inventory that is neither
         present nor listed as not written yet.
+        With --signing, each artifact is marked signed, notarized and
+        stapled from the signing jobs' records (scripts/signing.py verify;
+        a record counts only for the bytes it names), and how that was
+        checked. `signing` in release-gates.json says what each target's
+        artifacts need: notShipped.signing names what is still missing (and
+        is left out when nothing is), and `release.prerelease` is true
+        unless nothing is missing and the version is not a pre-release
+        version. --sign-jobs gives each signing job's result; a signing job
+        that failed, or a record that says so, fails the manifest.
 
     python scripts/release.py ci-tests --repository OWNER/NAME --sha SHA --event EVENT [--output FILE]
         The rust-tests and python-tests gates from ci.yml's test jobs for
@@ -279,25 +289,113 @@ def check_provenance(out: Path, commit: str) -> list:
     return problems
 
 
-def manifest(out: Path, gates_dir: Path, commit: str, version: str, config_file: Path = GATES_FILE, root: Path = REPO) -> dict:
+def classify(name: str, targets) -> tuple:
+    """(kind, target) of a release file named in SHA256SUMS."""
+    deb = re.fullmatch(r"portos_[^_]+_([a-z0-9]+)\.deb", name)
+    if deb:
+        return "deb", f"linux-{deb.group(1)}"
+    if name.endswith(SBOM_SUFFIX):
+        return "sbom", next((t for t in targets if name.endswith(f"-{t}{SBOM_SUFFIX}")), None)
+    if name.endswith(DOCS_SUFFIX):
+        return "docs", None
+    # Installers name their target like archives do; only archives count as the target's archive.
+    return INSTALLER_KINDS.get(Path(name).suffix, "archive"), next((t for t in targets if f"-{t}." in name), None)
+
+
+# What a signing record can say about an artifact (scripts/signing.py verify).
+SIGNATURE_PROPERTIES = ("signed", "notarized", "stapled")
+# A signing job's result that means it did not finish (release.yml `needs.<job>.result`).
+SIGN_JOB_FAILED = ("failure", "cancelled")
+
+
+def signing_records(signing_dir: Path) -> dict:
+    """{target: record} from the signing jobs' records in `signing_dir`."""
+    records = {}
+    for file in sorted(signing_dir.glob("*.json")) if signing_dir and signing_dir.is_dir() else []:
+        record = json.loads(file.read_text(encoding="utf-8"))
+        records[record["target"]] = record
+    return records
+
+
+def apply_signing(artifacts: list, config: dict, version: str, records: dict, sign_jobs: dict) -> tuple:
+    """Marks each artifact signed, notarized and stapled from the signing
+    records, and words what is not shipped from what is missing (release
+    plan §6). Returns (signing, notShipped, release, problems): `signing`
+    is each signing target's status, and `release` says whether the draft
+    is a pre-release and why. A release is a full release only when every
+    artifact `signing.artifacts` names has every property it needs and the
+    version is not a pre-release version."""
+    signing = config.get("signing", {})
+    status = {}
+    for target in signing.get("artifacts", {}):
+        record, result = records.get(target), (sign_jobs or {}).get(target)
+        if record and record.get("status") == "signed" and result not in SIGN_JOB_FAILED:
+            status[target] = "signed"
+        elif record:
+            status[target] = f"failed: {record.get('reason') or f'the signing job ended {result}'}"
+        elif result in SIGN_JOB_FAILED:
+            status[target] = f"failed: the signing job ended {result}"
+        elif result == "skipped":
+            status[target] = "skipped: only a pushed tag signs"
+        elif result:
+            status[target] = "not set up: the release-signing environment has no signing secrets"
+        else:
+            status[target] = "not run"
+    problems = [f"{target}: signing {s}" for target, s in status.items() if s.startswith("failed")]
+    for artifact in artifacts:
+        signed = records.get(artifact["target"], {}).get("artifacts", {}).get(artifact["name"])
+        if signed and signed.get("sha256") != artifact["sha256"]:
+            problems.append(f"{artifact['name']}: the signing record is for other bytes")
+            signed = None
+        for prop in SIGNATURE_PROPERTIES:
+            artifact[prop] = bool(signed and signed.get(prop))
+        artifact["verification"] = signed.get("verification") if signed else None
+
+    missing, installers = [], []
+    for target, kinds in signing.get("artifacts", {}).items():
+        for kind, need in kinds.items():
+            found = [a for a in artifacts if a["target"] == target and a["kind"] == kind]
+            if not found:
+                missing.append(f"no {kind} for {target} was built")
+            elif any(not a[prop] for a in found for prop in need["needs"]):
+                missing.append(need["missing"])
+            else:
+                continue
+            if need.get("install"):
+                installers.append(need["install"])
+    not_shipped = dict(config["notShipped"])
+    if missing:
+        not_shipped["signing"] = f"{signing.get('notShipped', 'artifact signing')}: " + "; ".join(missing)
+    if installers:
+        not_shipped["install"] = "; ".join([not_shipped["install"], *installers])
+    reasons = []
+    if "-" in version:
+        reasons.append(f"{version} is a pre-release version")
+    if missing:
+        reasons.append("not every Windows and macOS artifact is signed and notarized (notShipped.signing)")
+    return status, not_shipped, {"prerelease": bool(reasons), "reasons": reasons}, problems
+
+
+def manifest(
+    out: Path,
+    gates_dir: Path,
+    commit: str,
+    version: str,
+    config_file: Path = GATES_FILE,
+    root: Path = REPO,
+    signing_dir: Path = None,
+    sign_jobs: dict = None,
+) -> dict:
     config = json.loads(config_file.read_text(encoding="utf-8"))
     out.mkdir(parents=True, exist_ok=True)
     problems = package.verify(out)
     artifacts = []
     for line in (out / "SHA256SUMS").read_text(encoding="utf-8").splitlines() if (out / "SHA256SUMS").exists() else []:
         digest, name = line.split("  ", 1)
-        deb = re.fullmatch(r"portos_[^_]+_([a-z0-9]+)\.deb", name)
-        if deb:
-            kind, target = "deb", f"linux-{deb.group(1)}"
-        elif name.endswith(SBOM_SUFFIX):
-            kind, target = "sbom", next((t for t in config["targets"] if name.endswith(f"-{t}{SBOM_SUFFIX}")), None)
-        elif name.endswith(DOCS_SUFFIX):
-            kind, target = "docs", None
-        else:
-            # Installers name their target like archives do; only archives count as the target's archive.
-            kind = INSTALLER_KINDS.get(Path(name).suffix, "archive")
-            target = next((t for t in config["targets"] if f"-{t}." in name), None)
-        artifacts.append({"name": name, "kind": kind, "sha256": digest, "target": target, "signed": False})
+        kind, target = classify(name, config["targets"])
+        artifacts.append({"name": name, "kind": kind, "sha256": digest, "target": target})
+    signing, not_shipped, release, signing_problems = apply_signing(artifacts, config, version, signing_records(signing_dir), sign_jobs)
+    problems.extend(signing_problems)
     results, gate_evidence = {}, {}
     for file in sorted(gates_dir.glob("*.json")):
         data = json.loads(file.read_text(encoding="utf-8"))
@@ -328,7 +426,9 @@ def manifest(out: Path, gates_dir: Path, commit: str, version: str, config_file:
         "gates": gates,
         "gateEvidence": gate_evidence,
         "gateDescriptions": config["gates"],
-        "notShipped": config["notShipped"],
+        "signing": signing,
+        "notShipped": not_shipped,
+        "release": release,
         "sbom": {t: next((a["name"] for a in artifacts if a["target"] == t and a["kind"] == "sbom"), None) for t in config["targets"]},
         "provenance": (
             None
@@ -342,6 +442,20 @@ def manifest(out: Path, gates_dir: Path, commit: str, version: str, config_file:
     }
     (out / "evidence.json").write_bytes((json.dumps(evidence, indent=2) + "\n").encode("utf-8"))
     return evidence
+
+
+def signing_summary(evidence: dict) -> list:
+    """Each signing target's status, each of its artifacts' signatures,
+    and the release type."""
+    lines = [f"signing {target}: {status}" for target, status in evidence["signing"].items()]
+    for a in evidence["artifacts"]:
+        if a["signed"] or a["target"] in evidence["signing"] and a["kind"] in ("archive", "msi", "pkg"):
+            done = [p for p in SIGNATURE_PROPERTIES if a.get(p)]
+            lines.append(f"{a['name']}: {', '.join(done) if done else 'unsigned'}")
+    release = evidence["release"]
+    kind = "a pre-release" if release["prerelease"] else "a full release"
+    lines.append(f"draft as {kind}" + (f": {'; '.join(release['reasons'])}" if release["reasons"] else ""))
+    return lines
 
 
 CI_WORKFLOW = "ci.yml"
@@ -479,6 +593,9 @@ def main(argv=None) -> int:
     p.add_argument("--commit", required=True)
     p.add_argument("--version")
     p.add_argument("--root", type=Path, default=REPO, help="the source checkout whose docs are checked (default: this one)")
+    p.add_argument("--signing", type=Path, help="the signing jobs' records (scripts/signing.py verify); none: every artifact is unsigned")
+    p.add_argument("--sign-jobs", type=json.loads, default={}, help='JSON of target to its signing job\'s result, such as {"windows-x64": "skipped"}')
+    p.add_argument("--summary", type=Path, help="append what was signed and the release type to this Markdown file (GITHUB_STEP_SUMMARY)")
     p = sub.add_parser("ci-tests", help="the test gates from ci.yml's test jobs for a commit")
     p.add_argument("--repository", required=True, help="OWNER/NAME")
     p.add_argument("--sha", required=True, help="the commit ci.yml tested (a pull request's head commit)")
@@ -510,7 +627,13 @@ def main(argv=None) -> int:
             print(f"release: wrote {docs_snapshot(args.out, version)}")
         elif args.command == "manifest":
             version = args.version or workspace_version(REPO / "Cargo.toml")
-            evidence = manifest(args.out, args.gates, args.commit, version, root=args.root)
+            evidence = manifest(args.out, args.gates, args.commit, version, root=args.root, signing_dir=args.signing, sign_jobs=args.sign_jobs)
+            lines = signing_summary(evidence)
+            for line in lines:
+                print(f"release: {line}")
+            if args.summary:
+                with args.summary.open("a", encoding="utf-8") as f:
+                    f.write("".join(f"- {line}\n" for line in lines))
             for problem in evidence["problems"]:
                 print(f"release: {problem}", file=sys.stderr)
             if not evidence["passed"]:

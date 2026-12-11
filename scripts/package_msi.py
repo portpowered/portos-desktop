@@ -10,8 +10,9 @@ comment at the top of the .wxs for what it installs and changes.
     python scripts/package_msi.py --profile release --manufacturer NAME
 
 Writes ``dist/portos-<version>-windows-x64.msi`` and adds its line to
-``dist/SHA256SUMS``. Like the archives it is unsigned: Authenticode
-signing is release engineering's. ``--stage-only`` stops after staging,
+``dist/SHA256SUMS``. Like the archives it is unsigned: the release
+workflow's signing job builds it again from Authenticode-signed
+executables and signs it (scripts/signing.py). ``--stage-only`` stops after staging,
 on any host, and prints the staging directory. The manufacturer (the
 publisher shown in Apps & features) is passed in, never assumed.
 

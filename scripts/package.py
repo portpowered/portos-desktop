@@ -7,7 +7,8 @@ build (release plan §6), and records its checksum in SHA256SUMS.
 Writes ``dist/portos-<version>-<platform>.zip`` on Windows and ``.tar.gz``
 elsewhere, and adds or replaces its line in ``dist/SHA256SUMS``. The
 archive is unsigned: signing, notarization, SBOM and provenance belong to
-the release workflow (release plan §5). Archives are reproducible: entries
+the release workflow (release plan §5); its signing jobs sign the
+executables and run this again on them (scripts/signing.py). Archives are reproducible: entries
 are sorted and timestamped with ``SOURCE_DATE_EPOCH`` (default 1980-01-01).
 
 Layout (one top-level directory, named like the archive):

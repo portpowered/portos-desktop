@@ -34,14 +34,15 @@ The tag starts `.github/workflows/release.yml`, once. Do not re-run it for the s
 1. checks the tag and the changelog;
 2. records each target's `rust-tests` and `python-tests` gates from `ci.yml`'s `test (<os>)` job for the tagged commit, `main`'s push run, instead of running the tests again (`python scripts/release.py ci-tests`). A target passes only when its job concluded success; the gate files and `evidence.json` (`gateEvidence`) carry the run and job URLs. The `tests` job waits up to 12 minutes for that run to finish; a tag on a commit with no `ci` run on `main`, or one that failed or was cancelled, fails the release (re-run `ci` for the commit, or tag a commit that passed);
 3. on Windows, macOS and Linux runners, side by side, builds the release archive, the macOS `.pkg`, the `.deb` (when the `PORTOS_DEB_MAINTAINER` repository variable is set) and one CycloneDX SBOM per target, and records each `package` gate's result;
-4. merges the targets' files and `SHA256SUMS`, writes the docs snapshot (`portos-X.Y.Z-docs.tar.gz`) and the unsigned build provenance (`provenance.intoto.json`);
-5. writes `evidence.json`, which fails the run on a missing, skipped or failed gate, a missing archive, SBOM or provenance, or incomplete release docs;
-6. writes `release.json`, the update metadata, and the Homebrew and winget manifests (winget only when `PORTOS_WINGET_IDENTIFIER` and `PORTOS_WINGET_PUBLISHER` are set);
-7. creates a **draft** pre-release with the changelog section as its notes.
+4. signs the Windows and macOS files in the `release-signing` environment, once its reviewers approve, when that environment has the signing secrets (step 4 below); without them it signs nothing;
+5. merges the targets' files (the signed ones where a signing job signed them) and `SHA256SUMS`, writes the docs snapshot (`portos-X.Y.Z-docs.tar.gz`) and the unsigned build provenance (`provenance.intoto.json`);
+6. writes `evidence.json`, which fails the run on a missing, skipped or failed gate, a missing archive, SBOM or provenance, incomplete release docs, or signing that was set up but failed;
+7. writes `release.json`, the update metadata, and the Homebrew and winget manifests (winget only when `PORTOS_WINGET_IDENTIFIER` and `PORTOS_WINGET_PUBLISHER` are set);
+8. creates a **draft** release with the changelog section as its notes: a pre-release unless every Windows and macOS file is signed (and notarized) and the version is not a pre-release version (`release` in `evidence.json`).
 
 Nothing is published by the workflow.
 
-The whole run takes under 10 minutes, runner queueing included. A pull request that changes the workflow, `scripts/release.py`, `scripts/package*.py` or `scripts/sbom.py` runs it as a dry run against the workspace version: every step except the draft release, with the test gates from the pull request's own `ci` run for its head commit.
+The whole run takes under 10 minutes, runner queueing included, without signing; signing adds the reviewers' approval, then a few minutes on Windows and Apple's notarization queue (usually minutes) on macOS. A pull request that changes the workflow, `scripts/release.py`, `scripts/release-gates.json`, `scripts/signing.py`, `scripts/package*.py` or `scripts/sbom.py` runs it as a dry run against the workspace version: every step except signing and the draft release, with the test gates from the pull request's own `ci` run for its head commit. Its signing jobs show as skipped, and they never reach the `release-signing` environment.
 
 The Windows `package` job builds the MSI: it installs the WiX toolset 5.0.2 (`dotnet tool install --global wix`; WiX 6 and later need a maintenance-fee EULA accepted first), runs `python scripts/package_msi.py --profile release --manufacturer <name> --out dist`, which adds its line to `dist/SHA256SUMS`, and then installs it silently for the runner's user, checks it, runs the installed `portos-tray --check` in a test home, upgrades it with a second MSI built from the same build (start at sign-in, turned off, stays off) and uninstalls it (`PORTOS_MSI_INSTALL_TEST=1 PORTOS_MSI=<the msi> python -m unittest tests/python/test_package_msi.py`). The publisher is the repository variable `PORTOS_MSI_MANUFACTURER`, or `Port OS` when it is unset. The MSI is per user: it installs to `%LOCALAPPDATA%\Programs\PortOS` with no administrator rights, adds that folder to the user's `PATH`, a **Port OS** Start-menu shortcut to `portos-tray.exe` and the tray's start at sign-in, and starts the tray after an interactive install (`LAUNCH=1` starts it after a silent one, `LAUNCH=0` never). Uninstalling quits the tray, stops the daemon and removes all of it; the home in `%LOCALAPPDATA%\PortOS` is kept. Never set `PORTOS_MSI_INSTALL_TEST` on a computer whose Port OS you use.
 
@@ -52,7 +53,10 @@ Download the `evidence` artifact from the workflow run and check:
 - `"passed": true`, and `problems` is empty;
 - every target has its archive and SBOM, and `provenance` names the commit you tagged;
 - `gateEvidence` names, for every target's `rust-tests` and `python-tests`, a `ci.yml` run and job for the commit you tagged that concluded `success`;
-- every entry under `notShipped` is something this release does not advertise (test plan R08);
+- `signing` says, for `windows-x64` and `macos-arm64`, `signed`, or why not (`not set up`, `skipped`, `failed: ...`);
+- each Windows and macOS archive, the MSI and the PKG has `signed` (and on macOS `notarized`, and for the PKG `stapled`) as you expect, with `verification`: what each check (Get-AuthenticodeSignature; codesign, spctl, notarytool, pkgutil, stapler) found on the exact bytes;
+- `release.prerelease`, and its `reasons`: whether the draft is a pre-release, and why;
+- every entry under `notShipped` is something this release does not advertise (test plan R08); `notShipped.signing` lists each file that is still unsigned and is gone when none is;
 - `docs` has `releaseNotes`, `upgradeNotes` and `snapshot`, and you accept each `notWritten` entry for this release.
 
 To reproduce a check locally, download the draft's files into a directory and run:
@@ -64,18 +68,67 @@ python scripts/release.py manifest <dir> --gates <gates-dir> --commit <sha> --ve
 
 ## 4. Sign
 
-**Not set up.** No release signing key, code-signing certificate or notarization account exists yet. When they do, in the protected signing environment and never on a developer machine or a pull-request runner:
+Signing runs only in the release workflow, for a pushed tag, in the protected GitHub environment `release-signing`: never on a developer machine or a pull-request runner (release plan §6). Two jobs do it, `sign (windows-x64)` and `sign and notarize (macos-arm64)`. Each first checks that the environment has its secrets and variables (a step output, never a failure). Until they are there it signs nothing, and the release is built exactly as before signing existed: unsigned, drafted as a pre-release. Windows and macOS switch on separately.
 
-- sign the archives and installers, and notarize the macOS package;
-- sign the exact bytes of `release.json` with the release key into `release.json.sig`, and attach both; `portos update --from <dir>` on the previous release's binary must accept them;
-- sign the SBOMs and `provenance.intoto.json` with the other artifacts.
+- **Windows** (Azure Trusted Signing, now called Artifact Signing, through Azure's `Azure/artifact-signing-action`): signs every `.exe` the archive and the MSI ship (`python scripts/signing.py binaries windows-x64`), packs the archive and the MSI again from them with the package job's commands, signs the MSI, runs the MSI install test on the signed MSI, and checks every signature with `Get-AuthenticodeSignature` (valid, embedded, timestamped).
+- **macOS** (Developer ID and notarytool): imports the Developer ID Application and Installer certificates into a temporary keychain, signs every executable with the hardened runtime and a secure timestamp (`scripts/signing.py codesign`; the agent worker and the avatar get the microphone and camera entitlements in `packaging/macos/entitlements`), packs the archive and the PKG again, signs the PKG with `productsign`, notarizes both (`xcrun notarytool submit --wait`; the archive as a zip of its own files), staples the PKG's ticket, and checks them with `codesign`, `spctl`, `pkgutil --check-signature` and `stapler validate`. The keychain is deleted at the end, whatever happened.
 
-Until then, release builds cannot update themselves (`portos update` trusts only signed metadata) and the draft must stay a pre-release.
+Each job writes a record of what it found (`scripts/signing.py verify`), bound to the files' SHA-256, and the draft job puts the signed files in place of the unsigned ones. A job that was set up but fails (a signature that does not verify, a rejected notarization) fails the release: it never falls back to unsigned files. To release one platform unsigned on purpose, delete that platform's secrets from the environment; the release is then a pre-release.
+
+### Set up signing (once)
+
+Do these in order. Nothing changes in the workflow: the next tag after the secrets are in signs.
+
+**1. The `release-signing` environment.** Do this first: a tag run creates a missing environment, without protection.
+
+1. In the repository, **Settings → Environments → New environment**, named `release-signing`.
+2. **Required reviewers:** the people (or team) who approve a release, and **Prevent self-review**.
+3. **Deployment branches and tags:** **Selected branches and tags**, with one tag rule `v*`.
+4. Put every secret and variable below in this environment (**Environment secrets** and **Environment variables**), never in the repository's: only a job the reviewers approved can then read them.
+5. Optional, recommended: a tag ruleset on `v*` so that only release owners can push release tags.
+
+**2. Windows: Azure Trusted Signing.** You need an Azure subscription and the organization's legal details; Microsoft's eligibility rules for public-trust certificates apply.
+
+1. In the subscription, **Resource providers**: register `Microsoft.CodeSigning`.
+2. Create the signing account: **Artifact Signing Accounts** (formerly Trusted Signing Accounts) **→ Create**, with a resource group, a name, a region and the Basic tier. Its name is `TRUSTED_SIGNING_ACCOUNT`; its **Account URI** on the Overview page, such as `https://eus.codesigning.azure.net/`, is `TRUSTED_SIGNING_ENDPOINT`.
+3. Give yourself the **Artifact Signing Identity Verifier** role (formerly Trusted Signing Identity Verifier) on the account (**Access control (IAM) → Add role assignment**).
+4. **Identity validation:** in the account, **Identity validations → New identity → Public**, for the organization, with its legal name, website, e-mail addresses and business identifiers. Microsoft checks them, which can take days; wait for **Completed**.
+5. **Certificate profile:** **Certificate profiles → Create → Public Trust**, choosing the completed identity validation. Its name is `TRUSTED_SIGNING_PROFILE`. Its subject is the publisher Windows shows; set the repository variable `PORTOS_MSI_MANUFACTURER` to the same organization name.
+6. **App registration:** **Microsoft Entra ID → App registrations → New registration**, single tenant, such as `portos-desktop-release-signing`. Its **Application (client) ID** is `AZURE_CLIENT_ID` and its **Directory (tenant) ID** is `AZURE_TENANT_ID`. Under **Certificates & secrets → New client secret**, create a secret; its **Value** is `AZURE_CLIENT_SECRET`. Note its expiry date: signing fails once it expires, until you replace it.
+7. **Role:** on the certificate profile, **Access control (IAM) → Add role assignment → Artifact Signing Certificate Profile Signer** (formerly **Trusted Signing Certificate Profile Signer**), assigned to the app registration. Scoped to the profile, the app can sign with that profile and do nothing else.
+8. In `release-signing`: the secret `AZURE_CLIENT_SECRET`, and `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `TRUSTED_SIGNING_ENDPOINT`, `TRUSTED_SIGNING_ACCOUNT` and `TRUSTED_SIGNING_PROFILE` as variables or as secrets (the workflow takes a secret before a variable of the same name).
+
+The workflow signs with the app's client secret. OpenID Connect federation (no stored secret) is not set up.
+
+**3. macOS: Developer ID and notarization.** You need an Apple Developer Program membership for the organization; only its Account Holder can create Developer ID certificates.
+
+1. On a Mac, **Keychain Access → Certificate Assistant → Request a Certificate From a Certificate Authority**, saved to disk.
+2. At [developer.apple.com](https://developer.apple.com/account/resources/certificates/list), **Certificates → +**: create a **Developer ID Application** certificate from that request, and then a **Developer ID Installer** certificate. Download both and open them, so Keychain Access adds them beside their private key.
+3. In Keychain Access, **My Certificates**: export each certificate with its private key as a `.p12`, each with its own strong password.
+4. Encode each: `base64 -i DeveloperIDApplication.p12 | pbcopy`. In `release-signing`, the secrets `APPLE_DEVELOPER_ID_APPLICATION_P12` (the base64) and `APPLE_DEVELOPER_ID_APPLICATION_PASSWORD`, and `APPLE_DEVELOPER_ID_INSTALLER_P12` and `APPLE_DEVELOPER_ID_INSTALLER_PASSWORD` for the installer certificate. Then delete the `.p12` files.
+5. **App Store Connect API key:** [App Store Connect](https://appstoreconnect.apple.com/access/integrations/api) **→ Users and Access → Integrations → App Store Connect API → Team Keys → +**, with **Developer** access. Download the `.p8` (it can be downloaded only once). In `release-signing`, the secrets `APPLE_API_KEY_P8` (`base64 -i AuthKey_<id>.p8`), `APPLE_API_KEY_ID` (the key's ID) and `APPLE_API_ISSUER` (the **Issuer ID** above the list of keys). Then delete the `.p8`.
+
+All seven are secrets.
+
+### Cut a signed release
+
+A tag runs once (step 2), so a release that was built unsigned is never signed afterwards: the signed one is a new version.
+
+1. Set signing up as above.
+2. Prepare the next version (step 1), merge it and wait for `ci` on `main`.
+3. Push its tag. The run waits at the two signing jobs: open it and **Review deployments → release-signing → Approve and deploy**.
+4. Review the evidence (step 3): `signing` is `signed` for both, every Windows and macOS file is `signed` (`notarized`, `stapled`) with its `verification`, `notShipped` has no `signing`, and `release.prerelease` is `false`, so the draft is not marked a pre-release. The run's summary says the same.
+5. If a signing job failed, the run fails and makes no draft. When the cause was passing (Apple's notary service, a timeout), **Re-run failed jobs** signs the same build again; otherwise fix it and release a new version.
+
+### Not set up
+
+- **The release key.** No key signs `release.json` into `release.json.sig` yet, so release builds cannot update themselves (`portos update` trusts only signed metadata) even when the files are signed (`notShipped.signatures`). When it exists: sign the exact bytes of `release.json`, in the protected environment, and attach both; `portos update --from <dir>` on the previous release's binary must accept them.
+- **The other signatures:** the SBOMs, `provenance.intoto.json`, the Linux archives and the `.deb`.
 
 ## 5. Approve and publish
 
 1. Record the approver in the release issue and in the archived evidence.
-2. Publish the draft. Publishing promotes the same files; never rebuild for promotion.
+2. Publish the draft. Publishing promotes the same files; never rebuild for promotion. Keep the draft's pre-release mark: the workflow sets it unless `evidence.json` says `"release": {"prerelease": false}`, and an unsigned release is only ever published as a pre-release.
 3. Open the Homebrew tap and winget-pkgs pull requests from the `package-manager-manifests` artifact once the install tests pass. **Not set up:** the tap repository, the registered winget publisher identity and the signed APT repository.
 4. Update the website download page.
 

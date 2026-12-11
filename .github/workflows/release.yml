@@ -5,7 +5,14 @@
 # writes the evidence manifest and creates a DRAFT pre-release with the
 # changelog section as its notes. Nothing is published: a person reviews
 # the draft and the evidence and publishes it (the human-approval step).
-# The archives are unsigned until signing is set up (release plan §6).
+#
+# Signing (release plan §6): for a pushed tag only, the sign-windows and
+# sign-macos jobs sign the Windows and macOS files in the `release-signing`
+# environment, which its reviewers approve. Each signs only when that
+# environment has its secrets; without them it does nothing, the files stay
+# unsigned and the draft is a pre-release, as before signing existed. The
+# draft is a full release only when every Windows and macOS file is signed
+# (and notarized) and the version is not a pre-release version.
 name: release
 
 on:
@@ -17,8 +24,11 @@ on:
     paths:
       - .github/workflows/release.yml
       - scripts/release.py
+      - scripts/release-gates.json
+      - scripts/signing.py
       - scripts/package*.py
       - scripts/sbom.py
+      - packaging/macos/entitlements/**
       # The installer tests that only this workflow runs (the MSI install).
       - tests/python/test_package*.py
       # The agents' models, which the Windows and macOS packages install.
@@ -35,7 +45,9 @@ concurrency:
 # The tests are not run again here: the test gates come from ci.yml's test
 # jobs for the same commit (the `tests` job), which run at the same time on
 # a pull request and ran on main before a tag. Only the release builds take
-# runners, and they restore release-cache.yml's compiled dependencies.
+# runners, and they restore release-cache.yml's compiled dependencies. A
+# tag with signing set up takes longer: the reviewers' approval, then
+# signing, packing again and notarization (Apple's queue, usually minutes).
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
@@ -174,6 +186,26 @@ jobs:
           # The CycloneDX SBOM of the crates this target's binaries contain.
           python scripts/sbom.py --out dist
           python scripts/package.py --verify dist
+      # The executables the signing jobs sign and pack again: every one the
+      # archive and the installer ship (scripts/signing.py binaries), and on
+      # Windows the fake Codex the MSI install test runs. Staged on every
+      # run, so a pull request's dry run checks the list against the build;
+      # uploaded only for a tag, the only run that signs.
+      - name: executables to sign
+        if: steps.package.outcome == 'success' && runner.os != 'Linux'
+        shell: bash
+        run: |
+          extra=""
+          if [ "$RUNNER_OS" = Windows ]; then extra="--extra portos-fake-codex.exe"; fi
+          # shellcheck disable=SC2086 # one argument per word
+          python scripts/signing.py stage "${{ steps.target.outputs.name }}" target/release unsigned $extra
+      - if: github.ref_type == 'tag' && steps.package.outcome == 'success' && runner.os != 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-${{ steps.target.outputs.name }}
+          path: unsigned/
+          retention-days: 3
+          if-no-files-found: error
       - if: always()
         uses: ./.github/actions/gates
         with:
@@ -182,10 +214,339 @@ jobs:
           gates: '{"package": "${{ steps.package.outcome }}"}'
           dist: true
 
+  # Windows signing with Azure Trusted Signing (Authenticode). Only for a
+  # pushed tag, and only in the `release-signing` environment: a pull
+  # request's dry run skips the job before it reaches the environment. The
+  # first step checks for the environment's secrets and variables (an
+  # output, never a failure): without them nothing else runs and the
+  # Windows files stay unsigned. With them it signs every shipped .exe,
+  # packs the archive and the MSI again from the signed executables, signs
+  # the MSI, runs the MSI install test on it, checks every signature as
+  # Windows sees it, and uploads the signed files with its record
+  # (scripts/signing.py verify) for the draft job. A configured signing that
+  # fails fails the release; it never falls back to unsigned files.
+  sign-windows:
+    name: sign (windows-x64)
+    needs: [package]
+    if: github.ref_type == 'tag'
+    runs-on: windows-latest
+    environment: release-signing
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      TARGET: windows-x64
+    steps:
+      - id: setup
+        name: signing set up?
+        shell: bash
+        env:
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID || vars.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID || vars.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          TRUSTED_SIGNING_ENDPOINT: ${{ secrets.TRUSTED_SIGNING_ENDPOINT || vars.TRUSTED_SIGNING_ENDPOINT }}
+          TRUSTED_SIGNING_ACCOUNT: ${{ secrets.TRUSTED_SIGNING_ACCOUNT || vars.TRUSTED_SIGNING_ACCOUNT }}
+          TRUSTED_SIGNING_PROFILE: ${{ secrets.TRUSTED_SIGNING_PROFILE || vars.TRUSTED_SIGNING_PROFILE }}
+        run: |
+          missing=""
+          for name in AZURE_TENANT_ID AZURE_CLIENT_ID AZURE_CLIENT_SECRET TRUSTED_SIGNING_ENDPOINT TRUSTED_SIGNING_ACCOUNT TRUSTED_SIGNING_PROFILE; do
+            if [ -z "${!name}" ]; then missing="$missing $name"; fi
+          done
+          if [ -n "$missing" ]; then
+            echo "sign=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Windows signing not set up::release-signing has no$missing; the Windows files stay unsigned"
+            echo "Windows signing: not set up (no$missing); the Windows files stay unsigned." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # Variables are not masked like secrets; these identify the tenant.
+          echo "::add-mask::$AZURE_TENANT_ID"
+          echo "::add-mask::$AZURE_CLIENT_ID"
+          echo "sign=true" >> "$GITHUB_OUTPUT"
+      - if: steps.setup.outputs.sign == 'true'
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+      - if: steps.setup.outputs.sign == 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.9"
+      - if: steps.setup.outputs.sign == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: release-${{ env.TARGET }}-package
+          path: in
+      - if: steps.setup.outputs.sign == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: unsigned-${{ env.TARGET }}
+          path: build/release
+      - id: binaries
+        if: steps.setup.outputs.sign == 'true'
+        shell: bash
+        run: |
+          mv in/dist dist
+          {
+            echo "files<<EOF"
+            python scripts/signing.py binaries "$TARGET" --dir build/release
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+      # Azure's own action: it installs the Artifact Signing (formerly
+      # Trusted Signing) client and signtool, and signs through the
+      # account's certificate profile; there is no key to hold. Pinned to
+      # v2.0.0's commit. Its dependency cache is off: nothing this job
+      # writes is shared with other runs.
+      - name: sign the executables
+        if: steps.setup.outputs.sign == 'true'
+        uses: Azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID || vars.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID || vars.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ secrets.TRUSTED_SIGNING_ENDPOINT || vars.TRUSTED_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ secrets.TRUSTED_SIGNING_ACCOUNT || vars.TRUSTED_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.TRUSTED_SIGNING_PROFILE || vars.TRUSTED_SIGNING_PROFILE }}
+          files: ${{ steps.binaries.outputs.files }}
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          cache-dependencies: false
+      # The archive and the MSI again, from the signed executables, with
+      # the package job's commands (the SBOM is unchanged).
+      - id: msi
+        name: pack the signed executables
+        if: steps.setup.outputs.sign == 'true'
+        shell: bash
+        run: |
+          python scripts/package.py --profile release --target-dir build --out dist
+          dotnet tool install --global wix --version 5.0.2
+          export PATH="$PATH:$USERPROFILE/.dotnet/tools"
+          python scripts/package_msi.py --profile release --target-dir build --out dist --manufacturer "${{ vars.PORTOS_MSI_MANUFACTURER || 'Port OS' }}"
+          echo "path=$(python scripts/signing.py artifact dist --target "$TARGET" --kind msi)" >> "$GITHUB_OUTPUT"
+      - name: sign the MSI
+        if: steps.setup.outputs.sign == 'true'
+        uses: Azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID || vars.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID || vars.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ secrets.TRUSTED_SIGNING_ENDPOINT || vars.TRUSTED_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ secrets.TRUSTED_SIGNING_ACCOUNT || vars.TRUSTED_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.TRUSTED_SIGNING_PROFILE || vars.TRUSTED_SIGNING_PROFILE }}
+          files: ${{ steps.msi.outputs.path }}
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          cache-dependencies: false
+      # The signed MSI is new bytes: its checksum, then the install test the
+      # package job ran on the unsigned one, then every signature.
+      - name: check the signed files
+        if: steps.setup.outputs.sign == 'true'
+        shell: bash
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}\build
+          PORTOS_MSI: ${{ steps.msi.outputs.path }}
+        run: |
+          export PATH="$PATH:$USERPROFILE/.dotnet/tools"
+          python scripts/signing.py rehash dist "$(basename "$PORTOS_MSI")"
+          python scripts/package.py --verify dist
+          PORTOS_MSI_INSTALL_TEST=1 python -m unittest tests/python/test_package_msi.py -v
+          python scripts/signing.py verify dist --target "$TARGET" --record signed/record.json
+          mv dist signed/dist
+      - if: failure() && steps.setup.outputs.sign == 'true'
+        shell: bash
+        run: python scripts/signing.py failed --target "$TARGET" --record signed/record.json --reason "a step of the sign (windows-x64) job failed; see its log"
+      - if: always() && steps.setup.outputs.sign == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ env.TARGET }}-signed
+          path: signed/
+          if-no-files-found: error
+
+  # macOS signing and notarization. The same rules as sign-windows: a
+  # pushed tag only, the `release-signing` environment, and only when its
+  # secrets are there. The Developer ID certificates go into a temporary
+  # keychain, deleted at the end whatever happened. Every shipped
+  # executable is signed with the hardened runtime and a secure timestamp
+  # (scripts/signing.py codesign), the archive and the PKG are packed again
+  # from them, the PKG is signed with productsign, both are notarized with
+  # notarytool (the archive as a zip of its own files: a .tar.gz cannot be
+  # submitted, and a bare executable cannot hold a stapled ticket, so
+  # Gatekeeper looks its ticket up online), and the PKG's ticket is stapled.
+  sign-macos:
+    name: sign and notarize (macos-arm64)
+    needs: [package]
+    if: github.ref_type == 'tag'
+    runs-on: macos-latest
+    environment: release-signing
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      TARGET: macos-arm64
+    steps:
+      - id: setup
+        name: signing set up?
+        shell: bash
+        env:
+          APPLE_DEVELOPER_ID_APPLICATION_P12: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_P12 }}
+          APPLE_DEVELOPER_ID_APPLICATION_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_PASSWORD }}
+          APPLE_DEVELOPER_ID_INSTALLER_P12: ${{ secrets.APPLE_DEVELOPER_ID_INSTALLER_P12 }}
+          APPLE_DEVELOPER_ID_INSTALLER_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_INSTALLER_PASSWORD }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          missing=""
+          for name in APPLE_DEVELOPER_ID_APPLICATION_P12 APPLE_DEVELOPER_ID_APPLICATION_PASSWORD APPLE_DEVELOPER_ID_INSTALLER_P12 \
+            APPLE_DEVELOPER_ID_INSTALLER_PASSWORD APPLE_API_KEY_P8 APPLE_API_KEY_ID APPLE_API_ISSUER; do
+            if [ -z "${!name}" ]; then missing="$missing $name"; fi
+          done
+          if [ -n "$missing" ]; then
+            echo "sign=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=macOS signing not set up::release-signing has no$missing; the macOS files stay unsigned"
+            echo "macOS signing: not set up (no$missing); the macOS files stay unsigned." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "sign=true" >> "$GITHUB_OUTPUT"
+      - if: steps.setup.outputs.sign == 'true'
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+      - if: steps.setup.outputs.sign == 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.9"
+      - if: steps.setup.outputs.sign == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: release-${{ env.TARGET }}-package
+          path: in
+      - if: steps.setup.outputs.sign == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: unsigned-${{ env.TARGET }}
+          path: build/release
+      # A keychain of its own with a random password; the .p12 files exist
+      # only between their decoding and their import.
+      - name: import the Developer ID certificates
+        if: steps.setup.outputs.sign == 'true'
+        shell: bash
+        env:
+          APP_P12: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_P12 }}
+          APP_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_PASSWORD }}
+          INSTALLER_P12: ${{ secrets.APPLE_DEVELOPER_ID_INSTALLER_P12 }}
+          INSTALLER_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_INSTALLER_PASSWORD }}
+        run: |
+          umask 077
+          KEYCHAIN="$RUNNER_TEMP/release-signing.keychain-db"
+          password=$(openssl rand -hex 24)
+          echo "::add-mask::$password"
+          security create-keychain -p "$password" "$KEYCHAIN"
+          security set-keychain-settings -lut 3600 "$KEYCHAIN"
+          security unlock-keychain -p "$password" "$KEYCHAIN"
+          trap 'rm -f "$RUNNER_TEMP/application.p12" "$RUNNER_TEMP/installer.p12"' EXIT
+          printf '%s' "$APP_P12" | base64 --decode > "$RUNNER_TEMP/application.p12"
+          printf '%s' "$INSTALLER_P12" | base64 --decode > "$RUNNER_TEMP/installer.p12"
+          security import "$RUNNER_TEMP/application.p12" -k "$KEYCHAIN" -f pkcs12 -P "$APP_PASSWORD" -T /usr/bin/codesign
+          security import "$RUNNER_TEMP/installer.p12" -k "$KEYCHAIN" -f pkcs12 -P "$INSTALLER_PASSWORD" -T /usr/bin/productsign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$KEYCHAIN" > /dev/null
+          # shellcheck disable=SC2046 # one argument per keychain
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          application=$(security find-identity -v -p codesigning "$KEYCHAIN" | sed -n 's/^ *[0-9]*) [0-9A-F]* "\(Developer ID Application: .*\)"$/\1/p' | head -n 1)
+          installer=$(security find-identity -p basic "$KEYCHAIN" | sed -n 's/^ *[0-9]*) [0-9A-F]* "\(Developer ID Installer: .*\)"$/\1/p' | head -n 1)
+          if [ -z "$application" ] || [ -z "$installer" ]; then
+            echo "::error::APPLE_DEVELOPER_ID_APPLICATION_P12 and APPLE_DEVELOPER_ID_INSTALLER_P12 must hold a Developer ID Application and a Developer ID Installer identity (certificate and private key)"
+            exit 1
+          fi
+          # The identities name the team; they come from the secrets.
+          echo "::add-mask::$application"
+          echo "::add-mask::$installer"
+          team=$(printf '%s' "$application" | sed -n 's/.*(\([A-Z0-9]*\))$/\1/p')
+          if [ -n "$team" ]; then echo "::add-mask::$team"; fi
+          { echo "SIGNING_KEYCHAIN=$KEYCHAIN"; echo "SIGNING_IDENTITY=$application"; echo "INSTALLER_IDENTITY=$installer"; } >> "$GITHUB_ENV"
+      - name: sign the executables and pack them again
+        if: steps.setup.outputs.sign == 'true'
+        shell: bash
+        run: |
+          mv in/dist dist
+          chmod +x build/release/*
+          python scripts/signing.py codesign "$TARGET" build/release
+          python scripts/package.py --profile release --target-dir build --out dist
+          python scripts/package_pkg.py --profile release --target-dir build --out dist
+          pkg=$(python scripts/signing.py artifact dist --target "$TARGET" --kind pkg)
+          productsign --sign "$INSTALLER_IDENTITY" --timestamp --keychain "$SIGNING_KEYCHAIN" "$pkg" "$RUNNER_TEMP/signed.pkg"
+          mv "$RUNNER_TEMP/signed.pkg" "$pkg"
+      # Both submissions at once; each waits for Apple's answer. A rejected
+      # one prints notarytool's log (the reasons) and fails the job.
+      - name: notarize
+        if: steps.setup.outputs.sign == 'true'
+        shell: bash
+        env:
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          umask 077
+          work="$RUNNER_TEMP/notary"
+          mkdir -p "$work/archive" notary
+          trap 'rm -f "$work/AuthKey.p8"' EXIT
+          printf '%s' "$APPLE_API_KEY_P8" | base64 --decode > "$work/AuthKey.p8"
+          archive=$(python scripts/signing.py artifact dist --target "$TARGET" --kind archive)
+          pkg=$(python scripts/signing.py artifact dist --target "$TARGET" --kind pkg)
+          tar -xzf "$archive" -C "$work/archive"
+          ditto -c -k --keepParent "$work"/archive/portos-* "$work/archive.zip"
+          notarize() {
+            xcrun notarytool submit "$1" --key "$work/AuthKey.p8" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER" \
+              --wait --timeout 30m --output-format json > "notary/$2.json"
+          }
+          notarize "$work/archive.zip" archive & archive_job=$!
+          notarize "$pkg" pkg & pkg_job=$!
+          failed=0
+          wait "$archive_job" || failed=1
+          wait "$pkg_job" || failed=1
+          for kind in archive pkg; do
+            cat "notary/$kind.json"; echo
+            id=$(jq -r '.id // empty' "notary/$kind.json" 2> /dev/null || true)
+            if [ "$(jq -r '.status // empty' "notary/$kind.json" 2> /dev/null || true)" != Accepted ]; then
+              failed=1
+              if [ -n "$id" ]; then
+                xcrun notarytool log "$id" --key "$work/AuthKey.p8" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER" || true
+              fi
+            fi
+          done
+          exit "$failed"
+      - name: staple and check the signed files
+        if: steps.setup.outputs.sign == 'true'
+        shell: bash
+        run: |
+          pkg=$(python scripts/signing.py artifact dist --target "$TARGET" --kind pkg)
+          xcrun stapler staple "$pkg"
+          python scripts/signing.py rehash dist "$(basename "$pkg")"
+          python scripts/package.py --verify dist
+          python scripts/signing.py verify dist --target "$TARGET" --notary notary --record signed/record.json
+          mv dist signed/dist
+      - if: failure() && steps.setup.outputs.sign == 'true'
+        shell: bash
+        run: python scripts/signing.py failed --target "$TARGET" --record signed/record.json --reason "a step of the sign and notarize (macos-arm64) job failed; see its log"
+      - if: always() && steps.setup.outputs.sign == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ env.TARGET }}-signed
+          path: signed/
+          if-no-files-found: error
+      - name: delete the keychain
+        if: always()
+        shell: bash
+        run: |
+          security delete-keychain "$RUNNER_TEMP/release-signing.keychain-db" 2> /dev/null || true
+          rm -f "$RUNNER_TEMP/application.p12" "$RUNNER_TEMP/installer.p12" "$RUNNER_TEMP/notary/AuthKey.p8"
+
   draft:
     name: evidence and draft release
-    needs: [check, tests, package]
-    if: always() && needs.check.result == 'success' && needs.tests.result != 'cancelled' && needs.package.result != 'cancelled'
+    needs: [check, tests, package, sign-windows, sign-macos]
+    if: >-
+      always() && needs.check.result == 'success' && needs.tests.result != 'cancelled' && needs.package.result != 'cancelled'
+      && needs.sign-windows.result != 'cancelled' && needs.sign-macos.result != 'cancelled'
     timeout-minutes: 5
     runs-on: ubuntu-latest
     permissions:
@@ -203,8 +564,26 @@ jobs:
           # gates/ (the tests job's) has its results at the top.
           cp in/*/gates/*.json gates/ 2>/dev/null || true
           cp in/release-*-tests/*.json gates/ 2>/dev/null || true
+          # A signing job's record, and its signed files, which replace the
+          # package job's unsigned files for that target.
+          mkdir -p signing
+          sources=""
+          for dist in in/*/dist; do
+            [ -d "$dist" ] || continue
+            artifact=${dist%/dist}
+            case "$artifact" in
+              in/release-*-package)
+                target=${artifact#in/release-}
+                if [ -d "in/release-${target%-package}-signed/dist" ]; then continue; fi;;
+            esac
+            sources="$sources $dist"
+          done
+          for record in in/release-*-signed/record.json; do
+            [ -f "$record" ] || continue
+            target=${record#in/release-}
+            cp "$record" "signing/${target%-signed/record.json}.json"
+          done
           # A target without an archive is reported by the manifest step.
-          sources=$(ls -d in/*/dist 2>/dev/null || true)
           # shellcheck disable=SC2086 # one argument per directory
           if [ -n "$sources" ]; then python3 scripts/release.py collect dist $sources; fi
       # The versioned snapshot of the user docs (test plan DOC08), in
@@ -220,9 +599,16 @@ jobs:
           python3 scripts/release.py provenance dist --commit "${{ github.sha }}"
           --repository "${{ github.server_url }}/${{ github.repository }}" --ref "${{ github.ref }}"
           --run "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}"
+      # It records what each signing job signed and how it was checked, and
+      # whether the draft is a pre-release (`release`); a signing job that
+      # was set up but failed fails it.
       - name: evidence manifest
         if: always()
-        run: python3 scripts/release.py manifest dist --gates gates --commit "${{ github.sha }}"
+        env:
+          SIGN_JOBS: '{"windows-x64": "${{ needs.sign-windows.result }}", "macos-arm64": "${{ needs.sign-macos.result }}"}'
+        run: >-
+          python3 scripts/release.py manifest dist --gates gates --commit "${{ github.sha }}"
+          --signing signing --sign-jobs "$SIGN_JOBS" --summary "$GITHUB_STEP_SUMMARY"
       # Unsigned: release engineering signs it into release.json.sig in the
       # protected environment before publishing (release checklist).
       - name: update metadata
@@ -255,12 +641,17 @@ jobs:
           name: evidence
           path: dist/evidence.json
           if-no-files-found: warn
-      # Only for a pushed tag: a pull request's dry run stops here.
-      - name: draft pre-release
+      # Only for a pushed tag: a pull request's dry run stops here. A
+      # pre-release unless evidence.json says every Windows and macOS file is
+      # signed and notarized and the version is not a pre-release version.
+      - name: draft release
         if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
           python3 scripts/release.py notes "${TAG#v}" --out notes.md
-          gh release create "$TAG" --draft --prerelease --verify-tag --title "Port OS Desktop $TAG" --notes-file notes.md dist/*
+          prerelease=--prerelease
+          if [ "$(jq -r '.release.prerelease' dist/evidence.json)" = false ]; then prerelease=""; fi
+          # shellcheck disable=SC2086 # no argument when empty
+          gh release create "$TAG" --draft $prerelease --verify-tag --title "Port OS Desktop $TAG" --notes-file notes.md dist/*

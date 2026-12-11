@@ -183,7 +183,10 @@ class CollectAndManifest(unittest.TestCase):
         self.assertTrue(evidence["passed"])
         self.assertEqual(evidence["commit"], COMMIT)
         self.assertEqual({a["target"] for a in evidence["artifacts"] if a["kind"] != "docs"}, set(self.targets))
-        self.assertTrue(all(not a["signed"] and len(a["sha256"]) == 64 for a in evidence["artifacts"]))
+        self.assertTrue(all(not a["signed"] and not a["notarized"] and len(a["sha256"]) == 64 for a in evidence["artifacts"]))
+        # Not signed: listed as not shipped, and only a pre-release.
+        self.assertIn("signing", evidence["notShipped"])
+        self.assertTrue(evidence["release"]["prerelease"])
         # Each target's SBOM is recorded by kind and named in `sbom`.
         self.assertEqual(evidence["sbom"], {t: f"portos-1.2.0-{t}.cdx.json" for t in self.targets})
         self.assertEqual(sorted(a["kind"] for a in evidence["artifacts"]), ["archive"] * 3 + ["docs"] + ["sbom"] * 3)
@@ -378,6 +381,148 @@ class CollectAndManifest(unittest.TestCase):
         evidence = release.manifest(self.dist, self.gates, COMMIT, "1.3.0", root=self.checkout)
         self.assertFalse(evidence["docs"]["releaseNotes"])
         self.assertIn("no docs snapshot (release.py docs-snapshot)", evidence["problems"])
+
+    def with_installers(self):
+        """The release as the package jobs leave it: archives, the MSI and the PKG."""
+        for directory, name in ((self.sources[0], "portos-1.2.0-windows-x64.msi"), (self.sources[1], "portos-1.2.0-macos-arm64.pkg")):
+            (directory / name).write_bytes(name.encode())
+            release.package.record_checksum(directory / "SHA256SUMS", directory / name)
+        release.collect(self.dist, self.sources)
+        for target in self.targets:
+            self.write_gates(target)
+        self.finish()
+
+    def sign(self, target, status="signed", sha256=None, **props):
+        """A signing job's record, as scripts/signing.py verify writes it."""
+        kinds = {"windows-x64": ("zip", "msi"), "macos-arm64": ("zip", "pkg")}[target]
+        default = {"signed": True} if target == "windows-x64" else {"signed": True, "notarized": True}
+        artifacts = {}
+        for ext in kinds:
+            name = f"portos-1.2.0-{target}.{ext}"
+            entry = dict(default, stapled=True) if ext == "pkg" else dict(default)
+            entry.update(props.get(ext, {}))
+            entry["sha256"] = sha256 or hashlib.sha256((self.dist / name).read_bytes()).hexdigest()
+            entry["verification"] = [f"checked {name}"]
+            artifacts[name] = entry
+        signing = self.root / "signing"
+        signing.mkdir(exist_ok=True)
+        record = {"target": target, "status": status, "artifacts": artifacts}
+        if status == "failed":
+            record["reason"] = "the MSI is not signed"
+        (signing / f"{target}.json").write_text(json.dumps(record), encoding="utf-8")
+
+    def signed_manifest(self, sign_jobs, version="1.2.0"):
+        return release.manifest(self.dist, self.gates, COMMIT, version, root=self.checkout, signing_dir=self.root / "signing", sign_jobs=sign_jobs)
+
+    def test_an_unsigned_release_is_a_pre_release_and_says_what_is_unsigned(self):
+        self.with_installers()
+        # A pull request's dry run: the signing jobs are skipped.
+        evidence = self.signed_manifest({"windows-x64": "skipped", "macos-arm64": "skipped"})
+        self.assertTrue(evidence["passed"], evidence["problems"])
+        self.assertEqual(evidence["signing"], {t: "skipped: only a pushed tag signs" for t in ("windows-x64", "macos-arm64")})
+        for a in evidence["artifacts"]:
+            self.assertEqual((a["signed"], a["notarized"], a["stapled"], a["verification"]), (False, False, False, None), a["name"])
+        signing = evidence["notShipped"]["signing"]
+        self.assertTrue(signing.startswith("artifact signing and notarization: "))
+        for missing in ("Windows archive's executables", "the MSI", "macOS archive's executables", "the PKG"):
+            self.assertIn(missing, signing)
+        install = evidence["notShipped"]["install"]
+        self.assertIn("the signed MSI (", install)
+        self.assertIn("the signed, notarized PKG (", install)
+        self.assertIn("release.json.sig", evidence["notShipped"]["signatures"])
+        self.assertEqual(evidence["release"]["prerelease"], True)
+        self.assertIn("not every Windows and macOS artifact is signed and notarized (notShipped.signing)", evidence["release"]["reasons"])
+
+        # A tag without the signing secrets: the jobs succeed and sign nothing.
+        evidence = self.signed_manifest({"windows-x64": "success", "macos-arm64": "success"})
+        self.assertTrue(evidence["passed"], evidence["problems"])
+        self.assertTrue(evidence["signing"]["windows-x64"].startswith("not set up"))
+        self.assertTrue(evidence["release"]["prerelease"])
+        # Without signing jobs (an older workflow, or locally): not run.
+        self.assertEqual(self.manifest()["signing"], {"windows-x64": "not run", "macos-arm64": "not run"})
+
+    def test_a_fully_signed_release_may_be_a_full_release(self):
+        self.with_installers()
+        self.sign("windows-x64")
+        self.sign("macos-arm64")
+        evidence = self.signed_manifest({"windows-x64": "success", "macos-arm64": "success"})
+        self.assertTrue(evidence["passed"], evidence["problems"])
+        self.assertEqual(evidence["signing"], {"windows-x64": "signed", "macos-arm64": "signed"})
+        found = {a["name"]: a for a in evidence["artifacts"]}
+        self.assertTrue(found["portos-1.2.0-windows-x64.msi"]["signed"])
+        self.assertFalse(found["portos-1.2.0-windows-x64.msi"]["notarized"])
+        pkg = found["portos-1.2.0-macos-arm64.pkg"]
+        self.assertEqual((pkg["signed"], pkg["notarized"], pkg["stapled"]), (True, True, True))
+        self.assertEqual(pkg["verification"], ["checked portos-1.2.0-macos-arm64.pkg"])
+        # Linux, the SBOMs and the docs are not signed by these jobs.
+        self.assertFalse(found["portos-1.2.0-linux-amd64.zip"]["signed"])
+        self.assertFalse(found["portos-1.2.0-windows-x64.cdx.json"]["signed"])
+        # Nothing to list: the signing entry is dropped and the installers' signing with it.
+        self.assertNotIn("signing", evidence["notShipped"])
+        config = json.loads(release.GATES_FILE.read_text(encoding="utf-8"))
+        self.assertEqual(evidence["notShipped"]["install"], config["notShipped"]["install"])
+        self.assertEqual(evidence["release"], {"prerelease": False, "reasons": []})
+        # A pre-release version stays a pre-release however it is signed.
+        artifacts = [dict(a) for a in evidence["artifacts"]]
+        records = release.signing_records(self.root / "signing")
+        _, _, kind, _ = release.apply_signing(artifacts, config, "1.3.0-rc.1", records, {})
+        self.assertEqual(kind, {"prerelease": True, "reasons": ["1.3.0-rc.1 is a pre-release version"]})
+
+    def test_a_partly_signed_release_lists_only_what_is_missing(self):
+        self.with_installers()
+        self.sign("windows-x64")
+        # The PKG is signed and notarized, but its ticket is not stapled.
+        self.sign("macos-arm64", pkg={"stapled": False})
+        evidence = self.signed_manifest({"windows-x64": "success", "macos-arm64": "success"})
+        signing = evidence["notShipped"]["signing"]
+        self.assertEqual(signing, "artifact signing and notarization: the PKG is not signed with Developer ID, notarized and stapled")
+        self.assertNotIn("MSI", evidence["notShipped"]["install"])
+        self.assertIn("PKG", evidence["notShipped"]["install"])
+        self.assertTrue(evidence["release"]["prerelease"])
+
+        # Only Windows signed: everything macOS is listed.
+        (self.root / "signing" / "macos-arm64.json").unlink()
+        evidence = self.signed_manifest({"windows-x64": "success", "macos-arm64": "success"})
+        self.assertTrue(evidence["passed"], evidence["problems"])
+        self.assertNotIn("Windows", evidence["notShipped"]["signing"])
+        self.assertIn("macOS archive", evidence["notShipped"]["signing"])
+        self.assertTrue(evidence["release"]["prerelease"])
+
+    def test_signing_that_was_set_up_but_failed_fails_the_release(self):
+        self.with_installers()
+        self.sign("windows-x64", status="failed", msi={"signed": False})
+        evidence = self.signed_manifest({"windows-x64": "failure", "macos-arm64": "cancelled"})
+        self.assertFalse(evidence["passed"])
+        self.assertIn("windows-x64: signing failed: the MSI is not signed", evidence["problems"])
+        self.assertIn("macos-arm64: signing failed: the signing job ended cancelled", evidence["problems"])
+
+        # A record for other bytes (the unsigned files were collected) counts for nothing.
+        self.sign("windows-x64", sha256="0" * 64)
+        evidence = self.signed_manifest({"windows-x64": "success", "macos-arm64": "skipped"})
+        self.assertIn("portos-1.2.0-windows-x64.zip: the signing record is for other bytes", evidence["problems"])
+        self.assertFalse(any(a["signed"] for a in evidence["artifacts"]))
+
+        # An installer that was not built is missing, not signed.
+        (self.root / "signing" / "windows-x64.json").unlink()
+        release.collect(self.root / "no-msi", [target_dir(self.root / "again", t) for t in self.targets])
+        evidence = release.manifest(self.root / "no-msi", self.gates, COMMIT, "1.2.0", root=self.checkout)
+        self.assertIn("no msi for windows-x64 was built", evidence["notShipped"]["signing"])
+
+    def test_the_manifest_command_prints_and_summarises_the_signing(self):
+        self.with_installers()
+        self.sign("windows-x64")
+        summary = self.root / "summary.md"
+        args = ("manifest", str(self.dist), "--gates", str(self.gates), "--commit", COMMIT, "--version", "1.2.0", "--root", str(self.checkout))
+        jobs = json.dumps({"windows-x64": "success", "macos-arm64": "skipped"})
+        code, out, err = run(*args, "--signing", str(self.root / "signing"), "--sign-jobs", jobs, "--summary", str(summary))
+        self.assertEqual(code, 0, err)
+        lines = summary.read_text(encoding="utf-8").splitlines()
+        self.assertIn("- signing windows-x64: signed", lines)
+        self.assertIn("- signing macos-arm64: skipped: only a pushed tag signs", lines)
+        self.assertIn("- portos-1.2.0-windows-x64.msi: signed", lines)
+        self.assertIn("- portos-1.2.0-macos-arm64.pkg: unsigned", lines)
+        self.assertTrue(lines[-1].startswith("- draft as a pre-release: not every"))
+        self.assertIn("release: signing windows-x64: signed", out)
 
     def test_the_docs_inventory_matches_the_docs_plan(self):
         plan = (REPO / "docs" / "docs-plan.md").read_text(encoding="utf-8")

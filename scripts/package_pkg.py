@@ -7,8 +7,10 @@ which only exists on macOS.
     python scripts/package_pkg.py --profile release
 
 Writes ``dist/portos-<version>-macos-<arch>.pkg`` and adds its line to
-``dist/SHA256SUMS``. Like the archives it is unsigned: signing
-(`productsign`) and notarization are release engineering's.
+``dist/SHA256SUMS``. Like the archives it is unsigned: the release
+workflow's signing job builds it again from Developer ID-signed
+executables, signs it with `productsign`, notarizes and staples it
+(scripts/signing.py).
 ``--stage-only`` stops after staging, on any host, and prints the
 staging directory.
 
