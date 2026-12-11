@@ -398,6 +398,22 @@ fn images(messages: &[Value]) -> Vec<String> {
         .collect()
 }
 
+/// The tray's camera switch (`portos-tray` first-run page) runs
+/// `instances update agent --config <the droid's config with camera>`; the
+/// agent plugin's schema takes it.
+#[test]
+fn the_trays_camera_switch_is_saved() {
+    let th = home_with_droid(Voice::Realtime, false);
+    let file = th.home.instances_dir().join("agent.toml");
+    let table: toml::Table = toml::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let mut config = serde_json::to_value(&table["config"]).unwrap();
+    config["camera"] = json!(true);
+    let o = run(th.path(), &["--json", "instances", "update", "agent", "--config", &config.to_string()]);
+    assert!(o.status.success(), "{}", text(&o));
+    let table: toml::Table = toml::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(table["config"]["camera"].as_bool(), Some(true), "{table}");
+}
+
 fn no_video(seen: &Seen) {
     let media = seen.probe["media"].as_array().unwrap();
     assert!(!media.is_empty() && media.iter().all(|c| c.get("video").is_none_or(|v| v == &json!(false))), "video asked for: {media:?}");
