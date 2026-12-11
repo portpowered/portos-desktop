@@ -58,6 +58,8 @@ window.addEventListener("DOMContentLoaded", () => {
 
     enum User {
         Drag,
+        /// A reply another agent asked for: come forward even if minimized.
+        Show,
     }
 
     pub fn run(url: &str, data: Option<PathBuf>) -> Result<(), String> {
@@ -80,9 +82,12 @@ window.addEventListener("DOMContentLoaded", () => {
             .with_autoplay(true)
             .with_initialization_script(DRAG)
             .with_ipc_handler(move |req| {
-                if req.body() == "drag" {
-                    let _ = proxy.send_event(User::Drag);
-                }
+                let event = match req.body().as_str() {
+                    "drag" => User::Drag,
+                    "show" => User::Show,
+                    _ => return,
+                };
+                let _ = proxy.send_event(event);
             })
             // Only the droid's own page: no navigating away.
             .with_navigation_handler(move |to| to.starts_with(&origin))
@@ -102,6 +107,11 @@ window.addEventListener("DOMContentLoaded", () => {
             match event {
                 Event::UserEvent(User::Drag) => {
                     let _ = window.drag_window();
+                }
+                Event::UserEvent(User::Show) => {
+                    window.set_visible(true);
+                    window.set_minimized(false);
+                    window.set_focus();
                 }
                 Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => *flow = ControlFlow::Exit,
                 _ => {}

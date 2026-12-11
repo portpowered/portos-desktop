@@ -20,7 +20,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
-use crate::avatar::{AvatarRequest, AvatarServer, Frame};
+use crate::avatar::{AvatarRequest, AvatarServer, Frame, Say};
 use crate::codex::{BrainEvent, CodexBrain, Login, TURN_CANCELLED, home};
 use crate::machine::{Effect, Event, Machine, MachineError, Origin, State};
 use crate::settings::{AvatarMode, Settings, Voice, typed};
@@ -125,6 +125,8 @@ impl Droid {
             login: None,
             signed_in_early: false,
             call_up: false,
+            said: 0,
+            next_say: None,
             problems,
             status: status_tx,
             paused: paused_tx,
@@ -208,6 +210,10 @@ struct Actor {
     /// device code (a fast sign-in races `account/login/start`'s reply).
     signed_in_early: bool,
     call_up: bool,
+    /// Replies said to come forward so far: the next one's [`Say::id`].
+    said: u64,
+    /// The reply to say in the next frame.
+    next_say: Option<Say>,
     problems: Vec<String>,
     status: watch::Sender<Status>,
     paused: watch::Sender<bool>,
@@ -364,7 +370,16 @@ impl Actor {
                     return;
                 }
                 match result {
-                    Ok(reply) => self.handle(Event::TurnFinished(reply)),
+                    Ok(reply) => {
+                        // Another agent started this session: the user is
+                        // not looking, so come forward and say the reply.
+                        if self.machine.origin() == Some(Origin::PortOs) && !reply.trim().is_empty() {
+                            self.said += 1;
+                            let aloud = self.settings.voice != Voice::Off;
+                            self.next_say = Some(Say { id: self.said, text: reply.clone(), aloud });
+                        }
+                        self.handle(Event::TurnFinished(reply));
+                    }
                     // The call was hung up during the turn, which stopped it:
                     // the session ends, as a hang-up between turns ends it.
                     Err(e) if e.data.as_ref().and_then(|d| d.get("reason")).and_then(Value::as_str) == Some(TURN_CANCELLED) => {
@@ -412,6 +427,9 @@ impl Actor {
     }
 
     fn apply(&mut self, effects: Vec<Effect>, done: Option<&mpsc::Sender<Done>>) {
+        // A reply to say is in the one frame that carries it, so a page that
+        // connects later does not say it again.
+        self.frame.say = self.next_say.take();
         for effect in effects {
             match effect {
                 Effect::Show(state) => {

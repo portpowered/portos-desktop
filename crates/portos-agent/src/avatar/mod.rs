@@ -61,6 +61,21 @@ pub struct Frame {
     /// The page starts a WebRTC call on a "listening" frame only when true.
     pub voice: bool,
     pub session: Option<String>,
+    /// A reply to say now: the page brings the window forward and, when
+    /// `aloud`, speaks it. Only in the frame that carries it.
+    pub say: Option<Say>,
+}
+
+/// The reply to a session another agent started (`start-session` with
+/// `initialText`, e.g. Claude Code saying "your code just finished"): the
+/// user did not ask, so the droid comes forward and says it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Say {
+    /// New for each reply, so a page says each one once.
+    pub id: u64,
+    pub text: String,
+    /// False with `voice = "off"`: shown, not spoken.
+    pub aloud: bool,
 }
 
 /// What the page asks of the worker.

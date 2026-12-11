@@ -297,9 +297,41 @@
     post("/v1/speaking", loud ? "1" : "0", "text/plain");
   }
 
+  // ---- Replies to other agents ----------------------------------------------
+
+  // The reply to a session another agent started ("your code just
+  // finished"): bring the window forward (the native window listens for
+  // "show"; a browser tab has no window.ipc) and, when aloud, say it with the
+  // system's own voice, no network.
+  let said = 0; // the last reply said, by id
+  function say(s) {
+    if (!s || typeof s.id !== "number" || s.id <= said) return;
+    said = s.id;
+    try {
+      window.ipc?.postMessage("show");
+    } catch {
+      /* no native window */
+    }
+    if (!s.aloud || !("speechSynthesis" in window) || call) return;
+    const u = new SpeechSynthesisUtterance(String(s.text || ""));
+    let open = false;
+    u.onstart = () => post("/v1/speaking", "1", "text/plain");
+    u.onboundary = () => {
+      open = !open;
+      setMouth(open ? "open" : "half", open ? 0.5 : 0.2);
+    };
+    u.onend = u.onerror = () => {
+      setMouth("closed", 0);
+      post("/v1/speaking", "0", "text/plain");
+    };
+    speechSynthesis.cancel();
+    speechSynthesis.speak(u);
+  }
+
   // ---- Events from the worker ----------------------------------------------
 
   function apply(frame) {
+    say(frame.say);
     setState(frame.state);
     caption = typeof frame.caption === "string" && frame.caption ? frame.caption : null;
     renderCaption();

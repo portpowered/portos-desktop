@@ -138,3 +138,73 @@ fn attributes_are_the_catalog_ones() {
     let s = Status { state: "idle".into(), ..Status::default() };
     assert_eq!(Value::Object(s.attributes()), json!({"state": "idle", "session-id": null, "origin": null}));
 }
+
+/// The avatar page's event stream (`/v1/events`), as the page reads it.
+struct Events {
+    stream: tokio::net::TcpStream,
+    buf: String,
+}
+
+impl Events {
+    /// Connects and waits for the first frame, so later frames are not missed.
+    async fn open(url: &str) -> Events {
+        use tokio::io::AsyncWriteExt;
+        let rest = url.strip_prefix("http://").unwrap();
+        let (host, query) = rest.split_once('/').unwrap();
+        let token = query.split_once("t=").unwrap().1;
+        let mut stream = tokio::net::TcpStream::connect(host).await.unwrap();
+        stream.write_all(format!("GET /v1/events?t={token} HTTP/1.1\r\nHost: {host}\r\n\r\n").as_bytes()).await.unwrap();
+        let mut events = Events { stream, buf: String::new() };
+        events.next_where(|_| true).await;
+        events
+    }
+
+    async fn next_where(&mut self, pred: impl Fn(&Value) -> bool) -> Value {
+        use tokio::io::AsyncReadExt;
+        let read = async {
+            let mut chunk = [0u8; 4096];
+            loop {
+                while let Some(end) = self.buf.find('\n') {
+                    let line: String = self.buf.drain(..=end).collect();
+                    if let Some(v) = line.trim_end().strip_prefix("data: ").and_then(|d| serde_json::from_str::<Value>(d).ok())
+                        && pred(&v)
+                    {
+                        return v;
+                    }
+                }
+                let n = self.stream.read(&mut chunk).await.unwrap();
+                assert!(n > 0, "the event stream ended");
+                self.buf.push_str(&String::from_utf8_lossy(&chunk[..n]));
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), read).await.expect("no such frame")
+    }
+}
+
+#[tokio::test]
+async fn a_session_another_agent_starts_comes_forward_and_says_the_reply() {
+    let f = droid().await;
+    until(&f.droid, "idle", |s| s.state == "idle").await;
+    let mut events = Events::open(f.droid.url().unwrap()).await;
+    let h = f.droid.handle();
+    h.start_session(Some("your code just finished".into()), Origin::PortOs).await.unwrap();
+    let frame = events.next_where(|v| v["say"].is_object()).await;
+    assert_eq!(frame["say"]["id"], 1);
+    assert_eq!(frame["say"]["text"], "You said: your code just finished");
+    assert_eq!(frame["say"]["aloud"], true);
+    assert_eq!(frame["state"], "speaking");
+    // Only that frame carries it: a page that connects later does not say
+    // it again.
+    let next = events.next_where(|_| true).await;
+    assert!(next["say"].is_null(), "{next}");
+}
+
+#[tokio::test]
+async fn a_session_the_user_started_is_not_said_over() {
+    let f = droid().await;
+    until(&f.droid, "idle", |s| s.state == "idle").await;
+    let mut events = Events::open(f.droid.url().unwrap()).await;
+    f.droid.handle().start_session(Some("hello".into()), Origin::User).await.unwrap();
+    let frame = events.next_where(|v| v["state"] == "speaking").await;
+    assert!(frame["say"].is_null(), "{frame}");
+}
