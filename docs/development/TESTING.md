@@ -57,7 +57,7 @@ Why build first: tests that spawn processes find binaries next to the test execu
 | L3 Roku | `tests/python/test_roku.py` | The Roku worker against fake Roku devices over ECP (`tests/fixtures/roku-device/fake_roku.py`, an independent ECP HTTP server): routes, ontological types, interfaces and attributes for a Roku TV, a stick and a soundbar; `launch-application` and `stop-application` reaching the device, with bad and unknown app IDs sending nothing; play and pause pressing the Play toggle only to change state, and `CONFLICT` with nothing sent when nothing plays; `adjust-volume` press counts and the 20-press cap; power on a TV; `DENIED` (`ECP_LIMITED`) for a 403 from "Control by mobile apps" set to Limited; a lost answer, also part way through `adjust-volume` (`OUTCOME_UNKNOWN`); an unreachable device; changes made elsewhere published by polling; and SSDP discovery against a fake responder, with junk, foreign and duplicate replies and a lost search sent again. |
 | Manual | `tests/python/test_philips_hue_physical.py` | Physical-bridge smoke test, skipped unless `PORTOS_HUE_BRIDGE` and `PORTOS_HUE_KEY` are set: every light is a valid route with readable attributes; with `PORTOS_HUE_LIGHT`, switches that light and restores it |
 | L1 Python SDK | `sdk/python/tests/test_media.py` | `ctx.store_media` creates, writes and commits with the right hash; no store means `UNSUPPORTED` and no request; host refusals stay typed; `hostCapabilities.media` reaches the context |
-| L3 real audio | `crates/portos/tests/agent_l3.rs` (opt-in, `PORTOS_L3_CODEX=1`) | The droid with the real Codex: headless Chrome's fake microphone says "turn off the kitchen light" to Codex's realtime voice, and the mock light goes off. CI runs it in `.github/workflows/l3-codex.yml` when the `CODEX_AUTH_JSON` secret is set (see below) |
+| L3 real audio | `crates/portos/tests/agent_l3.rs` (opt-in, `PORTOS_L3_CODEX=1`) | The droid with the real Codex: headless Chrome's fake microphone says "turn off the kitchen light" to Codex's realtime voice, and the mock light goes off. Local only, never in CI (see below) |
 | L3 Python SDK | `sdk/python/tests/test_protocol.py` | The SDK over real pipes: handshake, binding, typed errors, malformed and oversized frames, `request/cancel`, shutdown and EOF, the minimum Python version |
 | L2 process | `crates/portos/tests/no_orphans.rs` | F23: no worker outlives `portos stop`, a hard-killed daemon, or a one-shot command (the mock worker writes `worker.pid` in its data directory) |
 | Docs | `crates/portos/tests/docs.rs` | Every subcommand and exit code is in the CLI guide; `docs/reference/cli.md` matches `--help` (regenerate with `PORTOS_UPDATE_DOCS=1`); relative Markdown links and their `#anchors` resolve; every error `data.type` and `data.reason` has an entry in `docs/reference/errors.md` (DOC06); `docs/reference/local-api.md` lists exactly the local API's methods and `docs/reference/plugin-protocol.md` exactly the protocol's methods, with every message field (DOC01); every TOML example in the user docs passes `portos config validate` and every JSON example parses (DOC04); tagged guide walkthroughs run (DOC03, see below) |
@@ -140,16 +140,15 @@ Rows of the [test plan](../test-plan.md) that have tests so far. *Partly* means 
 
 Not traced yet, with what each waits for: F07 (provisioning the managed Python runtime, M6); M12 (the installed service, M4); C14 and DOC07 (the desktop app's release-candidate run); I01–I06, I08–I11, I13–I15, I17, I18 and I20 (installers, the installed service, package managers and the Raspberry Pi target, L4); R02–R07 (promotion, the backend in staging and production, upgrade and rollback drills and the public smoke test, L5–L7).
 
-### The real-audio test in CI
+### The real-audio test (local only)
 
-`l3-codex.yml` runs `agent_l3` on Windows on main, by hand, and on pull requests that touch the droid. It needs a Codex sign-in, which only the repository owner adds; without it the job says so and passes. Sign in a Codex home kept for CI only, so the test never shares your own refresh token, and store its `auth.json` as the `CODEX_AUTH_JSON` repository secret:
+`agent_l3` talks to the real Codex with your own sign-in, so it runs on your computer, never in CI. Run it before a release and after changes to the droid's voice path:
 
 ```powershell
-$env:CODEX_HOME = "$env:TEMP\codex-ci"; codex login
-Get-Content -Raw "$env:TEMP\codex-ci\auth.json" | gh secret set CODEX_AUTH_JSON -R portpowered/portos-desktop
+cargo build --workspace; $env:PORTOS_L3_CODEX = "1"; cargo test -p portos --test agent_l3 -- --nocapture
 ```
 
-The job writes the secret only into its own temporary Codex home and deletes it afterwards. If Codex later refuses the sign-in, sign in again and replace the secret.
+It copies `~/.codex/auth.json` (or `$CODEX_HOME`'s) only into the test's own temporary Codex home, and uses the account's realtime voice for up to two minutes.
 
 L3 covers the Python SDK with the system Python; the locked `uv` environment arrives with M6. L4–L7 (packages, staging, hardware, release) are not built yet. They arrive with their milestones.
 
