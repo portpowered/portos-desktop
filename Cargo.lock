@@ -3096,7 +3096,7 @@ dependencies = [
 
 [[package]]
 name = "portos"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.22.1",
  "clap",
@@ -3105,7 +3105,7 @@ dependencies = [
  "portos-cloud",
  "portos-config",
  "portos-domain",
- "portos-jsonrpc 0.3.0",
+ "portos-jsonrpc 0.4.0",
  "portos-local-mcp",
  "portos-runtime",
  "portos-testkit",
@@ -3122,7 +3122,7 @@ dependencies = [
 
 [[package]]
 name = "portos-agent"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.22.1",
  "cpal",
@@ -3130,7 +3130,7 @@ dependencies = [
  "portos-codex",
  "portos-domain",
  "portos-jsonrpc 0.1.0",
- "portos-jsonrpc 0.3.0",
+ "portos-jsonrpc 0.4.0",
  "portos-plugin-sdk",
  "portos-testkit",
  "rustfft",
@@ -3145,14 +3145,14 @@ dependencies = [
 
 [[package]]
 name = "portos-cloud"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
  "futures-util",
  "getrandom 0.4.3",
  "portos-config",
- "portos-jsonrpc 0.3.0",
+ "portos-jsonrpc 0.4.0",
  "reqwest",
  "rustls",
  "rustls-native-certs",
@@ -3180,12 +3180,12 @@ dependencies = [
 
 [[package]]
 name = "portos-computer-use"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.22.1",
  "portos-domain",
  "portos-ipc-security",
- "portos-jsonrpc 0.3.0",
+ "portos-jsonrpc 0.4.0",
  "portos-plugin-sdk",
  "portos-windows-desktop",
  "serde",
@@ -3195,7 +3195,7 @@ dependencies = [
 
 [[package]]
 name = "portos-config"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.22.1",
  "dirs 6.0.0",
@@ -3213,7 +3213,7 @@ dependencies = [
 
 [[package]]
 name = "portos-domain"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3222,7 +3222,7 @@ dependencies = [
 
 [[package]]
 name = "portos-ipc-security"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "tokio",
  "windows-sys 0.61.2",
@@ -3240,7 +3240,7 @@ dependencies = [
 
 [[package]]
 name = "portos-jsonrpc"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3252,9 +3252,9 @@ dependencies = [
 
 [[package]]
 name = "portos-local-mcp"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
- "portos-jsonrpc 0.3.0",
+ "portos-jsonrpc 0.4.0",
  "serde",
  "serde_json",
  "tokio",
@@ -3262,10 +3262,10 @@ dependencies = [
 
 [[package]]
 name = "portos-media"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "portos-domain",
- "portos-jsonrpc 0.3.0",
+ "portos-jsonrpc 0.4.0",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
@@ -3274,10 +3274,10 @@ dependencies = [
 
 [[package]]
 name = "portos-plugin-host"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "portos-domain",
- "portos-jsonrpc 0.3.0",
+ "portos-jsonrpc 0.4.0",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -3287,10 +3287,10 @@ dependencies = [
 
 [[package]]
 name = "portos-plugin-sdk"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "portos-domain",
- "portos-jsonrpc 0.3.0",
+ "portos-jsonrpc 0.4.0",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -3300,14 +3300,14 @@ dependencies = [
 
 [[package]]
 name = "portos-rtc-receiver"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "cpal",
  "minifb",
  "openh264",
  "opus",
  "portos-domain",
- "portos-jsonrpc 0.3.0",
+ "portos-jsonrpc 0.4.0",
  "portos-plugin-sdk",
  "serde_json",
  "socket2",
@@ -3319,7 +3319,7 @@ dependencies = [
 
 [[package]]
 name = "portos-runtime"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.22.1",
  "portos-cloud",
@@ -3327,7 +3327,7 @@ dependencies = [
  "portos-config",
  "portos-domain",
  "portos-ipc-security",
- "portos-jsonrpc 0.3.0",
+ "portos-jsonrpc 0.4.0",
  "portos-media",
  "portos-plugin-host",
  "portos-plugin-sdk",
@@ -3345,13 +3345,13 @@ dependencies = [
 
 [[package]]
 name = "portos-testkit"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
  "portos-config",
  "portos-domain",
- "portos-jsonrpc 0.3.0",
+ "portos-jsonrpc 0.4.0",
  "portos-plugin-host",
  "portos-plugin-sdk",
  "serde_json",
@@ -3364,7 +3364,7 @@ dependencies = [
 
 [[package]]
 name = "portos-tray"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "png",
  "portos-config",
@@ -3392,7 +3392,7 @@ dependencies = [
 
 [[package]]
 name = "portos-windows-desktop"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "windows-sys 0.61.2",
 ]
