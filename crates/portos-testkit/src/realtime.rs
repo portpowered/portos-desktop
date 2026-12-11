@@ -14,6 +14,12 @@
 //! GPT-Live's (`v3`, `voice = "live"`). `portos-fake-codex` answers
 //! `thread/realtime/start` with the one for its `version`, so the whole path
 //! (page, worker, Codex, realtime peer) runs in tests.
+//!
+//! The page reads its events on its own thread, which a slow machine can
+//! hold up (loading the character, say), so a script times what follows
+//! the droid's first words from when the page read them: the tests' probe
+//! sends [`READ_TYPE`] back when it reads a reply's start, and the script
+//! holds at [`Step::sync`] until it does.
 
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Write};
@@ -38,17 +44,44 @@ pub const RECEIVED_FILE: &str = "realtime-received.jsonl";
 /// the most the peer takes.
 pub const DEFAULT_MESSAGE_MAX: u32 = 64 * 1024;
 
+/// The message the tests' page probe sends on the data channel when it has
+/// read the first reply's start; the peer keeps it out of the record.
+pub const READ_TYPE: &str = "probe.read";
+
+/// The type of a [`Step::sync`] step, which is never sent.
+const SYNC_TYPE: &str = "fake.sync";
+/// The longest a script holds at its [`Step::sync`] step for a page that
+/// sends no [`READ_TYPE`] (one without the probe).
+const SYNC_WAIT: Duration = Duration::from_secs(10);
+
 /// The longest a fake call lasts.
 const LIFETIME: Duration = Duration::from_mins(3);
 /// The longest the peer waits for the socket before it looks at the script
 /// and the stop flag again.
 const PUMP: Duration = Duration::from_millis(5);
 
-/// One scripted server event, `at` after the data channel opened.
+/// One scripted server event, `at` after the script's time 0: when the data
+/// channel opened, moved later if the page read the droid's first words
+/// late (see [`Step::sync`]).
 #[derive(Debug, Clone)]
 pub struct Step {
     pub at: Duration,
     pub event: Value,
+}
+
+impl Step {
+    /// Sends nothing: the script holds here until the page says it read
+    /// the reply's start ([`READ_TYPE`]), then moves its time 0 so that this
+    /// step was due then. The steps after it keep their distance from it on
+    /// the page's clock, however late the page read the ones before.
+    #[must_use]
+    pub fn sync(at: Duration) -> Step {
+        Step { at, event: json!({"type": SYNC_TYPE}) }
+    }
+
+    fn is_sync(&self) -> bool {
+        self.event["type"] == SYNC_TYPE
+    }
 }
 
 /// The words and times of [`barge_in_script`], for the tests that check
@@ -100,6 +133,7 @@ pub fn barge_in_script() -> Vec<Step> {
         at(STARTED_MS, json!({"type": "output_audio_buffer.started", "response_id": "resp_1"})),
         at(STARTED_MS, delta("resp_1", "item_1", &format!("{FIRST} "))),
         at(STARTED_MS, delta("resp_1", "item_1", &format!("{SECOND} "))),
+        Step::sync(Duration::from_millis(STARTED_MS)),
         at(STARTED_MS + 50, delta("resp_1", "item_1", &format!("{CUT} "))),
         at(BARGE_IN_MS, json!({"type": "input_audio_buffer.speech_started", "audio_start_ms": BARGE_IN_MS, "item_id": "item_u1"})),
         at(CUT_MS, json!({"type": "output_audio_buffer.cleared", "response_id": "resp_1"})),
@@ -148,6 +182,7 @@ pub fn live_script() -> Vec<Step> {
     let (head, tail) = FIRST.split_at(FIRST.find(' ').unwrap_or(0) + 1);
     vec![
         at(STARTED_MS, piece("ot_1", head)),
+        Step::sync(Duration::from_millis(STARTED_MS)),
         at(STARTED_MS + 20, turn("turn.created", "turn_a1", "assistant", "")),
         at(LIVE_FIRST_MS, piece("ot_2", &format!("{tail} "))),
         at(LIVE_SECOND_MS, piece("ot_3", &format!("{SECOND} "))),
@@ -197,15 +232,16 @@ impl FakePeer {
         let thread = std::thread::Builder::new()
             .name("fake-realtime".into())
             .spawn(move || {
-                let mut call = Call { rtc, socket, local, script, next: 0, channel: None, out, opened: channel_opened };
+                let mut call = Call { rtc, socket, local, script, next: 0, channel: None, read: None, out, opened: channel_opened };
                 call.run(&flag);
             })
             .map_err(|e| format!("start the call thread: {e}"))?;
         Ok((answer, FakePeer { stop, thread: Some(thread), opened }))
     }
 
-    /// When the `oai-events` channel opened (the script's time 0), once it
-    /// has: a handle that outlives the call.
+    /// The script's time 0, once it is known: when the `oai-events` channel
+    /// opened or, for a script with a [`Step::sync`], as that step set it.
+    /// A handle that outlives the call.
     #[must_use]
     pub fn opened(&self) -> Arc<OnceLock<Instant>> {
         Arc::clone(&self.opened)
@@ -227,8 +263,10 @@ struct Call {
     local: SocketAddr,
     script: Vec<Step>,
     next: usize,
-    /// The `oai-events` channel, and when it opened.
+    /// The `oai-events` channel, and the script's time 0.
     channel: Option<(ChannelId, Instant)>,
+    /// When the page said it read the first reply's start ([`READ_TYPE`]).
+    read: Option<Instant>,
     out: File,
     opened: Arc<OnceLock<Instant>>,
 }
@@ -250,9 +288,15 @@ impl Call {
                         Event::ChannelOpen(id, label) if label == "oai-events" => {
                             let now = Instant::now();
                             self.channel = Some((id, now));
-                            let _ = self.opened.set(now);
+                            if !self.script.iter().any(Step::is_sync) {
+                                let _ = self.opened.set(now);
+                            }
                         }
                         Event::ChannelData(data) if !data.binary => {
+                            if serde_json::from_slice::<Value>(&data.data).is_ok_and(|m| m["type"] == READ_TYPE) {
+                                self.read.get_or_insert_with(Instant::now);
+                                continue;
+                            }
                             let mut line = data.data;
                             line.push(b'\n');
                             let _ = self.out.write_all(&line);
@@ -291,10 +335,22 @@ impl Call {
 
     /// Sends the script's events that are due.
     fn send_due(&mut self) {
-        let Some((id, opened)) = self.channel else { return };
         while let Some(step) = self.script.get(self.next) {
-            if opened.elapsed() < step.at {
+            let Some((id, zero)) = self.channel else { return };
+            if zero.elapsed() < step.at {
                 return;
+            }
+            if step.is_sync() {
+                let read = match self.read {
+                    Some(read) => read,
+                    None if zero.elapsed() >= step.at + SYNC_WAIT => Instant::now(),
+                    None => return,
+                };
+                let zero = read.checked_sub(step.at).map_or(zero, |z| z.max(zero));
+                self.channel = Some((id, zero));
+                let _ = self.opened.set(zero);
+                self.next += 1;
+                continue;
             }
             let Some(mut channel) = self.rtc.channel(id) else { return };
             match channel.write(false, step.event.to_string().as_bytes()) {

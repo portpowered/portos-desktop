@@ -35,8 +35,8 @@
 //!   "success", "reason"}`.
 //! - With `CODEX_HOME/fake-gesture-in-call` (holding a gesture name), a
 //!   realtime start with a real offer also calls the `gesture` tool with
-//!   that name [`realtime::script::GESTURE_MS`] after the call's data
-//!   channel opens: while the droid is speaking.
+//!   that name [`realtime::script::GESTURE_MS`] into the call's script
+//!   (see [`FakePeer::opened`]): while the droid is speaking.
 //! - A realtime start with a real SDP offer (the droid's page) is answered
 //!   by a fake realtime peer on loopback ([`portos_testkit::realtime`]): it
 //!   plays the barge-in script on the `oai-events` data channel and appends
@@ -250,8 +250,8 @@ fn camera_answered(home: &Path, msg: &Value) -> String {
     }
 }
 
-/// Calls the `gesture` tool [`realtime::script::GESTURE_MS`] after the
-/// call's data channel opens, from its own thread (stdout is shared; each
+/// Calls the `gesture` tool [`realtime::script::GESTURE_MS`] into the
+/// call's script, from its own thread (stdout is shared; each
 /// message is one locked write).
 fn gesture_in_call(opened: std::sync::Arc<std::sync::OnceLock<std::time::Instant>>, id: String, thread: Value, name: String) {
     std::thread::spawn(move || {

@@ -58,11 +58,16 @@ const PORTOS: &str = env!("CARGO_BIN_EXE_portos");
 const SAY_MS_PER_CHAR: f64 = 67.0;
 
 /// Added to the page before its own scripts: records what the tests check
-/// in `window.__probe`, with `performance.now()` times.
+/// in `window.__probe`, with `performance.now()` times. When it reads the
+/// droid's first reply starting, it tells the fake peer
+/// ([`realtime::READ_TYPE`]), which times the rest of its script from then:
+/// a page held up while it loads reads the same script as a quick one.
 const PROBE: &str = r#"
 (() => {
   const p = (window.__probe = { media: [], speaking: [], events: [], subtitles: [], frames: [] });
   const now = () => performance.now();
+  const starts = ["output_audio_buffer.started", "output_transcript.added"];
+  let read = false;
   const md = navigator.mediaDevices;
   const gum = md.getUserMedia.bind(md);
   md.getUserMedia = (c) => { p.media.push(JSON.parse(JSON.stringify(c))); return gum(c); };
@@ -75,7 +80,14 @@ const PROBE: &str = r#"
   RTCPeerConnection.prototype.createDataChannel = function (...args) {
     const dc = channel.apply(this, args);
     dc.addEventListener("message", (e) => {
-      try { p.events.push({ at: now(), type: JSON.parse(e.data).type }); } catch {}
+      try {
+        const type = JSON.parse(e.data).type;
+        p.events.push({ at: now(), type });
+        if (!read && starts.includes(type)) {
+          read = true;
+          dc.send(JSON.stringify({ type: "probe.read" }));
+        }
+      } catch {}
     });
     return dc;
   };
@@ -113,6 +125,24 @@ const BUSY_AT_SPEECH: &str = r#"
       busy = true;
       const t = performance.now();
       while (performance.now() - t < 1600) {}
+    });
+    return channel;
+  };
+})();
+"#;
+
+/// Holds the page's thread for 1.4 s as the call's data channel opens, as a
+/// slow machine loading the character might: the page reads the droid's
+/// first words late, but the script waits for it (CI once read the cut
+/// before the second line was due).
+const BUSY_AT_OPEN: &str = r#"
+(() => {
+  const create = RTCPeerConnection.prototype.createDataChannel;
+  RTCPeerConnection.prototype.createDataChannel = function (...args) {
+    const channel = create.apply(this, args);
+    channel.addEventListener("open", () => {
+      const t = performance.now();
+      while (performance.now() - t < 1400) {}
     });
     return channel;
   };
@@ -696,6 +726,22 @@ fn realtime_subtitles_and_barge_in_without_the_camera_and_a_gesture() {
 
 /// A page that reads the cut late (a busy machine) shows the line that was
 /// due by then, and the next reply's first line replaces it at once.
+/// A page held up as the call opens reads the droid's first words late; the
+/// lines and the cut still come as they would on a quick one.
+#[test]
+fn realtime_a_page_held_up_as_the_call_opens() {
+    let Some(seen) = voice_call("realtime_a_page_held_up_as_the_call_opens", Voice::Realtime, false, false, BUSY_AT_OPEN, None) else {
+        return;
+    };
+    check_subtitles_and_barge_in(&seen.probe, Voice::Realtime);
+}
+
+/// The probe's message to the fake peer is the one it waits for.
+#[test]
+fn the_probe_tells_the_peer_what_it_waits_for() {
+    assert!(PROBE.contains(&format!("type: \"{}\"", realtime::READ_TYPE)), "{PROBE}");
+}
+
 #[test]
 fn realtime_a_cut_read_late() {
     let Some(seen) = voice_call("realtime_a_cut_read_late", Voice::Realtime, false, false, BUSY_AT_SPEECH, None) else { return };
