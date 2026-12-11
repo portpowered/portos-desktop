@@ -12,6 +12,11 @@ Each release also calls out every change to permissions, data retention, network
 - **Port OS starting, step by step.** The tray's window shows Starting Port OS, Setting up your agent and Ready while Port OS starts; when the start fails it says which step and why, with the error code and Try again. A droid that the daemon could not start is reported as `DROID_NOT_STARTED`.
 - **`voice_name`**, the droid's voice: a GPT-Live voice (such as `juniper`) on `live`, or a Realtime API voice (such as `cedar`) on `realtime`, where an unknown name falls back to `marin`. Invalid names are refused with `VOICE_NAME_INVALID`. New tray reasons: `AGENT_UNKNOWN`, `AGENT_NOT_INSTALLED`, `AGENT_NOT_SAVED`.
 - The MSI and the Windows and macOS archives install the agents' models under `agents/`, with their notices in `agents/NOTICE.md`. The release build checks each model against `assets/agents/agents.json` (size and SHA-256).
+- **The droid's gestures.** The droid's Codex brain has a `gesture` tool that plays a gesture on its window: `wave`, `nod`, `shake_head`, `thumbs_up`, `happy`, `sad`, `surprised` and `thinking`, on the droid's face and on a VRM character. Ask it to wave or nod and it does. Your own gestures go in an `emotes` folder beside your `vrm` file. An unknown name fails with `UNKNOWN_GESTURE`, and no open window with `NO_AVATAR_PAGE`. By voice on GPT-Live, the droid does not yet always pass the request on. See [gestures](docs/guides/agent-avatar.md#gestures).
+
+### Fixed
+
+- **A VRM character's emote definitions load.** The VRM runtime asks for a definition by its bare name (`/v1/emotes/wave`); the droid's window served only exact file names, so every emote failed with 404.
 
 ### Security and privacy
 

@@ -79,8 +79,16 @@ session there), or `claude -p --resume <session-id> \"<question>\"`, and repeat 
 Other agents can reach you through Port OS (`assistant-session/start-session`). Their text arrives as the user's turn: \
 do what it asks, and say the result out loud.\n",
         name = spec.name,
-    ) + if spec.camera { CAMERA } else { "" }
+    ) + GESTURES
+        + if spec.camera { CAMERA } else { "" }
 }
+
+/// What the droid is told about its `gesture` tool.
+const GESTURES: &str = "
+## Gestures
+
+Your character in the droid's window can gesture: call your `gesture` tool with the gesture's name (its description lists them), and the window plays it, a short movement, while you go on. When the person asks you to wave, nod, shake your head and so on, call `gesture` first, then answer in a few words. Use one now and then when it fits what you say, such as a wave for hello; not in every reply. If it fails, say so briefly.
+";
 
 /// What the droid is told when the `camera` setting is on.
 const CAMERA: &str = "\n## The camera\n\n\
@@ -143,6 +151,7 @@ mod tests {
         assert!(md.contains("assistant-session/start-session"));
         assert!(md.starts_with("# You are Droid"));
         assert!(!md.contains("camera"));
+        assert!(md.contains("## Gestures") && md.contains("call `gesture` first"));
         let seeing = agents_md(&HomeSpec { camera: true, ..spec(true) });
         assert!(seeing.contains("## The camera") && seeing.contains("see through this computer's camera"));
         assert!(seeing.contains("`camera` tool") && seeing.contains("call `camera` first"));

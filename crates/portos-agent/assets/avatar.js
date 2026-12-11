@@ -9,7 +9,11 @@
 // also opens the camera: the brain's `camera` tool asks for what it sees
 // now (a `look` event; the page posts a JPEG back), and on a Realtime API
 // call the page also shows the model a frame each time the user starts
-// speaking.
+// speaking. The brain's `gesture` tool has the character play a gesture (a
+// `gesture` event): the VRM runtime plays the emote of that name, which it
+// fetches from /v1/emotes/<name>, or the eyes play a CSS animation of it.
+// `body[data-gesture]` names the gesture playing, and `data-gestures`
+// counts those played (for tests and the curious).
 // Plain ES2020, no build step.
 "use strict";
 (() => {
@@ -76,6 +80,38 @@
     } catch {
       /* a mouth that fails leaves the rest */
     }
+  }
+
+  // ---- Gestures ----------------------------------------------------------------
+
+  const GESTURE_NAME = /^[a-z][a-z0-9_]{0,31}$/; // as the runtime's emote names
+  let gestureTimer = 0;
+  let gestures = 0; // gestures played
+  // Plays gesture `name` for `ms` (one pass), then lets the character go
+  // back to its state. A new gesture replaces the one playing.
+  function gesture(name, ms) {
+    if (typeof name !== "string" || !GESTURE_NAME.test(name)) return;
+    ms = Math.min(Math.max(Number(ms) || 1500, 300), 8000);
+    clearTimeout(gestureTimer);
+    // Restart the eyes' animation even for the same gesture twice.
+    delete document.body.dataset.gesture;
+    void eyes.offsetWidth;
+    eyes.style.setProperty("--gesture-ms", `${ms}ms`);
+    document.body.dataset.gesture = name;
+    document.body.dataset.gestures = String(++gestures);
+    try {
+      (character || mounting)?.emotion(name);
+    } catch {
+      /* the eyes still play it */
+    }
+    gestureTimer = setTimeout(() => {
+      delete document.body.dataset.gesture;
+      try {
+        (character || mounting)?.emotion(undefined);
+      } catch {
+        /* nothing to stop */
+      }
+    }, ms);
   }
 
   function showEyes(reason) {
@@ -214,6 +250,14 @@
     "what the camera sees now. Whenever the person asks what you see, what colour or what thing is in front of you, or " +
     "shows you something, hand the question to your agent at once. Until its answer comes, say only that you are " +
     "looking: never name a colour or a thing it has not told you, and never say you cannot see.";
+  // Likewise its gestures: GPT-Live waves "hello" in words unless told that
+  // its agent can move the character.
+  const LIVE_GESTURE_NOTE =
+    "Background, not a request; do not answer it. You have a character on this computer's screen. You cannot move " +
+    "it yourself, but your agent can: it has a " +
+    "gesture tool that plays wave, nod, shake_head, thumbs_up, happy, sad, surprised or thinking on it. Whenever the " +
+    "person asks you to wave, nod, shake your head, give a thumbs up or make any other gesture or face, hand the " +
+    "request to your agent at once; saying hello is not waving. Then say a few words, and never say you cannot move.";
   let frameCount = 0; // item ids stay unique across calls
   let replyCount = 0;
 
@@ -335,10 +379,12 @@
       c.channel = pc.createDataChannel("oai-events");
       c.channel.onmessage = (e) => realtimeEvent(c, e.data);
       c.channel.onopen = () => {
-        // GPT-Live (no stills): only text context, and only with a camera.
-        if (c.video && !c.stills && !c.closed) {
-          c.channel.send(JSON.stringify({ type: "session.context.append", content: [{ type: "input_text", text: LIVE_CAMERA_NOTE }] }));
-        }
+        // GPT-Live (no stills): only text context. The gestures always, the
+        // camera only with a camera.
+        if (c.stills || c.closed) return;
+        const note = (text) => c.channel.send(JSON.stringify({ type: "session.context.append", content: [{ type: "input_text", text }] }));
+        note(LIVE_GESTURE_NOTE);
+        if (c.video) note(LIVE_CAMERA_NOTE);
       };
       await pc.setLocalDescription(await pc.createOffer());
       await iceGathered(pc, 2000);
@@ -761,6 +807,14 @@
         console.warn("droid: bad frame:", err);
       }
     };
+    events.addEventListener("gesture", (e) => {
+      try {
+        const g = JSON.parse(e.data);
+        gesture(g.name, g.ms);
+      } catch (err) {
+        console.warn("droid: bad gesture:", err);
+      }
+    });
     events.addEventListener("look", (e) => {
       try {
         look(JSON.parse(e.data).id);

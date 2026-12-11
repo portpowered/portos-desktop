@@ -19,8 +19,8 @@ use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -79,6 +79,9 @@ pub mod script {
     /// `v3`: when the pieces of the first reply arrive, as it says them.
     pub const LIVE_FIRST_MS: u64 = STARTED_MS + 200;
     pub const LIVE_SECOND_MS: u64 = STARTED_MS + 2000;
+    /// When the fake Codex calls the `gesture` tool in a call (with
+    /// `fake-gesture-in-call`): while the first reply is being said.
+    pub const GESTURE_MS: u64 = STARTED_MS + 1000;
 }
 
 /// The droid starts a reply of three lines, the user talks over it after
@@ -163,6 +166,7 @@ pub fn live_script() -> Vec<Step> {
 pub struct FakePeer {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
+    opened: Arc<OnceLock<Instant>>,
 }
 
 impl FakePeer {
@@ -188,14 +192,23 @@ impl FakePeer {
         let out = OpenOptions::new().create(true).append(true).open(record).map_err(|e| format!("{}: {e}", record.display()))?;
         let stop = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&stop);
+        let opened = Arc::new(OnceLock::new());
+        let channel_opened = Arc::clone(&opened);
         let thread = std::thread::Builder::new()
             .name("fake-realtime".into())
             .spawn(move || {
-                let mut call = Call { rtc, socket, local, script, next: 0, channel: None, out };
+                let mut call = Call { rtc, socket, local, script, next: 0, channel: None, out, opened: channel_opened };
                 call.run(&flag);
             })
             .map_err(|e| format!("start the call thread: {e}"))?;
-        Ok((answer, FakePeer { stop, thread: Some(thread) }))
+        Ok((answer, FakePeer { stop, thread: Some(thread), opened }))
+    }
+
+    /// When the `oai-events` channel opened (the script's time 0), once it
+    /// has: a handle that outlives the call.
+    #[must_use]
+    pub fn opened(&self) -> Arc<OnceLock<Instant>> {
+        Arc::clone(&self.opened)
     }
 }
 
@@ -217,6 +230,7 @@ struct Call {
     /// The `oai-events` channel, and when it opened.
     channel: Option<(ChannelId, Instant)>,
     out: File,
+    opened: Arc<OnceLock<Instant>>,
 }
 
 impl Call {
@@ -233,7 +247,11 @@ impl Call {
                         let _ = self.socket.send_to(&t.contents, t.destination);
                     }
                     Ok(Output::Event(event)) => match event {
-                        Event::ChannelOpen(id, label) if label == "oai-events" => self.channel = Some((id, Instant::now())),
+                        Event::ChannelOpen(id, label) if label == "oai-events" => {
+                            let now = Instant::now();
+                            self.channel = Some((id, now));
+                            let _ = self.opened.set(now);
+                        }
                         Event::ChannelData(data) if !data.binary => {
                             let mut line = data.data;
                             line.push(b'\n');

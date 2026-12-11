@@ -24,6 +24,14 @@
 //!   GPT-Live (which takes no image items) none. With `camera = false` no
 //!   video is asked for, no frame is sent and the brain has no tool.
 //! - A text reply during the call (another agent's `start-session`) shows.
+//! - Gestures (the brain's `gesture` tool): each built-in plays on the page,
+//!   on the eyes (a running CSS animation of its name) and on the VRM
+//!   runtime (a stand-in for `vrm.js` records `emotion(name)` and fetches
+//!   the definition from where the runtime does). An unknown name and a
+//!   call with no page open get typed errors. A gesture while the droid
+//!   speaks (the fake Codex calls the tool mid-reply) plays with the voice:
+//!   the subtitles, the speaking flag and the voice's bounce of the eyes go
+//!   on as without it.
 //!
 //! With no browser, the tests fail in CI (`CI` set) and are skipped
 //! elsewhere. Needs `cargo build --workspace` first.
@@ -120,6 +128,108 @@ const NO_CAMERA: &str = r#"
 })();
 "#;
 
+/// Added to the page before its own scripts: records each gesture the page
+/// plays in `window.__gestures.played` (its name, the running animations,
+/// whether the VRM character shows) and, while one plays, a sample of the
+/// eyes' movement and the voice's level each frame.
+const GESTURE_PROBE: &str = r#"
+(() => {
+  const g = (window.__gestures = { frames: 0, played: [], samples: [], emotions: [], fetched: [], mouths: [], mounted: false });
+  const now = () => performance.now();
+  const Source = window.EventSource;
+  window.EventSource = function (...args) {
+    const s = new Source(...args);
+    s.addEventListener("message", () => { g.frames++; });
+    return s;
+  };
+  document.addEventListener("DOMContentLoaded", () => {
+    const body = document.body;
+    const eyes = document.querySelector(".eyes");
+    const stage = document.getElementById("stage");
+    let sampling = false;
+    const sample = () => {
+      if (!body.dataset.gesture) { sampling = false; return; }
+      const cs = getComputedStyle(eyes);
+      g.samples.push({ at: now(), name: body.dataset.gesture, translate: cs.translate, rotate: cs.rotate, scale: cs.scale,
+        transform: cs.transform, level: Number(stage.style.getPropertyValue("--level") || 0) });
+      requestAnimationFrame(sample);
+    };
+    new MutationObserver(() => {
+      const name = body.dataset.gesture;
+      if (!name) {
+        const last = g.played[g.played.length - 1];
+        if (last && last.ended === undefined) last.ended = now();
+        return;
+      }
+      const animations = document.getAnimations().filter((a) => a.animationName).map((a) => ({ name: a.animationName, state: a.playState }));
+      g.played.push({ at: now(), name, count: Number(body.dataset.gestures), animations, vrm: body.classList.contains("vrm") });
+      if (!sampling) { sampling = true; requestAnimationFrame(sample); }
+    }).observe(body, { attributes: true, attributeFilter: ["data-gesture"] });
+  });
+})();
+"#;
+
+/// The fake realtime peer sends no audio: this gives the page's voice
+/// analyser a tone while the droid's audio plays (from the channel's
+/// `output_audio_buffer.started` to its `cleared` or `stopped`), so the
+/// mouth (the eyes' bounce) moves with the voice as it would.
+const VOICE_LEVEL: &str = r#"
+(() => {
+  let loud = false;
+  const channel = RTCPeerConnection.prototype.createDataChannel;
+  RTCPeerConnection.prototype.createDataChannel = function (...args) {
+    const dc = channel.apply(this, args);
+    dc.addEventListener("message", (e) => {
+      try {
+        const type = JSON.parse(e.data).type;
+        if (type === "output_audio_buffer.started") loud = true;
+        if (type === "output_audio_buffer.cleared" || type === "output_audio_buffer.stopped") loud = false;
+      } catch {}
+    });
+    return dc;
+  };
+  const read = AnalyserNode.prototype.getFloatTimeDomainData;
+  AnalyserNode.prototype.getFloatTimeDomainData = function (data) {
+    read.call(this, data);
+    window.__voiceFrames = (window.__voiceFrames || 0) + 1;
+    if (loud) for (let i = 0; i < data.length; i++) data[i] = 0.3 * Math.sin(i * 0.2);
+  };
+})();
+"#;
+
+/// A stand-in for Echo's VRM runtime (`vrm.js`), which the page loads when
+/// a model is configured: it records what the page asks of the character,
+/// and fetches each emote's definition from the URL the page gives it, as
+/// the runtime does. The character shows (`ready`) only on
+/// `window.__vrmReady()`; until then the eyes show.
+const VRM_STUB: &str = r#"
+(() => {
+  const g = () => window.__gestures;
+  const now = () => performance.now();
+  let ready;
+  window.__vrmReady = () => ready && ready();
+  Object.defineProperty(window, "echoVrm", { configurable: false, writable: false, value: {
+    mount(o) {
+      ready = o.ready;
+      g().mounted = true;
+      return {
+        state() {},
+        mouth(shape) { g().mouths.push({ at: now(), shape: shape === undefined ? null : shape }); },
+        emotion(name) {
+          g().emotions.push({ at: now(), name: name === undefined ? null : name });
+          if (!name) return;
+          fetch(o.emote(name), { cache: "no-store" })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((d) => g().fetched.push({ name, ok: !!d && d.name === name, ms: d ? d.duration_ms : null }))
+            .catch(() => g().fetched.push({ name, ok: false, ms: null }));
+        },
+        dispose() {},
+      };
+    },
+  }});
+})();
+"#;
+
 /// The droid's caption bubble, when shown.
 const BUBBLE: &str =
     "(() => { const b = document.getElementById('bubble'); return b && b.classList.contains('shown') ? b.textContent : null; })()";
@@ -184,8 +294,9 @@ impl Voice {
     }
 }
 
-/// A home with the droid on the fake Codex, its voice on, no window.
-fn home_with_droid(voice: Voice, camera: bool) -> TestHome {
+/// A home with the droid on the fake Codex, no window: `voice` is its
+/// setting, and `extra` more `[config]` lines.
+fn home_with_droid(voice: &str, camera: bool, extra: &str) -> TestHome {
     let th = TestHome::new();
     let rel = th.path().join("agent-release");
     std::fs::create_dir_all(rel.join("bin")).unwrap();
@@ -200,8 +311,7 @@ fn home_with_droid(voice: Voice, camera: bool) -> TestHome {
     let q = |p: &Path| toml::Value::String(p.display().to_string()).to_string();
     let body = format!(
         "schema_version = 1\n[instance]\nid = \"agent\"\nplugin = \"agent\"\nversion = \"0.1.0\"\n[config]\navatar = \"none\"\n\
-         voice = \"{}\"\nwake_engine = \"off\"\ncamera = {camera}\ncodex_path = {}\nportos_path = {}\n",
-        voice.setting(),
+         voice = \"{voice}\"\nwake_engine = \"off\"\ncamera = {camera}\ncodex_path = {}\nportos_path = {}\n{extra}",
         q(&workspace_bin("portos-fake-codex")),
         q(Path::new(PORTOS)),
     );
@@ -276,6 +386,10 @@ struct Seen {
     camera: Vec<Value>,
     /// The tools of each thread the brain started (`threads.log`).
     threads: String,
+    /// What the page played (`window.__gestures`).
+    gestures: Value,
+    /// What the brain's `gesture` tool got (the fake Codex's `gesture.jsonl`).
+    gesture_answers: Vec<Value>,
 }
 
 impl Seen {
@@ -287,13 +401,19 @@ impl Seen {
 /// Runs the scripted call against the droid's page, or `None` when there
 /// is no browser here (outside CI). With `text_reply`, another agent's text
 /// turn runs once the script ends, and the bubble that shows it is kept.
-/// With `camera`, it also waits for the `camera` tool's answer.
-fn voice_call(test: &str, voice: Voice, camera: bool, text_reply: bool, extra_js: &str) -> Option<Seen> {
+/// With `camera`, it also waits for the `camera` tool's answer. With
+/// `gesture`, the brain shows that gesture while the droid speaks.
+fn voice_call(test: &str, voice: Voice, camera: bool, text_reply: bool, extra_js: &str, gesture: Option<&str>) -> Option<Seen> {
     let exe = browser::find_or_skip(test)?;
-    let th = home_with_droid(voice, camera);
+    let th = home_with_droid(voice.setting(), camera, "");
     let h = th.path();
     let _daemon = start_daemon(h);
     wait_for(Duration::from_secs(30), "the droid", || (state(h) == "idle").then_some(()));
+    let codex = th.home.instance_data_dir("agent").join("codex");
+    if let Some(name) = gesture {
+        std::fs::create_dir_all(&codex).unwrap();
+        std::fs::write(codex.join("fake-gesture-in-call"), name).unwrap();
+    }
     start_session(h, &json!({}));
 
     let url = std::fs::read_to_string(th.home.instance_data_dir("agent").join("avatar-url")).unwrap();
@@ -303,7 +423,7 @@ fn voice_call(test: &str, voice: Voice, camera: bool, text_reply: bool, extra_js
     ];
     let browser = Browser::launch(&exe, &h.join("browser-profile"), &h.join("browser.log"), &extra);
     let mut page = browser.page();
-    page.open_with(&[PROBE, extra_js].join("\n"), url.trim()).unwrap();
+    page.open_with(&[PROBE, GESTURE_PROBE, extra_js].join("\n"), url.trim()).unwrap();
 
     let probe = wait_for(Duration::from_secs(60), "the scripted call to end", || {
         let p = page.eval("window.__probe || null").ok()?;
@@ -321,7 +441,6 @@ fn voice_call(test: &str, voice: Voice, camera: bool, text_reply: bool, extra_js
         })
     });
 
-    let codex = th.home.instance_data_dir("agent").join("codex");
     let camera_answers = || -> Vec<Value> {
         let text = std::fs::read_to_string(codex.join("camera.jsonl")).unwrap_or_default();
         text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
@@ -331,11 +450,23 @@ fn voice_call(test: &str, voice: Voice, camera: bool, text_reply: bool, extra_js
     } else {
         camera_answers()
     };
+    let gesture_answers = if gesture.is_some() {
+        wait_for(Duration::from_secs(15), "the gesture tool's answer", || Some(jsonl(&codex, "gesture.jsonl")).filter(|a| !a.is_empty()))
+    } else {
+        jsonl(&codex, "gesture.jsonl")
+    };
+    let gestures = page.eval("window.__gestures").unwrap();
     let threads = std::fs::read_to_string(codex.join("threads.log")).unwrap_or_default();
     let received = std::fs::read_to_string(codex.join(realtime::RECEIVED_FILE)).unwrap_or_default().lines().map(str::to_owned).collect();
     drop(page);
     drop(browser);
-    Some(Seen { probe, received, text_reply, camera, threads })
+    Some(Seen { probe, received, text_reply, camera, threads, gestures, gesture_answers })
+}
+
+/// The lines of a JSON-lines file in `dir`, parsed.
+fn jsonl(dir: &Path, file: &str) -> Vec<Value> {
+    let text = std::fs::read_to_string(dir.join(file)).unwrap_or_default();
+    text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
 }
 
 /// When the page received the `n`th event of `kind` (ms, page clock).
@@ -447,7 +578,7 @@ fn images(messages: &[Value]) -> Vec<String> {
 /// agent plugin's schema takes it.
 #[test]
 fn the_trays_camera_switch_is_saved() {
-    let th = home_with_droid(Voice::Realtime, false);
+    let th = home_with_droid("realtime", false, "");
     let file = th.home.instances_dir().join("agent.toml");
     let table: toml::Table = toml::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     let mut config = serde_json::to_value(&table["config"]).unwrap();
@@ -458,14 +589,24 @@ fn the_trays_camera_switch_is_saved() {
     assert_eq!(table["config"]["camera"].as_bool(), Some(true), "{table}");
 }
 
-/// The page's `session.context.append` notes (GPT-Live: the agent can look).
-fn camera_notes(messages: &[Value]) -> Vec<String> {
+/// The page's `session.context.append` notes (GPT-Live only): the one
+/// that says the agent can move the character, and the one that says it can
+/// look.
+fn notes(messages: &[Value]) -> Vec<String> {
     messages
         .iter()
         .filter(|m| m["type"] == "session.context.append")
         .flat_map(|m| m["content"].as_array().cloned().unwrap_or_default())
         .map(|c| c["text"].as_str().unwrap_or_default().to_owned())
         .collect()
+}
+
+fn camera_notes(messages: &[Value]) -> Vec<String> {
+    notes(messages).into_iter().filter(|n| n.contains("camera")).collect()
+}
+
+fn gesture_notes(messages: &[Value]) -> Vec<String> {
+    notes(messages).into_iter().filter(|n| n.contains("gesture tool")).collect()
 }
 
 fn no_video(seen: &Seen) {
@@ -482,7 +623,7 @@ fn no_video(seen: &Seen) {
 fn the_tool_saw(seen: &Seen) {
     let media = seen.probe["media"].as_array().unwrap();
     assert!(media.first().is_some_and(|c| c["video"].is_object() && c["audio"].is_object()), "{media:?}");
-    assert!(seen.threads.lines().all(|l| l.ends_with("tools: camera")), "threads: {}", seen.threads);
+    assert!(seen.threads.lines().all(|l| l.ends_with("tools: camera,gesture")), "threads: {}", seen.threads);
     let first = &seen.camera[0];
     assert_eq!(first["success"], true, "{first}");
     assert_eq!(first["image"]["mime"], "image/jpeg", "{first}");
@@ -494,7 +635,7 @@ fn the_tool_saw(seen: &Seen) {
 
 #[test]
 fn realtime_subtitles_barge_in_and_a_camera_frame() {
-    let Some(seen) = voice_call("realtime_subtitles_barge_in_and_a_camera_frame", Voice::Realtime, true, false, "") else { return };
+    let Some(seen) = voice_call("realtime_subtitles_barge_in_and_a_camera_frame", Voice::Realtime, true, false, "", None) else { return };
     check_subtitles_and_barge_in(&seen.probe, Voice::Realtime);
     check_false_trigger(&seen.probe);
     // The camera was asked for, with the microphone, and the tool saw.
@@ -506,7 +647,7 @@ fn realtime_subtitles_barge_in_and_a_camera_frame() {
     assert!(seen.received.iter().all(|m| m.len() <= limit), "a message over {limit} bytes");
     let frames = images(&seen.messages());
     assert_eq!(frames.len(), 1, "frames sent: {}", frames.len());
-    assert!(camera_notes(&seen.messages()).is_empty(), "a camera note was sent on the Realtime API");
+    assert!(notes(&seen.messages()).is_empty(), "a note was sent on the Realtime API");
     let data = frames[0].strip_prefix("data:image/jpeg;base64,").expect("a JPEG data URL");
     let jpeg = base64::engine::general_purpose::STANDARD.decode(data).unwrap();
     assert_eq!(&jpeg[..3], [0xFF, 0xD8, 0xFF], "not a JPEG");
@@ -515,18 +656,21 @@ fn realtime_subtitles_barge_in_and_a_camera_frame() {
     eprintln!("camera frame: {w}x{h}, {} bytes of JPEG", jpeg.len());
 }
 
+/// Also a gesture while the droid speaks: it plays, and the voice goes on.
 #[test]
-fn realtime_subtitles_and_barge_in_without_the_camera() {
-    let Some(seen) = voice_call("realtime_subtitles_and_barge_in_without_the_camera", Voice::Realtime, false, false, "") else { return };
+fn realtime_subtitles_and_barge_in_without_the_camera_and_a_gesture() {
+    let test = "realtime_subtitles_and_barge_in_without_the_camera_and_a_gesture";
+    let Some(seen) = voice_call(test, Voice::Realtime, false, false, VOICE_LEVEL, Some("nod")) else { return };
     check_subtitles_and_barge_in(&seen.probe, Voice::Realtime);
     no_video(&seen);
+    check_gesture_while_speaking(&seen, "nod");
 }
 
 /// A page that reads the cut late (a busy machine) shows the line that was
 /// due by then, and the next reply's first line replaces it at once.
 #[test]
 fn realtime_a_cut_read_late() {
-    let Some(seen) = voice_call("realtime_a_cut_read_late", Voice::Realtime, false, false, BUSY_AT_SPEECH) else { return };
+    let Some(seen) = voice_call("realtime_a_cut_read_late", Voice::Realtime, false, false, BUSY_AT_SPEECH, None) else { return };
     let p = &seen.probe;
     check_subtitles_and_barge_in(p, Voice::Realtime);
     let subtitles = p["subtitles"].as_array().unwrap();
@@ -538,14 +682,19 @@ fn realtime_a_cut_read_late() {
 
 #[test]
 fn live_subtitles_barge_in_the_camera_tool_and_a_text_reply() {
-    let Some(seen) = voice_call("live_subtitles_barge_in_the_camera_tool_and_a_text_reply", Voice::Live, true, true, "") else { return };
+    let Some(seen) = voice_call("live_subtitles_barge_in_the_camera_tool_and_a_text_reply", Voice::Live, true, true, "", None) else {
+        return;
+    };
     check_subtitles_and_barge_in(&seen.probe, Voice::Live);
     // GPT-Live sees through the brain's tool; it takes no image items.
     the_tool_saw(&seen);
     assert!(images(&seen.messages()).is_empty(), "a frame was sent to GPT-Live");
     // GPT-Live is told, as text only, that its agent can look.
-    let notes = camera_notes(&seen.messages());
-    assert!(notes.len() == 1 && notes[0].contains("camera tool"), "camera notes: {notes:?}");
+    let camera = camera_notes(&seen.messages());
+    assert!(camera.len() == 1 && camera[0].contains("camera tool"), "camera notes: {camera:?}");
+    // And that it can move the character.
+    let gesture = gesture_notes(&seen.messages());
+    assert!(gesture.len() == 1 && !gesture[0].contains("camera"), "gesture notes: {gesture:?}");
     // Another agent's text reply during the call shows in the bubble.
     assert_eq!(seen.text_reply.as_deref(), Some("You said: Your build passed"));
 }
@@ -554,11 +703,12 @@ fn live_subtitles_barge_in_the_camera_tool_and_a_text_reply() {
 /// voice only, and the brain's `camera` tool gets the typed error.
 #[test]
 fn live_the_camera_tool_without_a_camera() {
-    let Some(seen) = voice_call("live_the_camera_tool_without_a_camera", Voice::Live, true, false, NO_CAMERA) else { return };
+    let Some(seen) = voice_call("live_the_camera_tool_without_a_camera", Voice::Live, true, false, NO_CAMERA, None) else { return };
     check_subtitles_and_barge_in(&seen.probe, Voice::Live);
-    assert!(seen.threads.lines().all(|l| l.ends_with("tools: camera")), "threads: {}", seen.threads);
+    assert!(seen.threads.lines().all(|l| l.ends_with("tools: camera,gesture")), "threads: {}", seen.threads);
     assert_eq!(seen.camera[0], json!({"success": false, "image": null, "reason": "NO_CAMERA"}));
     assert!(camera_notes(&seen.messages()).is_empty(), "a camera note was sent with no camera");
+    assert_eq!(gesture_notes(&seen.messages()).len(), 1, "notes: {:?}", notes(&seen.messages()));
 }
 
 /// The width and height in a JPEG's first start-of-frame segment.
@@ -576,4 +726,157 @@ fn jpeg_size(b: &[u8]) -> Option<(u16, u16)> {
         i += 2 + len;
     }
     None
+}
+
+/// The gesture the brain showed mid-reply played while the droid spoke, on
+/// the eyes, with the voice's own movement of them still applied; the
+/// subtitles and speaking flag (checked by the caller) went on as usual.
+fn check_gesture_while_speaking(seen: &Seen, name: &str) {
+    let g = &seen.gestures;
+    assert_eq!(seen.gesture_answers, [json!({"name": name, "success": true, "reason": null})]);
+    assert!(seen.threads.lines().all(|l| l.ends_with("tools: gesture")), "threads: {}", seen.threads);
+    let played = g["played"].as_array().unwrap();
+    assert_eq!(played.len(), 1, "{g}");
+    let at = played[0]["at"].as_f64().unwrap();
+    assert_eq!(played[0]["name"], name, "{g}");
+    let animation = format!("gesture-{name}");
+    assert!(
+        played[0]["animations"].as_array().unwrap().iter().any(|a| a["name"] == animation.as_str() && a["state"] == "running"),
+        "no running {animation}: {g}"
+    );
+    // While the droid's first reply was being said, before the cut.
+    let p = &seen.probe;
+    let (started, cut) = (event_at(p, "output_audio_buffer.started", 0), event_at(p, "output_audio_buffer.cleared", 0));
+    assert!((started..cut).contains(&at), "gesture at {at}, speech from {started} to {cut}");
+    assert!(speaking(p).iter().any(|(t, on)| *on && *t < at), "not speaking when the gesture started: {p}");
+    // It moved the eyes, and ended on time (a nod is 1.1 s).
+    let ms = portos_agent::gestures::builtins().into_iter().find(|b| b.name == name).unwrap().duration_ms as f64;
+    let ended = played[0]["ended"].as_f64().unwrap_or_else(|| panic!("the gesture never ended: {g}"));
+    assert!((ms - 50.0..ms + 500.0).contains(&(ended - at)), "played {} ms, not about {ms}", ended - at);
+    let samples = g["samples"].as_array().unwrap();
+    let moved = samples.iter().filter(|s| s["translate"] != "none" && s["translate"] != "0px").count();
+    assert!(moved >= 3, "the eyes did not move: {g}");
+    // The voice (VOICE_LEVEL) kept the mouth open all through it (it ended
+    // before the cut), and its bounce of the eyes (`transform`, from the
+    // level) was not replaced by the gesture's movement.
+    let bounced = samples.iter().filter(|s| s["level"].as_f64().unwrap_or(0.0) > 0.0).collect::<Vec<_>>();
+    assert!(bounced.len() * 10 >= samples.len() * 9, "the mouth closed during the gesture: {g}");
+    assert!(
+        bounced.iter().all(|s| s["transform"] != "none" && s["transform"] != "matrix(1, 0, 0, 1, 0, 0)"),
+        "the voice's movement was lost during the gesture: {bounced:?}"
+    );
+    eprintln!(
+        "gesture {name}: started {:.0} ms into the reply, played {:.0} ms, {} samples, {} with voice",
+        at - started,
+        ended - at,
+        samples.len(),
+        bounced.len()
+    );
+}
+
+/// Each built-in gesture plays on the page; the brain's `gesture` tool
+/// gets typed errors for a name that is no gesture and when no page is
+/// open. Text turns, `voice = "off"`, a (synthetic) VRM model.
+#[test]
+fn each_gesture_plays_on_the_page() {
+    let Some(exe) = browser::find_or_skip("each_gesture_plays_on_the_page") else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let model = dir.path().join("droid.vrm");
+    std::fs::write(&model, portos_agent::vrm::sample("VRMC_vrm")).unwrap();
+    let vrm = format!("vrm = {}\n", toml::Value::String(model.display().to_string()));
+    let th = home_with_droid("off", false, &vrm);
+    let h = th.path();
+    let _daemon = start_daemon(h);
+    wait_for(Duration::from_secs(30), "the droid", || (state(h) == "idle").then_some(()));
+    let codex = th.home.instance_data_dir("agent").join("codex");
+    let answers = |n: usize| {
+        wait_for(Duration::from_secs(20), "the gesture tool's answer", || Some(jsonl(&codex, "gesture.jsonl")).filter(|a| a.len() >= n))
+    };
+
+    // No page open: nothing can show it.
+    start_session(h, &json!({"initialText": "gesture wave"}));
+    assert_eq!(answers(1)[0], json!({"name": "wave", "success": false, "reason": "NO_AVATAR_PAGE"}));
+
+    let url = std::fs::read_to_string(th.home.instance_data_dir("agent").join("avatar-url")).unwrap();
+    let browser = Browser::launch(&exe, &h.join("browser-profile"), &h.join("browser.log"), &[]);
+    let mut page = browser.page();
+    page.open_with(&[GESTURE_PROBE, VRM_STUB].join("\n"), url.trim()).unwrap();
+    wait_for(Duration::from_secs(30), "the page", || {
+        let g = page.eval("window.__gestures || null").ok()?;
+        (g["frames"].as_u64()? > 0 && g["mounted"] == true).then_some(())
+    });
+
+    let builtins = portos_agent::gestures::builtins();
+    let started = Instant::now();
+    for (i, gesture) in builtins.iter().enumerate() {
+        start_session(h, &json!({"initialText": format!("gesture {}", gesture.name)}));
+        let answer = answers(i + 2).pop().unwrap();
+        assert_eq!(answer, json!({"name": gesture.name, "success": true, "reason": null}));
+        wait_for(Duration::from_secs(10), "the page to play it", || {
+            let played = page.eval("window.__gestures.played").ok()?;
+            (played.as_array()?.len() > i).then_some(())
+        });
+    }
+    let each = started.elapsed() / u32::try_from(builtins.len()).unwrap();
+
+    // A name that is no gesture: a typed error, and the page plays nothing.
+    start_session(h, &json!({"initialText": "gesture moonwalk"}));
+    let answer = answers(builtins.len() + 2).pop().unwrap();
+    assert_eq!(answer, json!({"name": "moonwalk", "success": false, "reason": "UNKNOWN_GESTURE"}));
+
+    // Once the character shows, it plays them (the eyes are hidden).
+    page.eval("window.__vrmReady()").unwrap();
+    wait_for(Duration::from_secs(10), "the character", || {
+        page.eval("document.body.classList.contains('vrm')").ok()?.as_bool()?.then_some(())
+    });
+    start_session(h, &json!({"initialText": "gesture thumbs_up"}));
+    answers(builtins.len() + 3);
+    let g = wait_for(Duration::from_secs(10), "the last gesture to end", || {
+        let g = page.eval("window.__gestures").ok()?;
+        let played = g["played"].as_array()?;
+        let done = played.len() > builtins.len() && played.last()?.get("ended").is_some();
+        let fetched = g["fetched"].as_array()?.len() > builtins.len();
+        let stopped = g["emotions"].as_array()?.last()?["name"].is_null();
+        (done && fetched && stopped).then_some(g)
+    });
+
+    let played = g["played"].as_array().unwrap();
+    let mut want: Vec<&str> = builtins.iter().map(|b| b.name.as_str()).collect();
+    want.push("thumbs_up");
+    assert_eq!(played.iter().map(|p| p["name"].as_str().unwrap()).collect::<Vec<_>>(), want, "{g}");
+    for (i, p) in played.iter().enumerate() {
+        // Counted once each: the unknown one never reached the page.
+        assert_eq!(p["count"], i + 1, "{g}");
+        let name = p["name"].as_str().unwrap();
+        if i < builtins.len() {
+            // The eyes play the animation of its name.
+            let animation = format!("gesture-{name}");
+            assert!(
+                p["vrm"] == false
+                    && p["animations"].as_array().unwrap().iter().any(|a| a["name"] == animation.as_str() && a["state"] == "running"),
+                "{name}: no running {animation}: {p}"
+            );
+        } else {
+            assert_eq!(p["vrm"], true, "{p}");
+        }
+    }
+    // The runtime was asked for each, and got each definition from where it
+    // looks: `/v1/emotes/<name>`.
+    let emotions: Vec<&str> = g["emotions"].as_array().unwrap().iter().filter_map(|e| e["name"].as_str()).collect();
+    assert_eq!(emotions, want, "{g}");
+    // (Fetched at once, so they may finish in any order.)
+    let mut fetched: Vec<String> = g["fetched"].as_array().unwrap().iter().map(Value::to_string).collect();
+    let mut expected: Vec<String> = builtins
+        .iter()
+        .chain(builtins.iter().filter(|b| b.name == "thumbs_up"))
+        .map(|b| json!({"name": b.name, "ok": true, "ms": b.duration_ms}).to_string())
+        .collect();
+    fetched.sort();
+    expected.sort();
+    assert_eq!(fetched, expected, "{g}");
+    // The last played its length, then the character went back to its state.
+    let last = played.last().unwrap();
+    let length = last["ended"].as_f64().unwrap() - last["at"].as_f64().unwrap();
+    assert!((1350.0..1900.0).contains(&length), "thumbs_up played {length} ms, not about 1400");
+    eprintln!("gestures: {} played, {each:?} each from start-session to the page playing it", played.len());
 }

@@ -98,6 +98,14 @@ With `camera = true`, the droid can see you during a voice call (`voice = "live"
 
 Frames are kept in memory only: they are not stored or logged, on this computer or by the droid, and nothing is recorded between turns. To turn the camera on, use the setup window's switch or add `camera = true` under `[config]` in the droid's instance ([settings](#5-settings)); the next call uses it.
 
+### Gestures
+
+Ask the droid to wave, nod or shake its head and it does: its Codex brain has a `gesture` tool that plays a short movement on the character, in a voice call or a text request, while it answers. It also uses one now and then when it fits, such as a wave for hello. The gestures are `wave`, `nod`, `shake_head`, `thumbs_up`, `happy`, `sad`, `surprised` and `thinking` (Echo's built-in emotes). A VRM character plays the emote (arms, head, face); the eyes play a small movement of their own for each, on top of the voice's. A gesture lasts about one to two and a half seconds, then the character goes back to what it was doing; a new one replaces it. In a GPT-Live voice call (`live`), the voice model is told that its agent can move the character, but it does not always pass the request on: sometimes it only says "waving now". Asking again, or asking in text, works.
+
+To add a gesture, or change a built-in one, put a definition in Echo's emote format (format 1: a `name`, a `description` the brain reads, `duration_ms` from 300 to 8000, and 2 to 32 `keyframes` from 0 to `duration_ms`) in a file named `<name>.json` in an `emotes` folder beside the droid's `vrm` file. Names are lowercase letters, digits and `_`. The brain sees the folder's gestures when its next conversation starts; a file that is not a valid definition of its name is skipped, and the worker logs why. The eyes play a small hop for a gesture of their own.
+
+With no window open the tool answers [`NO_AVATAR_PAGE`](../reference/errors.md#no_avatar_page), and a name that is no gesture [`UNKNOWN_GESTURE`](../reference/errors.md#unknown_gesture); the droid says so.
+
 ## 3. Use your own character
 
 With no model, the droid is a pair of glowing eyes. On Windows and macOS, the tray's **Choose agent…** offers three VRM characters that come with Port OS, each with its own voice, and the eyes; see [the tray launcher](cli.md#the-tray-launcher-portos-tray). To use a VRM character of your own (VRM 0.x or 1.0, at most 48 MiB):
