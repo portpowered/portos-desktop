@@ -19,6 +19,8 @@ on:
       - scripts/release.py
       - scripts/package*.py
       - scripts/sbom.py
+      # The installer tests that only this workflow runs (the MSI install).
+      - tests/python/test_package*.py
 
 permissions:
   contents: read
