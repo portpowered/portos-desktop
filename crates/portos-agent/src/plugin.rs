@@ -311,8 +311,9 @@ impl Actor {
         let (events_tx, mut events) = mpsc::channel::<BrainEvent>(64);
         let start = done_tx.clone();
         let camera = self.settings.sees().then(|| self.avatar.camera());
+        let gestures = Some(self.avatar.gestures());
         tokio::spawn(async move {
-            let brain = CodexBrain::start(&paths.codex, &paths.codex_home, events_tx, camera).await;
+            let brain = CodexBrain::start(&paths.codex, &paths.codex_home, events_tx, camera, gestures).await;
             let _ = start.send(Done::Brain(brain.map(Box::new))).await;
         });
         let mut tick = tokio::time::interval(TICK);

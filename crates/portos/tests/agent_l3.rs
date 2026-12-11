@@ -17,6 +17,17 @@
 //!   camera showing solid blue. Asked "what colour do you see?", the droid
 //!   must call its `camera` tool (stock Codex: GPT-Live hands the question
 //!   to the Codex brain, whose tool gets the page's picture) and say blue.
+//! - `l3_real_codex_waves_and_nods`: by text (`voice = "off"`), asked to
+//!   wave hello and then to nod, the droid's brain must call its `gesture`
+//!   tool and the page must play `wave`, then `nod`. With `PORTOS_L3_VRM`
+//!   (a `.vrm` file of your own; it is only read) the page shows that
+//!   character with Echo's real VRM runtime, which must fetch each gesture's
+//!   definition.
+//! - `l3_real_codex_waves_by_voice` (also `PORTOS_L3_GESTURE_VOICE=1`): the
+//!   same two requests spoken into the page's microphone during a GPT-Live
+//!   call. GPT-Live must hand each to the brain. It does not yet do so
+//!   reliably: in December 2026 it handed over the first request in two
+//!   runs of three and the second in none, saying "nodding now" instead.
 //!
 //! Needs: `codex` on `PATH` (or `PORTOS_L3_CODEX_PATH`), signed in
 //! (`~/.codex/auth.json`, copied into the test's own Codex home only), and
@@ -216,8 +227,13 @@ impl Droid {
     }
 }
 
-#[allow(clippy::too_many_lines)]
 fn droid(voice: &str, camera: bool) -> Droid {
+    droid_with(voice, camera, "")
+}
+
+/// [`droid`] with `extra` lines in its `[config]`.
+#[allow(clippy::too_many_lines)]
+fn droid_with(voice: &str, camera: bool, extra: &str) -> Droid {
     let th = TestHome::new();
     let h = th.path();
     th.install_mock_light(&workspace_bin("portos-mock-light-worker"));
@@ -243,7 +259,7 @@ fn droid(voice: &str, camera: bool) -> Droid {
     let q = |p: &Path| toml::Value::String(p.display().to_string()).to_string();
     let body = format!(
         "schema_version = 1\n[instance]\nid = \"agent\"\nplugin = \"agent\"\nversion = \"0.1.0\"\n[config]\navatar = \"none\"\n\
-         voice = \"{voice}\"\nwake_engine = \"off\"\nsession_idle_seconds = 120\ncamera = {camera}\ncodex_path = {}\nportos_path = {}\n",
+         voice = \"{voice}\"\nwake_engine = \"off\"\nsession_idle_seconds = 120\ncamera = {camera}\ncodex_path = {}\nportos_path = {}\n{extra}",
         q(&codex()),
         q(Path::new(PORTOS)),
     );
@@ -439,7 +455,8 @@ fn until(
         }
         if Instant::now() >= deadline {
             let log = page.eval("window.__log").unwrap_or(Value::Null);
-            panic!("timed out waiting for {what}; call log {log}; {}", explain(h));
+            let handed = page.eval("window.__delegation || null").unwrap_or(Value::Null);
+            panic!("timed out waiting for {what}; call log {log}; delegation {handed}; {}", explain(h));
         }
         std::thread::sleep(Duration::from_millis(200));
     }
@@ -741,6 +758,177 @@ fn l3_real_codex_sees_the_colour() {
         camera_calls(h),
     );
     eprintln!("passed in {:.1} s", started.elapsed().as_secs_f64());
+}
+
+/// Added to the page before its own scripts: each gesture the page plays
+/// (`__gestures`: its name, the eyes' animations, whether the VRM character
+/// shows), the emote definitions the VRM runtime fetched (`__emotes`), and
+/// how many frames the worker's event stream brought (`__frames`).
+const GESTURES: &str = r#"
+window.__gestures = [];
+window.__emotes = [];
+window.__frames = 0;
+const Source = window.EventSource;
+window.EventSource = function (...args) {
+  const s = new Source(...args);
+  s.addEventListener("message", () => { window.__frames++; });
+  return s;
+};
+const fetch0 = window.fetch;
+window.fetch = (u, o) => {
+  const r = fetch0(u, o);
+  const path = String(u instanceof Request ? u.url : u).replace(location.origin, "").split("?")[0];
+  if (path.startsWith("/v1/emotes/")) r.then((x) => window.__emotes.push({ path, status: x.status })).catch(() => {});
+  return r;
+};
+document.addEventListener("DOMContentLoaded", () => {
+  new MutationObserver(() => {
+    const name = document.body.dataset.gesture;
+    if (name) window.__gestures.push({ at: performance.now(), name, vrm: document.body.classList.contains("vrm"),
+      animations: document.getAnimations().map((a) => a.animationName).filter(Boolean) });
+  }).observe(document.body, { attributes: true, attributeFilter: ["data-gesture"] });
+});
+"#;
+
+/// The droid's caption bubble, when shown.
+const BUBBLE: &str =
+    "(() => { const b = document.getElementById('bubble'); return b && b.classList.contains('shown') ? b.textContent : null; })()";
+
+/// The gestures the brain's `gesture` tool showed, from the daemon's log
+/// (`codex note: gesture tool <name>`).
+fn gesture_calls(h: &Path) -> Vec<String> {
+    std::fs::read_to_string(h.join("daemon.log"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.split("codex note: gesture tool ").nth(1).and_then(|n| n.split_whitespace().next()).map(str::to_owned))
+        .collect()
+}
+
+/// Waits for the page to play gesture `name` after it had played `before`.
+fn played(page: &mut browser::Cdp, h: &Path, name: &str, before: usize) -> Value {
+    until(page, h, Duration::from_secs(120), &format!("the page to play {name}"), |p| {
+        let g = p.eval("window.__gestures").ok()?;
+        g.as_array()?.iter().skip(before).find(|x| x["name"] == name).cloned()
+    })
+}
+
+#[test]
+fn l3_real_codex_waves_and_nods() {
+    if !enabled() {
+        return;
+    }
+    let started = Instant::now();
+    // `PORTOS_L3_VRM`: a character of your own, only read from where it is.
+    let vrm = std::env::var_os("PORTOS_L3_VRM").map(PathBuf::from);
+    let extra = vrm.as_ref().map_or_else(String::new, |p| format!("vrm = {}\n", toml::Value::String(p.display().to_string())));
+    let droid = droid_with("off", false, &extra);
+    let h = droid.path();
+    let exe = browser::find().expect("no Chrome or Edge; set PORTOS_TEST_BROWSER");
+    let browser = Browser::launch(&exe, &h.join("browser-profile"), &h.join("browser.log"), &[]);
+    let mut page = browser.page();
+    page.open_with(GESTURES, &droid.url()).unwrap();
+    until(&mut page, h, Duration::from_secs(30), "the page", |p| p.eval("window.__frames > 0 || null").ok().filter(|v| v == &json!(true)));
+    if vrm.is_some() {
+        until(&mut page, h, Duration::from_secs(60), "the VRM character", |p| {
+            p.eval("document.body.classList.contains('vrm') || null").ok().filter(|v| v == &json!(true))
+        });
+    }
+    let up = started.elapsed();
+
+    let mut timings = vec![];
+    for (i, (ask, name)) in [("Please wave hello to me.", "wave"), ("Now nod, please.", "nod")].into_iter().enumerate() {
+        let asked = Instant::now();
+        let body = json!({"initialText": ask}).to_string();
+        let o = run(h, &["--no-ephemeral", "devices", "control", "agent/assistant", "assistant-session", "start-session", "--body", &body]);
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        let g = played(&mut page, h, name, i);
+        let shown = asked.elapsed();
+        // The reply that follows, in the caption bubble.
+        let reply = until(&mut page, h, Duration::from_secs(120), "the reply", |p| {
+            p.eval(BUBBLE).ok().filter(|v| v.as_str().is_some_and(|t| !t.is_empty() && !t.contains(ask)))
+        });
+        let replied = asked.elapsed();
+        eprintln!(
+            "asked {ask:?}: the page played {name} after {:.1} s ({g}); reply after {:.1} s: {reply}",
+            shown.as_secs_f64(),
+            replied.as_secs_f64()
+        );
+        timings.push((name, shown, replied));
+        // The next reply must be a new one.
+        page.eval("document.getElementById('bubble').classList.remove('shown')").unwrap();
+    }
+    let calls = gesture_calls(h);
+    assert!(calls.iter().any(|c| c == "wave") && calls.iter().any(|c| c == "nod"), "gesture tool calls: {calls:?}");
+    let gestures = page.eval("window.__gestures").unwrap();
+    let emotes = page.eval("window.__emotes").unwrap();
+    if vrm.is_some() {
+        for name in ["wave", "nod"] {
+            let path = format!("/v1/emotes/{name}");
+            assert!(
+                emotes.as_array().unwrap().iter().any(|e| e["path"] == path.as_str() && e["status"] == 200),
+                "{name}: emotes fetched {emotes}"
+            );
+        }
+    }
+    eprintln!("gesture tool calls: {calls:?}; page played: {gestures}; emote fetches: {emotes}");
+    eprintln!(
+        "page up after {:.1} s; {}; passed in {:.1} s",
+        up.as_secs_f64(),
+        timings
+            .iter()
+            .map(|(n, s, r)| format!("{n}: played {:.1} s, replied {:.1} s", s.as_secs_f64(), r.as_secs_f64()))
+            .collect::<Vec<_>>()
+            .join("; "),
+        started.elapsed().as_secs_f64()
+    );
+}
+
+#[test]
+fn l3_real_codex_waves_by_voice() {
+    if !enabled() {
+        return;
+    }
+    if std::env::var("PORTOS_L3_GESTURE_VOICE").as_deref() != Ok("1") {
+        eprintln!("skipped: set PORTOS_L3_GESTURE_VOICE=1 too (GPT-Live does not yet hand every gesture to the brain)");
+        return;
+    }
+    let started = Instant::now();
+    let droid = droid(voice(), false);
+    let h = droid.path();
+    let wave = clip(&synthesize(h, "wave", "Please wave hello to me."));
+    let nod = clip(&synthesize(h, "nod", "Please nod your head for me."));
+    let exe = browser::find().expect("no Chrome or Edge; set PORTOS_TEST_BROWSER");
+    let browser = Browser::launch(&exe, &h.join("browser-profile"), &h.join("browser.log"), &[]);
+    let mut page = browser.page();
+    page.open_with(&[PROBE, MIC, LOOKS, GESTURES].join("\n"), &droid.url()).unwrap();
+    until(&mut page, h, Duration::from_secs(60), "the call's data channel", |p| {
+        p.eval("window.__events && window.__events['(open)'] ? true : null").ok().filter(|v| v == &json!(true))
+    });
+    let up = started.elapsed();
+    let mut timings = vec![];
+    for (i, (clip, name)) in [(wave, "wave"), (nod, "nod")].into_iter().enumerate() {
+        let asked = Instant::now();
+        let spoke = page.eval(&format!("window.__say('{clip}').then(() => window.__said[{i}].at)")).unwrap().as_f64().unwrap();
+        played(&mut page, h, name, i);
+        timings.push(format!("{name} {:.1} s", asked.elapsed().as_secs_f64()));
+        // Let the droid answer and finish talking before the next request.
+        until(&mut page, h, Duration::from_secs(60), "the droid to answer and stop talking", |p| {
+            let speaking = p.eval("window.__speaking").ok()?;
+            let speaking = speaking.as_array()?;
+            let spoke_after = speaking.iter().any(|s| s[0].as_f64().unwrap_or(0.0) > spoke && s[1] == true);
+            (spoke_after && speaking.last()?[1] == false).then_some(Value::Null)
+        });
+    }
+    let log = page.eval("window.__log").unwrap();
+    eprintln!("the droid said {:?}", droid_words(log.as_array().unwrap()));
+    eprintln!("gesture tool calls: {:?}; page played: {}", gesture_calls(h), page.eval("window.__gestures").unwrap());
+    eprintln!("GPT-Live and the brain: {}", page.eval("window.__delegation").unwrap());
+    eprintln!(
+        "call up after {:.1} s; from the request to the page playing it: {}; passed in {:.1} s",
+        up.as_secs_f64(),
+        timings.join(", "),
+        started.elapsed().as_secs_f64()
+    );
 }
 
 /// The droid's state and the log lines that say where the call stopped;

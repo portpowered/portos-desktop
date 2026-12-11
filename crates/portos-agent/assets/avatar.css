@@ -116,6 +116,150 @@ body[data-state="error"] .ball {
   }
 }
 
+/* Gestures (the brain's `gesture` tool) on the eyes: one pass of
+   `--gesture-ms`. They move the eyes with `translate`, `rotate` and `scale`,
+   which add to the voice's bounce (`transform`) rather than replace it. A
+   gesture with no animation of its own gets a small hop. */
+body[data-gesture] .eyes {
+  animation: gesture-any var(--gesture-ms, 1.5s) ease-in-out;
+}
+body[data-gesture="wave"] .eyes {
+  animation-name: gesture-wave;
+}
+body[data-gesture="nod"] .eyes {
+  animation-name: gesture-nod;
+}
+body[data-gesture="shake_head"] .eyes {
+  animation-name: gesture-shake_head;
+}
+body[data-gesture="thumbs_up"] .eyes {
+  animation-name: gesture-thumbs_up;
+}
+body[data-gesture="happy"] .eyes {
+  animation-name: gesture-happy;
+}
+body[data-gesture="sad"] .eyes {
+  animation-name: gesture-sad;
+}
+body[data-gesture="surprised"] .eyes {
+  animation-name: gesture-surprised;
+}
+body[data-gesture="thinking"] .eyes {
+  animation-name: gesture-thinking;
+}
+
+@keyframes gesture-any {
+  0%,
+  100% {
+    translate: 0 0;
+  }
+  40% {
+    translate: 0 -3vh;
+  }
+}
+@keyframes gesture-wave {
+  0%,
+  100% {
+    rotate: 0deg;
+  }
+  15%,
+  45%,
+  75% {
+    rotate: -9deg;
+  }
+  30%,
+  60%,
+  90% {
+    rotate: 9deg;
+  }
+}
+@keyframes gesture-nod {
+  0%,
+  40%,
+  100% {
+    translate: 0 0;
+  }
+  20%,
+  60% {
+    translate: 0 5vh;
+  }
+}
+@keyframes gesture-shake_head {
+  0%,
+  100% {
+    translate: 0 0;
+  }
+  17%,
+  63% {
+    translate: 6vw 0;
+  }
+  40%,
+  85% {
+    translate: -6vw 0;
+  }
+}
+@keyframes gesture-thumbs_up {
+  0%,
+  100% {
+    scale: 1;
+    filter: none;
+  }
+  30%,
+  80% {
+    scale: 1.15;
+    filter: brightness(1.3);
+  }
+}
+@keyframes gesture-happy {
+  0%,
+  100% {
+    translate: 0 0;
+    scale: 1;
+  }
+  30% {
+    translate: 0 -4vh;
+    scale: 1 0.7;
+  }
+  60% {
+    translate: 0 -1vh;
+    scale: 1 0.75;
+  }
+}
+@keyframes gesture-sad {
+  0%,
+  100% {
+    translate: 0 0;
+    filter: none;
+  }
+  40%,
+  85% {
+    translate: 0 6vh;
+    filter: brightness(0.7);
+  }
+}
+@keyframes gesture-surprised {
+  0%,
+  100% {
+    scale: 1;
+  }
+  20%,
+  70% {
+    scale: 1.25;
+  }
+}
+@keyframes gesture-thinking {
+  0%,
+  100% {
+    translate: 0 0;
+    rotate: 0deg;
+  }
+  30%,
+  85% {
+    translate: -4vw -3vh;
+    rotate: -6deg;
+  }
+}
+
 /* ---- Speech bubble ------------------------------------------------------ */
 
 #bubble {

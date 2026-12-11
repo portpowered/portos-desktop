@@ -9,6 +9,7 @@
 pub mod avatar;
 pub mod codex;
 pub mod doctor;
+pub mod gestures;
 pub mod machine;
 pub mod plugin;
 pub mod settings;

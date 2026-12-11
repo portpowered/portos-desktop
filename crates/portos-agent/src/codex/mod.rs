@@ -13,6 +13,10 @@
 //! `camera` ([`CAMERA_TOOL`]): Codex calls it (`item/tool/call`), the avatar
 //! page sends what its camera sees now ([`Camera`]), and the picture goes back
 //! to the turn as an image. It is held in memory only, for that one answer.
+//!
+//! With an avatar page server the threads also have `gesture`
+//! ([`GESTURE_TOOL`]): the page plays a gesture (a wave, a nod) on the
+//! droid's character ([`Gestures`]), in a text turn or a call.
 
 pub mod home;
 
@@ -31,7 +35,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
-use crate::avatar::{Camera, LOOK_TIMEOUT, no_camera};
+use crate::avatar::{Camera, Gestures, LOOK_TIMEOUT, no_camera};
 use crate::settings::{Voice, typed};
 
 /// Each request to Codex, and the voice call's answer, must come within this.
@@ -101,12 +105,14 @@ fn user_home() -> PathBuf {
 impl CodexBrain {
     /// Starts `program app-server` with `CODEX_HOME=codex_home` and
     /// initializes it. Events go to `events` until Codex exits. With a
-    /// `camera`, the droid's threads have the `camera` tool.
+    /// `camera`, the droid's threads have the `camera` tool; with
+    /// `gestures`, the `gesture` tool.
     pub async fn start(
         program: &Path,
         codex_home: &Path,
         events: mpsc::Sender<BrainEvent>,
         camera: Option<Camera>,
+        gestures: Option<Gestures>,
     ) -> Result<CodexBrain, RpcError> {
         if !program.is_file() {
             return Err(not_found(program, "no such file"));
@@ -142,7 +148,7 @@ impl CodexBrain {
         let (cmds, cmds_rx) = mpsc::channel(16);
         let (cancel, _) = watch::channel(0);
         let (answers, answers_rx) = mpsc::unbounded_channel();
-        let tools = Tools { camera, answers };
+        let tools = Tools { camera, gestures, answers };
         let owner = Owner { io, forward, tools, cancel: cancel.clone(), thread: None, cwd: user_home(), alive: true };
         tokio::spawn(owner.run(cmds_rx, answers_rx));
         Ok(CodexBrain { cmds, cancel, child: tokio::sync::Mutex::new(Some(child)) })
@@ -213,6 +219,7 @@ impl CodexBrain {
 /// owner writes them.
 struct Tools {
     camera: Option<Camera>,
+    gestures: Option<Gestures>,
     answers: mpsc::UnboundedSender<(RequestId, Value)>,
 }
 
@@ -227,6 +234,45 @@ fn camera_tool() -> Value {
             Call it whenever the person asks what you see or shows you something.",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
     })
+}
+
+/// The `gesture` tool's name.
+pub const GESTURE_TOOL: &str = "gesture";
+
+/// The `gesture` tool as `thread/start`'s `dynamicTools` declares it: the
+/// gestures there are now, each with what it means.
+fn gesture_tool(gestures: &Gestures) -> Value {
+    let all = gestures.all();
+    let list: Vec<String> = all.iter().map(|g| format!("{} ({})", g.name, g.description.trim_end_matches('.'))).collect();
+    let names: Vec<&str> = all.iter().map(|g| g.name.as_str()).collect();
+    json!({
+        "name": GESTURE_TOOL,
+        "description": format!(
+            "Show a gesture on your character in the droid's window: a short movement, then back to normal. \
+            Call it when the person asks you to wave, nod and so on, or when one fits what you say. \
+            It returns at once; the gesture plays while you go on. The gestures: {}.",
+            list.join("; ")
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"name": {"type": "string", "enum": names, "description": "Which gesture."}},
+            "required": ["name"],
+            "additionalProperties": false,
+        },
+    })
+}
+
+/// The `gesture` tool's answer: what is showing, or the typed error as text.
+fn gesture_answer(shown: Result<crate::gestures::Gesture, RpcError>) -> Value {
+    match shown {
+        Ok(g) => json!({"contentItems": [
+            {"type": "inputText", "text": format!("Showing {} on the droid's character for {} ms.", g.name, g.duration_ms)},
+        ], "success": true}),
+        Err(e) => {
+            let text = serde_json::to_string(&e).unwrap_or_else(|_| e.message.clone());
+            json!({"contentItems": [{"type": "inputText", "text": text}], "success": false})
+        }
+    }
 }
 
 /// `thread/start`: an ephemeral thread in `cwd`, with the droid's tools.
@@ -282,7 +328,7 @@ impl Owner {
                 }
                 message = self.io.next_event(), if self.alive => {
                     if let Ok(message) = message {
-                        aside(&self.forward, Some(&self.tools), &mut self.io, message);
+                        aside(&self.forward, &self.tools, true, &mut self.io, message);
                     } else {
                         self.alive = false;
                         let _ = self.forward.send(BrainEvent::Exited("codex app-server closed its output".into()));
@@ -336,7 +382,13 @@ impl Owner {
         if let Some(id) = &self.thread {
             return Ok(id.clone());
         }
-        let dynamic_tools = if self.tools.camera.is_some() { vec![camera_tool()] } else { Vec::new() };
+        let mut dynamic_tools = Vec::new();
+        if self.tools.camera.is_some() {
+            dynamic_tools.push(camera_tool());
+        }
+        if let Some(gestures) = &self.tools.gestures {
+            dynamic_tools.push(gesture_tool(gestures));
+        }
         let params = ThreadParams { base: ThreadStart::ephemeral().in_dir(&self.cwd), dynamic_tools };
         let id = match client::start_thread(&mut self.io, &params).await {
             Ok(started) => started.thread.id,
@@ -358,15 +410,18 @@ impl Owner {
         let forward = self.forward.clone();
         // The IO is the turn's until it ends, so no tool answer could be
         // written before then: a tool call in a text turn is answered at once.
-        client::run_turn_until(&mut self.io, thread, text, TURN_TIMEOUT, cancelled, |io, message| aside(&forward, None, io, message))
-            .await
-            .map_err(|e| turn_error(e, started.elapsed()))
+        let tools = &self.tools;
+        client::run_turn_until(&mut self.io, thread, text, TURN_TIMEOUT, cancelled, |io, message| {
+            aside(&forward, tools, false, io, message);
+        })
+        .await
+        .map_err(|e| turn_error(e, started.elapsed()))
     }
 
     async fn call(&mut self, thread: &str, offer: &str, voice: Voice, speaker: Option<&str>) -> Result<String, RpcError> {
         let forward = self.forward.clone();
         let tools = &self.tools;
-        let aside = |io: &mut CodexIo, message| aside(&forward, Some(tools), io, message);
+        let aside = |io: &mut CodexIo, message| aside(&forward, tools, true, io, message);
         let r = match (voice, speaker) {
             (Voice::Realtime, _) => {
                 // The Realtime API on the Platform route: Echo's patch 0005.
@@ -386,34 +441,46 @@ impl Owner {
     }
 }
 
-/// A message no call is waiting for: a `camera` tool call is answered, any
-/// other request is refused, a notification the droid acts on is passed on.
-/// `tools` is `None` while a text turn holds the IO.
-fn aside(forward: &mpsc::UnboundedSender<BrainEvent>, tools: Option<&Tools>, io: &mut CodexIo, message: Message) {
+/// A message no call is waiting for: a `camera` or `gesture` tool call is
+/// answered, any other request is refused, a notification the droid acts on
+/// is passed on. `wait` is false while a text turn holds the IO: a tool
+/// that must wait for the page answers at once that it cannot.
+fn aside(forward: &mpsc::UnboundedSender<BrainEvent>, tools: &Tools, wait: bool, io: &mut CodexIo, message: Message) {
+    if let Message::Request { id, method, params } = &message
+        && method == "item/tool/call"
+        && params.get("tool").and_then(Value::as_str) == Some(GESTURE_TOOL)
+        && let Some(gestures) = &tools.gestures
+    {
+        // Telling the page does not wait: answered here, in a turn or a call.
+        let name = params.pointer("/arguments/name").and_then(Value::as_str).unwrap_or_default();
+        let shown = gestures.show(name);
+        match &shown {
+            Ok(g) => eprintln!("codex note: gesture tool {}", g.name),
+            Err(e) => eprintln!("agent: gesture tool: {}", e.message),
+        }
+        let _ = io.respond(id, &gesture_answer(shown));
+        return;
+    }
     if let Message::Request { id, method, params } = &message
         && method == "item/tool/call"
         && params.get("tool").and_then(Value::as_str) == Some(CAMERA_TOOL)
+        && let Some(camera) = &tools.camera
     {
-        match tools {
-            Some(Tools { camera: Some(camera), answers }) => {
-                eprintln!("codex note: camera tool");
-                let (camera, answers, id) = (camera.clone(), answers.clone(), id.clone());
-                tokio::spawn(async move {
-                    let picture = camera.look(LOOK_TIMEOUT).await;
-                    if let Err(e) = &picture {
-                        eprintln!("agent: camera tool: {}", e.message);
-                    }
-                    let _ = answers.send((id, camera_answer(picture)));
-                });
-                return;
-            }
-            Some(Tools { camera: None, .. }) => {}
-            None => {
-                let busy = no_camera("the camera answers only the voice call's turns, not a text turn");
-                let _ = io.respond(id, &camera_answer(Err(busy)));
-                return;
-            }
+        if wait {
+            eprintln!("codex note: camera tool");
+            let (camera, answers, id) = (camera.clone(), tools.answers.clone(), id.clone());
+            tokio::spawn(async move {
+                let picture = camera.look(LOOK_TIMEOUT).await;
+                if let Err(e) = &picture {
+                    eprintln!("agent: camera tool: {}", e.message);
+                }
+                let _ = answers.send((id, camera_answer(picture)));
+            });
+        } else {
+            let busy = no_camera("the camera answers only the voice call's turns, not a text turn");
+            let _ = io.respond(id, &camera_answer(Err(busy)));
         }
+        return;
     }
     if let Message::Notification { method, params, .. } = &message {
         // The call's lifecycle, for the daemon log; never the params, which

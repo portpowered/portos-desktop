@@ -506,3 +506,67 @@ async fn a_page_that_does_not_answer_times_out() {
     let id = page.look().await;
     assert_eq!(request(&server, "POST", &format!("/v1/look/{id}"), JPEG).await.status, 404);
 }
+
+impl Events {
+    /// The next `gesture` event.
+    async fn gesture(&mut self) -> serde_json::Value {
+        loop {
+            let event = String::from_utf8(self.until(b"\n\n").await).unwrap();
+            if let Some(json) = event.strip_prefix("event: gesture\ndata: ") {
+                return serde_json::from_str(json.trim_end()).unwrap();
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_gesture_goes_to_the_open_page() {
+    let (server, _rx) = plain_server().await;
+    let gestures = server.gestures();
+    // No page: nothing can show it.
+    let e = gestures.show("wave").unwrap_err();
+    assert_eq!(e.code, error_codes::UNAVAILABLE);
+    assert_eq!(reason(&e), Some(NO_AVATAR_PAGE));
+
+    let mut page = Events::open(&server).await;
+    page.frame().await;
+    assert_eq!(gestures.show("wave").unwrap().duration_ms, 1900);
+    assert_eq!(page.gesture().await, serde_json::json!({"id": 2, "name": "wave", "ms": 1900}));
+    gestures.show("nod").unwrap();
+    assert_eq!(page.gesture().await["name"], "nod");
+
+    // An unknown name is the caller's mistake, and the page hears nothing.
+    for name in ["moonwalk", "Wave", "../wave", ""] {
+        let e = gestures.show(name).unwrap_err();
+        assert_eq!(e.code, error_codes::INVALID_PARAMS, "{name}");
+        assert_eq!(e.kind(), Some("INVALID_PARAMS"));
+        assert_eq!(reason(&e), Some(UNKNOWN_GESTURE));
+        assert!(e.message.contains("wave, nod"), "{}", e.message);
+    }
+    gestures.show("shake_head").unwrap();
+    assert_eq!(page.gesture().await["name"], "shake_head");
+}
+
+#[tokio::test]
+async fn the_page_gets_a_gestures_definition_by_its_bare_name() {
+    let root = tempfile::tempdir().unwrap();
+    let emotes = root.path().join("emotes");
+    std::fs::create_dir(&emotes).unwrap();
+    let bow = r#"{"format":1,"name":"bow","duration_ms":800,"keyframes":[{"t_ms":0},{"t_ms":800,"bones":{"spine":[20,0,0]}}]}"#;
+    std::fs::write(emotes.join("bow.json"), bow).unwrap();
+    let (server, _rx) = with_files(None, Some(emotes)).await;
+    // What vrm.js asks for: `/v1/emotes/<name>`, no extension.
+    let reply = get(&server, "/v1/emotes/wave").await;
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.header("content-type"), Some("application/json"));
+    let wave: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
+    assert_eq!((wave["name"].as_str(), wave["duration_ms"].as_u64()), (Some("wave"), Some(1900)));
+    assert_eq!(get(&server, "/v1/emotes/bow").await.body, bow.as_bytes());
+    // The file itself is still there by its file name.
+    assert_eq!(get(&server, "/v1/emotes/bow.json").await.body, bow.as_bytes());
+    assert_eq!(get(&server, "/v1/emotes/moonwalk").await.status, 404);
+    // The built-ins need no emotes folder.
+    let (bare, _rx) = plain_server().await;
+    assert_eq!(get(&bare, "/v1/emotes/nod").await.status, 200);
+    assert_eq!(get(&bare, "/v1/emotes/bow").await.status, 404);
+}

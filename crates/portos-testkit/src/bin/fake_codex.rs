@@ -14,8 +14,10 @@
 //!   `turn/interrupt`, which completes it as `interrupted` and appends
 //!   `interrupted <turn id>` to `CODEX_HOME/turns.log`. A turn whose text
 //!   starts with "look" calls the client's `camera` tool and answers with
-//!   what came back. Any other text is echoed. Each turn's text is appended
-//!   to `CODEX_HOME/turns.log`.
+//!   what came back. A turn whose text is "gesture <name>" calls the
+//!   client's `gesture` tool with that name and answers with what came back.
+//!   Any other text is echoed. Each turn's text is appended to
+//!   `CODEX_HOME/turns.log`.
 //! - `thread/start` appends `<thread id> tools: <names>` (the client's
 //!   `dynamicTools`, or `none`) to `CODEX_HOME/threads.log`. On a thread with
 //!   a `camera` tool, a realtime start also calls it once, as the agent
@@ -24,7 +26,13 @@
 //!   when it names none) to `CODEX_HOME/calls.log`.
 //! - Each `camera` answer is appended to `CODEX_HOME/camera.jsonl` as
 //!   `{"success", "image": {"mime", "bytes", "jpeg"} | null, "reason"}`
-//!   (the failure's `data.reason`), never the picture itself.
+//!   (the failure's `data.reason`), never the picture itself. Each `gesture`
+//!   answer is appended to `CODEX_HOME/gesture.jsonl` as `{"name",
+//!   "success", "reason"}`.
+//! - With `CODEX_HOME/fake-gesture-in-call` (holding a gesture name), a
+//!   realtime start with a real offer also calls the `gesture` tool with
+//!   that name [`realtime::script::GESTURE_MS`] after the call's data
+//!   channel opens: while the droid is speaking.
 //! - A realtime start with a real SDP offer (the droid's page) is answered
 //!   by a fake realtime peer on loopback ([`portos_testkit::realtime`]): it
 //!   plays the barge-in script on the `oai-events` data channel and appends
@@ -146,6 +154,29 @@ fn call_camera(out: &mut impl Write, id: &str, thread: &Value, turn: &str) {
     );
 }
 
+/// Asks the client's `gesture` tool to show `name`, as request `id`.
+fn call_gesture(out: &mut impl Write, id: &str, thread: &Value, turn: &str, name: &str) {
+    send(
+        out,
+        &json!({"id": id, "method": "item/tool/call", "params": {"threadId": thread, "turnId": turn, "callId": format!("call-{id}"),
+            "tool": "gesture", "arguments": {"name": name}}}),
+    );
+}
+
+/// Records a `gesture` answer in `gesture.jsonl` and says what came back.
+fn gesture_answered(home: &Path, name: &str, msg: &Value) -> String {
+    let result = msg.get("result").cloned().unwrap_or(Value::Null);
+    let success = result.get("success").and_then(Value::as_bool).unwrap_or(false);
+    let text = result.pointer("/contentItems/0/text").and_then(Value::as_str).unwrap_or_default();
+    let reason = serde_json::from_str::<Value>(text).ok().and_then(|e| e.pointer("/data/reason")?.as_str().map(str::to_owned));
+    append(home, "gesture.jsonl", &json!({"name": name, "success": success, "reason": reason}).to_string());
+    match (success, reason) {
+        (true, _) => format!("gesture: {name}"),
+        (false, Some(reason)) => format!("gesture: {reason}"),
+        (false, None) => "gesture: failed".to_owned(),
+    }
+}
+
 /// Records a `camera` answer in `camera.jsonl` and says what came back.
 fn camera_answered(home: &Path, msg: &Value) -> String {
     let result = msg.get("result").cloned().unwrap_or(Value::Null);
@@ -167,6 +198,26 @@ fn camera_answered(home: &Path, msg: &Value) -> String {
         (None, Some(reason)) => format!("camera: {reason}"),
         (None, None) => "camera: nothing".to_owned(),
     }
+}
+
+/// Calls the `gesture` tool [`realtime::script::GESTURE_MS`] after the
+/// call's data channel opens, from its own thread (stdout is shared; each
+/// message is one locked write).
+fn gesture_in_call(opened: std::sync::Arc<std::sync::OnceLock<std::time::Instant>>, id: String, thread: Value, name: String) {
+    std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let at = loop {
+            if let Some(opened) = opened.get() {
+                break *opened + std::time::Duration::from_millis(realtime::script::GESTURE_MS);
+            }
+            if std::time::Instant::now() > deadline {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        std::thread::sleep(at.saturating_duration_since(std::time::Instant::now()));
+        call_gesture(&mut std::io::stdout(), &id, &thread, "turn-gesture", &name);
+    });
 }
 
 #[allow(clippy::too_many_lines)] // one scripted Codex, read top to bottom
@@ -193,16 +244,28 @@ fn main() {
     // `camera` calls waiting for the client: request id -> the "look" turn
     // to finish with the answer (thread, turn), if any.
     let mut looks: HashMap<String, Option<(Value, String)>> = HashMap::new();
+    // `gesture` calls waiting for the client: request id -> the name, and
+    // the "gesture" turn to finish with the answer, if any.
+    let mut gestures: HashMap<String, (String, Option<(Value, String)>)> = HashMap::new();
     let mut asked = 0u32;
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
         let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
         // The client's answer to one of our requests.
-        if msg.get("method").is_none()
+        let answer = if msg.get("method").is_none()
             && let Some(id) = msg.get("id").and_then(Value::as_str)
-            && let Some(turn) = looks.remove(id)
         {
-            let said = camera_answered(&home, &msg);
+            if let Some(turn) = looks.remove(id) {
+                Some((camera_answered(&home, &msg), turn))
+            } else if let Some((name, turn)) = gestures.remove(id) {
+                Some((gesture_answered(&home, &name, &msg), turn))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some((said, turn)) = answer {
             if let Some((thread, turn)) = turn {
                 send(
                     &mut out,
@@ -273,6 +336,13 @@ fn main() {
                     looks.insert(ask, Some((thread, turn)));
                     continue;
                 }
+                if let Some(name) = text.strip_prefix("gesture ") {
+                    asked += 1;
+                    let ask = format!("gesture-{asked}");
+                    call_gesture(&mut out, &ask, &thread, &turn, name.trim());
+                    gestures.insert(ask, (name.trim().to_owned(), Some((thread, turn))));
+                    continue;
+                }
                 let reply = reply_to(&home, &text);
                 send(
                     &mut out,
@@ -308,6 +378,13 @@ fn main() {
                 // One call at a time: a new one hangs the last up.
                 _peer = None;
                 let (sdp, call) = answer_call(&home, &params);
+                // Asked to gesture: while the droid speaks, as the agent would.
+                if let (Some(peer), Ok(name)) = (&call, std::fs::read_to_string(home.join("fake-gesture-in-call"))) {
+                    asked += 1;
+                    let ask = format!("gesture-{asked}");
+                    gestures.insert(ask.clone(), (name.trim().to_owned(), None));
+                    gesture_in_call(peer.opened(), ask, thread.clone(), name.trim().to_owned());
+                }
                 _peer = call;
                 send(&mut out, &json!({"method": "thread/realtime/sdp", "params": {"threadId": thread, "sdp": sdp}}));
                 // Asked what it sees: the agent looks.

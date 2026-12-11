@@ -4,7 +4,8 @@
 //! droid's state to the page as server-sent events, and passes the page's
 //! clicks, call offers and speaking flags to the worker as [`AvatarRequest`]s.
 //! The brain's `camera` tool asks the page for a picture through it
-//! ([`Camera`]): a `look` event out, the page's JPEG back.
+//! ([`Camera`]): a `look` event out, the page's JPEG back. Its `gesture`
+//! tool has the page play a gesture ([`Gestures`]): a `gesture` event out.
 //!
 //! Every request must carry the server's random token (`?t=`) and a `Host`
 //! of `127.0.0.1:<port>` or `localhost:<port>` (against DNS rebinding);
@@ -49,6 +50,7 @@ const GLTF_BINARY: &str = "model/gltf-binary";
 const WOFF2: &str = "font/woff2";
 const ICO: &str = "image/x-icon";
 const TEXT: &str = "text/plain; charset=utf-8";
+const JSON: &str = "application/json";
 
 /// A comment line on the event stream this often keeps it open.
 const KEEPALIVE: Duration = Duration::from_secs(15);
@@ -146,6 +148,9 @@ struct Shared {
     next_look: AtomicU64,
     /// Picture requests waiting for a page's answer, by id.
     pending: Mutex<HashMap<u64, Pending>>,
+    /// Gestures for the open pages to play (`event: gesture`), as JSON.
+    gestures: broadcast::Sender<String>,
+    next_gesture: AtomicU64,
     stop: watch::Sender<bool>,
 }
 
@@ -162,7 +167,8 @@ impl AvatarServer {
     ///
     /// `model` is the `.vrm` file served at `/v1/model.vrm` (none, or a
     /// missing file, is a 404: the page then shows its CSS eyes). `emotes` is
-    /// a directory served at `/v1/emotes/<name>` (plain file names only).
+    /// a directory served at `/v1/emotes/<name>` (plain file names only); a
+    /// gesture's name there serves its definition ([`crate::gestures`]).
     pub async fn start(
         port: u16,
         model: Option<PathBuf>,
@@ -174,6 +180,7 @@ impl AvatarServer {
         let port = listener.local_addr()?.port();
         let (frames, _) = broadcast::channel(FRAME_BACKLOG);
         let (looks, _) = broadcast::channel(FRAME_BACKLOG);
+        let (gestures, _) = broadcast::channel(FRAME_BACKLOG);
         let (stop, _) = watch::channel(false);
         let shared = Arc::new(Shared {
             port,
@@ -186,6 +193,8 @@ impl AvatarServer {
             looks,
             next_look: AtomicU64::new(0),
             pending: Mutex::new(HashMap::new()),
+            gestures,
+            next_gesture: AtomicU64::new(0),
             stop,
         });
         tokio::spawn(accept(listener, Arc::clone(&shared)));
@@ -228,6 +237,63 @@ impl AvatarServer {
     pub fn camera(&self) -> Camera {
         Camera { shared: Arc::clone(&self.shared) }
     }
+
+    /// A handle that has the open pages play gestures.
+    #[must_use]
+    pub fn gestures(&self) -> Gestures {
+        Gestures { shared: Arc::clone(&self.shared) }
+    }
+}
+
+/// Has the avatar page play a gesture: the brain's `gesture` tool.
+#[derive(Clone)]
+pub struct Gestures {
+    shared: Arc<Shared>,
+}
+
+impl std::fmt::Debug for Gestures {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Gestures")
+    }
+}
+
+/// The gesture tool was given a name that is no gesture.
+pub const UNKNOWN_GESTURE: &str = "UNKNOWN_GESTURE";
+
+impl Gestures {
+    /// Every gesture the page can play: the built-ins and the `emotes`
+    /// folder's definitions.
+    #[must_use]
+    pub fn all(&self) -> Vec<crate::gestures::Gesture> {
+        crate::gestures::all(self.shared.emotes.as_deref())
+    }
+
+    /// Tells the open pages to play gesture `name`. It returns once they
+    /// are told, with the gesture; the page plays it for `duration_ms`.
+    ///
+    /// # Errors
+    /// [`UNKNOWN_GESTURE`] (`INVALID_PARAMS`) for a name that is no
+    /// gesture; [`NO_AVATAR_PAGE`] when no page is open to show it.
+    pub fn show(&self, name: &str) -> Result<crate::gestures::Gesture, RpcError> {
+        let shared = &self.shared;
+        let Some(gesture) = crate::gestures::find(shared.emotes.as_deref(), name) else {
+            let known: Vec<String> = self.all().into_iter().map(|g| g.name).collect();
+            // Invalid params carry no `data.type` of their own; this one is
+            // typed, as the printer plugin's are.
+            return Err(typed(
+                error_codes::INVALID_PARAMS,
+                UNKNOWN_GESTURE,
+                format!("there is no gesture {name:?}; the gestures are: {}", known.join(", ")),
+            )
+            .with_data("type", serde_json::json!("INVALID_PARAMS")));
+        };
+        let id = shared.next_gesture.fetch_add(1, Ordering::Relaxed) + 1;
+        let event = serde_json::json!({"id": id, "name": gesture.name, "ms": gesture.duration_ms}).to_string();
+        if shared.gestures.receiver_count() == 0 || shared.gestures.send(event).is_err() {
+            return Err(typed(error_codes::UNAVAILABLE, NO_AVATAR_PAGE, "no avatar page is open to show the gesture"));
+        }
+        Ok(gesture)
+    }
 }
 
 /// Asks the avatar page for what its camera sees now: the brain's `camera`
@@ -243,7 +309,7 @@ impl std::fmt::Debug for Camera {
     }
 }
 
-/// No page is open to take the picture.
+/// No page is open to take the picture or show the gesture.
 pub const NO_AVATAR_PAGE: &str = "NO_AVATAR_PAGE";
 /// The page has no camera open: no voice call, the setting is off, or the
 /// camera is blocked or missing.
@@ -467,15 +533,21 @@ async fn route(stream: &mut TcpStream, shared: &Shared, mut head: Head) -> Done 
     Done::Respond
 }
 
-/// Serves `/v1/emotes/<name>`: a plain file name inside the emotes directory.
+/// Serves `/v1/emotes/<name>`: a gesture's definition (what the page's VRM
+/// runtime asks for: a bare name), else a plain file name inside the emotes
+/// directory.
 async fn emote(stream: &mut TcpStream, shared: &Shared, raw: &str, head_only: bool) {
+    if let Some(gesture) = http::percent_decode(raw).and_then(|name| crate::gestures::find(shared.emotes.as_deref(), &name)) {
+        http::respond(stream, 200, Some(JSON), gesture.definition.as_bytes(), head_only).await;
+        return;
+    }
     let (Some(dir), Some(name)) = (&shared.emotes, emote_name(raw)) else {
         http::status(stream, 404).await;
         return;
     };
     let kind = match Path::new(&name).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
         Some("vrma" | "glb") => GLTF_BINARY,
-        Some("json") => "application/json",
+        Some("json") => JSON,
         _ => "application/octet-stream",
     };
     send_file(stream, &dir.join(name), kind, head_only).await;
@@ -527,6 +599,7 @@ async fn events(stream: &mut TcpStream, shared: &Shared, head_only: bool) -> Don
     }
     let (mut frames, first) = shared.subscribe();
     let mut looks = shared.looks.subscribe();
+    let mut gestures = shared.gestures.subscribe();
     let mut out = sse.as_bytes().to_vec();
     out.extend_from_slice(&data(&first));
     let mut keepalive = interval_at(Instant::now() + KEEPALIVE, KEEPALIVE);
@@ -563,6 +636,15 @@ async fn events(stream: &mut TcpStream, shared: &Shared, head_only: bool) -> Don
             look = looks.recv() => match look {
                 Ok(id) => format!("event: look\ndata: {{\"id\":{id}}}\n\n").into_bytes(),
                 // A missed request times out on the worker's side.
+                Err(broadcast::error::RecvError::Lagged(_)) => Vec::new(),
+                Err(broadcast::error::RecvError::Closed) => break,
+            },
+            gesture = gestures.recv() => match gesture {
+                Ok(json) => format!("event: gesture
+data: {json}
+
+").into_bytes(),
+                // Old gestures are not worth replaying.
                 Err(broadcast::error::RecvError::Lagged(_)) => Vec::new(),
                 Err(broadcast::error::RecvError::Closed) => break,
             },

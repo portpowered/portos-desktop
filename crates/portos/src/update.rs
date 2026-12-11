@@ -305,6 +305,29 @@ fn exists(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
 }
 
+/// How long a rename waits for another program to let go of the file.
+const RENAME_WAIT: Duration = Duration::from_secs(2);
+
+/// `fs::rename`, waiting up to [`RENAME_WAIT`] for a file another program
+/// holds open for a moment. On Windows an antivirus scans a new or just
+/// started executable with a handle that does not allow a rename, and the
+/// rename fails with a sharing violation (or access denied) until it is done.
+fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+    rename_within(from, to, RENAME_WAIT)
+}
+
+fn rename_within(from: &Path, to: &Path, wait: Duration) -> std::io::Result<()> {
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        match fs::rename(from, to) {
+            Err(e) if cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32)) && std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            done => return done,
+        }
+    }
+}
+
 fn remove_any(path: &Path) -> std::io::Result<()> {
     match fs::symlink_metadata(path) {
         Ok(m) if m.is_dir() => fs::remove_dir_all(path),
@@ -320,16 +343,16 @@ fn exchange(a: &Path, b: &Path, aside: &Path) -> std::io::Result<()> {
     let (has_a, has_b) = (exists(a), exists(b));
     remove_any(aside)?;
     if has_a {
-        fs::rename(a, aside)?;
+        rename(a, aside)?;
     }
-    if has_b && let Err(e) = fs::rename(b, a) {
+    if has_b && let Err(e) = rename(b, a) {
         if has_a {
-            let _ = fs::rename(aside, a);
+            let _ = rename(aside, a);
         }
         return Err(e);
     }
     if has_a {
-        fs::rename(aside, b)?;
+        rename(aside, b)?;
     }
     Ok(())
 }
@@ -390,7 +413,7 @@ fn unpack_and_swap(verified: &Verified, exe: &Path, staging: &Path) -> Result<In
             let old = previous_path(&target);
             let _ = remove_any(&target);
             if exists(&old) {
-                let _ = fs::rename(&old, &target);
+                let _ = rename(&old, &target);
             }
         }
     };
@@ -401,10 +424,10 @@ fn unpack_and_swap(verified: &Verified, exe: &Path, staging: &Path) -> Result<In
         }
         let target = dir.join(name);
         let old = previous_path(&target);
-        let step = remove_any(&old).and_then(|()| if exists(&target) { fs::rename(&target, &old) } else { Ok(()) });
+        let step = remove_any(&old).and_then(|()| if exists(&target) { rename(&target, &old) } else { Ok(()) });
         let step = step.and_then(|()| {
-            fs::rename(&source, &target).inspect_err(|_| {
-                let _ = fs::rename(&old, &target);
+            rename(&source, &target).inspect_err(|_| {
+                let _ = rename(&old, &target);
             })
         });
         if let Err(e) = step {
@@ -416,9 +439,9 @@ fn unpack_and_swap(verified: &Verified, exe: &Path, staging: &Path) -> Result<In
 
     let swapped = if cfg!(windows) {
         // A running .exe can be renamed but not replaced.
-        fs::rename(exe, &previous).map_err(|e| failed("cannot move the running binary aside", e)).and_then(|()| {
-            fs::rename(&new, exe).map_err(|e| {
-                let _ = fs::rename(&previous, exe);
+        rename(exe, &previous).map_err(|e| failed("cannot move the running binary aside", e)).and_then(|()| {
+            rename(&new, exe).map_err(|e| {
+                let _ = rename(&previous, exe);
                 failed("cannot put the new binary in place", e)
             })
         })
@@ -426,7 +449,7 @@ fn unpack_and_swap(verified: &Verified, exe: &Path, staging: &Path) -> Result<In
         // Keep a copy, then replace atomically: there is always a binary.
         fs::copy(exe, &previous)
             .map_err(|e| failed("cannot keep the previous binary", e))
-            .and_then(|_| fs::rename(&new, exe).map_err(|e| failed("cannot put the new binary in place", e)))
+            .and_then(|_| rename(&new, exe).map_err(|e| failed("cannot put the new binary in place", e)))
     };
     if let Err(e) = swapped {
         undo(&replaced);
@@ -541,16 +564,16 @@ pub fn rollback(exe: &Path) -> Result<Installed, RpcError> {
 
     let swapped = if cfg!(windows) {
         // A running .exe can be renamed but not replaced.
-        fs::rename(exe, &aside).map_err(|e| failed("cannot move the running binary aside", e)).and_then(|()| {
-            fs::rename(&previous, exe).map_err(|e| {
-                let _ = fs::rename(&aside, exe);
+        rename(exe, &aside).map_err(|e| failed("cannot move the running binary aside", e)).and_then(|()| {
+            rename(&previous, exe).map_err(|e| {
+                let _ = rename(&aside, exe);
                 failed("cannot put the previous binary in place", e)
             })
         })
     } else {
         // Copy, then replace atomically: there is always a binary.
         fs::copy(exe, &aside).map_err(|e| failed("cannot keep the current binary", e)).and_then(|_| {
-            fs::rename(&previous, exe).map_err(|e| {
+            rename(&previous, exe).map_err(|e| {
                 let _ = fs::remove_file(&aside);
                 failed("cannot put the previous binary in place", e)
             })
@@ -560,7 +583,7 @@ pub fn rollback(exe: &Path) -> Result<Installed, RpcError> {
         undo(&restored);
         return Err(e);
     }
-    fs::rename(&aside, &previous)
+    rename(&aside, &previous)
         .map_err(|e| failed(&format!("rolled back, but cannot keep the newer binary as {}", previous.display()), e))?;
     Ok(Installed { previous, replaced: restored.into_iter().map(str::to_owned).collect() })
 }
@@ -691,6 +714,44 @@ fn describe(e: &reqwest::Error) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    /// A file another program holds open without delete sharing (as an
+    /// antivirus scanning a new executable does) is renamed once it lets go,
+    /// and one it never lets go of fails with the real error.
+    #[cfg(windows)]
+    #[test]
+    fn a_rename_waits_for_a_file_held_open_for_a_moment() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const FILE_SHARE_READ: u32 = 1;
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("portos.exe"), dir.path().join("portos.exe.old"));
+        fs::write(&from, b"binary").unwrap();
+        let hold = || fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(&from).unwrap();
+
+        let held = hold();
+        let e = rename_within(&from, &to, Duration::ZERO).unwrap_err();
+        assert_eq!(e.raw_os_error(), Some(32), "{e}");
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            let _ = rx.recv();
+            drop(held);
+        });
+        let renaming = std::thread::spawn({
+            let (from, to) = (from.clone(), to.clone());
+            move || rename_within(&from, &to, Duration::from_secs(10))
+        });
+        // The rename is waiting on the held file; then the holder lets go.
+        let start = std::time::Instant::now();
+        while !renaming.is_finished() && start.elapsed() < Duration::from_millis(300) {
+            std::thread::yield_now();
+        }
+        assert!(!renaming.is_finished(), "the rename did not wait for the held file");
+        tx.send(()).unwrap();
+        holder.join().unwrap();
+        renaming.join().unwrap().unwrap();
+        assert_eq!(fs::read(&to).unwrap(), b"binary");
+        assert!(!from.exists());
+    }
     use super::*;
 
     #[test]

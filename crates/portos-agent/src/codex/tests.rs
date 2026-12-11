@@ -20,7 +20,7 @@ fn reason(e: &RpcError) -> Option<&str> {
 async fn start_without_codex_reports_error() {
     let home = tempfile::tempdir().unwrap();
     let (tx, _rx) = mpsc::channel(8);
-    let Err(e) = CodexBrain::start(&home.path().join("no-codex"), home.path(), tx, None).await else { panic!("started") };
+    let Err(e) = CodexBrain::start(&home.path().join("no-codex"), home.path(), tx, None, None).await else { panic!("started") };
     assert_eq!(e.code, error_codes::UNAVAILABLE);
     assert_eq!(reason(&e), Some("CODEX_NOT_FOUND"));
 }
@@ -29,7 +29,7 @@ async fn start_without_codex_reports_error() {
 async fn turn_returns_the_final_message() {
     let home = tempfile::tempdir().unwrap();
     let (tx, _rx) = mpsc::channel(8);
-    let brain = CodexBrain::start(&fake(), home.path(), tx, None).await.unwrap();
+    let brain = CodexBrain::start(&fake(), home.path(), tx, None, None).await.unwrap();
     assert!(brain.signed_in().await.unwrap());
     assert_eq!(brain.turn("hello there").await.unwrap(), "You said: hello there");
     assert_eq!(brain.turn("again").await.unwrap(), "You said: again");
@@ -43,7 +43,7 @@ async fn signed_out_codex_offers_a_device_code() {
     let home = tempfile::tempdir().unwrap();
     std::fs::write(home.path().join("fake-signed-out"), "").unwrap();
     let (tx, mut rx) = mpsc::channel(8);
-    let brain = CodexBrain::start(&fake(), home.path(), tx, None).await.unwrap();
+    let brain = CodexBrain::start(&fake(), home.path(), tx, None, None).await.unwrap();
     assert!(!brain.signed_in().await.unwrap());
     let login = brain.login().await.unwrap();
     assert_eq!(login, Login { url: "https://auth.example.test/device".into(), code: "FAKE-CODE".into() });
@@ -57,7 +57,7 @@ async fn signed_out_codex_offers_a_device_code() {
 async fn call_returns_the_sdp_answer_and_close_is_reported() {
     let home = tempfile::tempdir().unwrap();
     let (tx, mut rx) = mpsc::channel(8);
-    let brain = CodexBrain::start(&fake(), home.path(), tx, None).await.unwrap();
+    let brain = CodexBrain::start(&fake(), home.path(), tx, None, None).await.unwrap();
     assert_eq!(brain.call("v=0 offer", Voice::Live, None).await.unwrap(), "v=0 fake-answer");
     brain.end_call().await;
     let event = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.unwrap();
@@ -69,7 +69,7 @@ async fn call_returns_the_sdp_answer_and_close_is_reported() {
 async fn a_call_speaks_in_the_chosen_voice() {
     let home = tempfile::tempdir().unwrap();
     let (tx, _rx) = mpsc::channel(8);
-    let brain = CodexBrain::start(&fake(), home.path(), tx, None).await.unwrap();
+    let brain = CodexBrain::start(&fake(), home.path(), tx, None, None).await.unwrap();
     for (voice, speaker) in [
         (Voice::Live, None),
         (Voice::Live, Some("juniper")),
@@ -103,7 +103,7 @@ async fn logged(home: &Path, line: &str) {
 async fn hanging_up_stops_a_running_turn() {
     let home = tempfile::tempdir().unwrap();
     let (tx, mut rx) = mpsc::channel(8);
-    let brain = std::sync::Arc::new(CodexBrain::start(&fake(), home.path(), tx, None).await.unwrap());
+    let brain = std::sync::Arc::new(CodexBrain::start(&fake(), home.path(), tx, None, None).await.unwrap());
     assert_eq!(brain.call("v=0 offer", Voice::Live, None).await.unwrap(), "v=0 fake-answer");
     let turn = tokio::spawn({
         let brain = brain.clone();
@@ -127,7 +127,7 @@ async fn hanging_up_stops_a_running_turn() {
 async fn stopped_codex_is_reported() {
     let home = tempfile::tempdir().unwrap();
     let (tx, mut rx) = mpsc::channel(8);
-    let brain = CodexBrain::start(&fake(), home.path(), tx, None).await.unwrap();
+    let brain = CodexBrain::start(&fake(), home.path(), tx, None, None).await.unwrap();
     brain.turn("first").await.unwrap();
     brain.stop().await;
     let event = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.unwrap();
@@ -164,7 +164,7 @@ async fn avatar() -> crate::avatar::AvatarServer {
 async fn the_camera_tool_comes_only_with_a_camera() {
     let home = tempfile::tempdir().unwrap();
     let (tx, _rx) = mpsc::channel(8);
-    let brain = CodexBrain::start(&fake(), home.path(), tx, None).await.unwrap();
+    let brain = CodexBrain::start(&fake(), home.path(), tx, None, None).await.unwrap();
     brain.turn("hi").await.unwrap();
     brain.stop().await;
     assert_eq!(lines(home.path(), "threads.log", 1).await, ["thread-1 tools: none"]);
@@ -172,7 +172,7 @@ async fn the_camera_tool_comes_only_with_a_camera() {
     let home = tempfile::tempdir().unwrap();
     let (tx, _rx) = mpsc::channel(8);
     let server = avatar().await;
-    let brain = CodexBrain::start(&fake(), home.path(), tx, Some(server.camera())).await.unwrap();
+    let brain = CodexBrain::start(&fake(), home.path(), tx, Some(server.camera()), None).await.unwrap();
     brain.turn("hi").await.unwrap();
     brain.stop().await;
     assert_eq!(lines(home.path(), "threads.log", 1).await, ["thread-1 tools: camera"]);
@@ -183,7 +183,7 @@ async fn the_camera_answers_a_call_and_not_a_text_turn() {
     let home = tempfile::tempdir().unwrap();
     let (tx, _rx) = mpsc::channel(8);
     let server = avatar().await;
-    let brain = CodexBrain::start(&fake(), home.path(), tx, Some(server.camera())).await.unwrap();
+    let brain = CodexBrain::start(&fake(), home.path(), tx, Some(server.camera()), None).await.unwrap();
     // A text turn holds Codex's IO until it ends: the tool says so at once.
     assert_eq!(brain.turn("look").await.unwrap(), "camera: NO_CAMERA");
     // In a call the page is asked; with no page open, the error is typed.
@@ -195,6 +195,101 @@ async fn the_camera_answers_a_call_and_not_a_text_turn() {
     // Codex is still answering.
     assert_eq!(brain.turn("again").await.unwrap(), "You said: again");
     brain.stop().await;
+}
+
+/// An open `/v1/events` stream, as the page holds it: the server's gesture
+/// events read from it.
+struct Page {
+    stream: tokio::net::TcpStream,
+    buf: Vec<u8>,
+}
+
+impl Page {
+    async fn open(server: &crate::avatar::AvatarServer) -> Page {
+        use tokio::io::AsyncWriteExt;
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", server.port())).await.unwrap();
+        let raw = format!("GET /v1/events?t={} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", server.token(), server.port());
+        stream.write_all(raw.as_bytes()).await.unwrap();
+        let mut page = Page { stream, buf: Vec::new() };
+        // The head and the first frame: the stream is subscribed.
+        page.until("\r\n\r\n").await;
+        page.until("\n\n").await;
+        page
+    }
+
+    async fn until(&mut self, end: &str) -> String {
+        use tokio::io::AsyncReadExt;
+        let read = async {
+            loop {
+                if let Some(at) = self.buf.windows(end.len()).position(|w| w == end.as_bytes()) {
+                    return String::from_utf8(self.buf.drain(..at + end.len()).collect()).unwrap();
+                }
+                let mut chunk = [0u8; 4096];
+                let n = self.stream.read(&mut chunk).await.unwrap();
+                assert!(n > 0, "the stream ended");
+                self.buf.extend_from_slice(&chunk[..n]);
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), read).await.unwrap()
+    }
+
+    /// The next gesture event's name.
+    async fn gesture(&mut self) -> String {
+        loop {
+            if let Some(json) = self.until("\n\n").await.strip_prefix("event: gesture\ndata: ") {
+                let v: Value = serde_json::from_str(json.trim_end()).unwrap();
+                return v["name"].as_str().unwrap().to_owned();
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_gesture_tool_plays_on_the_page_from_a_text_turn() {
+    let home = tempfile::tempdir().unwrap();
+    let (tx, _rx) = mpsc::channel(8);
+    let server = avatar().await;
+    let brain = CodexBrain::start(&fake(), home.path(), tx, Some(server.camera()), Some(server.gestures())).await.unwrap();
+    // No page open: the error is typed, and Codex goes on.
+    assert_eq!(brain.turn("gesture nod").await.unwrap(), "gesture: NO_AVATAR_PAGE");
+    let mut page = Page::open(&server).await;
+    assert_eq!(brain.turn("gesture wave").await.unwrap(), "gesture: wave");
+    assert_eq!(page.gesture().await, "wave");
+    assert_eq!(brain.turn("gesture moonwalk").await.unwrap(), "gesture: UNKNOWN_GESTURE");
+    assert_eq!(brain.turn("gesture nod").await.unwrap(), "gesture: nod");
+    // The unknown one never reached the page.
+    assert_eq!(page.gesture().await, "nod");
+    brain.stop().await;
+    assert_eq!(lines(home.path(), "threads.log", 1).await, ["thread-1 tools: camera,gesture"]);
+    let answers: Vec<Value> = lines(home.path(), "gesture.jsonl", 4).await.iter().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(
+        answers,
+        [
+            json!({"name": "nod", "success": false, "reason": "NO_AVATAR_PAGE"}),
+            json!({"name": "wave", "success": true, "reason": null}),
+            json!({"name": "moonwalk", "success": false, "reason": "UNKNOWN_GESTURE"}),
+            json!({"name": "nod", "success": true, "reason": null}),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_gesture_tool_lists_the_gestures() {
+    let root = tempfile::tempdir().unwrap();
+    let emotes = root.path().join("emotes");
+    std::fs::create_dir(&emotes).unwrap();
+    let bow = r#"{"format":1,"name":"bow","description":"A bow.","duration_ms":800,"keyframes":[{"t_ms":0},{"t_ms":800}]}"#;
+    std::fs::write(emotes.join("bow.json"), bow).unwrap();
+    let (tx, _rx) = mpsc::channel(8);
+    let server = crate::avatar::AvatarServer::start(0, None, Some(emotes), tx).await.unwrap();
+    let tool = gesture_tool(&server.gestures());
+    assert_eq!(tool["name"], GESTURE_TOOL);
+    let names: Vec<&str> =
+        tool.pointer("/inputSchema/properties/name/enum").unwrap().as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert_eq!(names, ["wave", "nod", "shake_head", "thumbs_up", "happy", "sad", "surprised", "thinking", "bow"]);
+    let description = tool["description"].as_str().unwrap();
+    assert!(description.contains("wave (A friendly wave") && description.contains("bow (A bow)"), "{description}");
+    assert_eq!(tool.pointer("/inputSchema/required/0"), Some(&json!("name")));
 }
 
 #[test]

@@ -21,7 +21,7 @@ The anchors on this page are stable: an error's entry is always at `errors.md#<t
 | [`UNSUPPORTED`](#unsupported) | -32009 | 1 |
 | [`CONFLICT`](#conflict) | -32010 | 7 |
 
-Standard JSON-RPC errors carry no `data.type`. Invalid parameters (-32602) exit with code 2: check the message body against the interface. Some carry a `data.reason`, such as the IPP printer plugin's [`INVALID_DOCUMENT`](#invalid_document). Parse errors, invalid requests, unknown methods and internal errors exit with code 1.
+Standard JSON-RPC errors carry no `data.type`. Invalid parameters (-32602) exit with code 2: check the message body against the interface. Some carry a `data.reason`, such as the IPP printer plugin's [`INVALID_DOCUMENT`](#invalid_document) and the droid's [`UNKNOWN_GESTURE`](#unknown_gesture). Parse errors, invalid requests, unknown methods and internal errors exit with code 1.
 
 ### `UNAVAILABLE`
 
@@ -448,11 +448,15 @@ Type `UNAVAILABLE`. The microphone could not be opened: no input device, none wh
 
 #### `NO_AVATAR_PAGE`
 
-Type `UNAVAILABLE`. The droid's `camera` tool was called with no droid window open to take the picture. The error goes back to the droid's Codex turn, which says it cannot see; it does not reach the CLI. Open the window (click the droid or `show-avatar`).
+Type `UNAVAILABLE`. The droid's `camera` tool was called with no droid window open to take the picture, or its `gesture` tool with no window open to show the gesture. The error goes back to the droid's Codex turn, which says it cannot see (or gesture); it does not reach the CLI. Open the window (click the droid or `show-avatar`).
 
 #### `NO_CAMERA`
 
 Type `UNAVAILABLE`. The droid's `camera` tool got no picture: every open window said it has no camera (none on the computer, the camera blocked, or no voice call with the camera on), or the tool was called from a text request rather than a voice call's turn. The error goes back to the droid's Codex turn; it does not reach the CLI.
+
+#### `UNKNOWN_GESTURE`
+
+Type `INVALID_PARAMS` (-32602). The droid's `gesture` tool was asked for a gesture it does not have. The message lists the gestures: the built-in ones and the `<name>.json` definitions in the `emotes` folder beside the droid's `vrm`. Nothing is shown. The error goes back to the droid's Codex turn; it does not reach the CLI.
 
 #### `CAMERA_TIMEOUT`
 
