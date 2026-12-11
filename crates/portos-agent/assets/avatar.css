@@ -1,5 +1,13 @@
 /* The droid's window is transparent and frameless: only the character, its
-   speech bubble and the sign-in card are drawn. */
+   speech bubble and the sign-in card are drawn. Colours, type, spacing and
+   radii come from the Port OS tokens (/tokens.css, loaded first). */
+
+/* tokens.css switches color-scheme with the OS; a dark scheme would paint the
+   transparent window's canvas, so the page keeps the default. */
+:root {
+  color-scheme: normal;
+}
+
 html,
 body {
   background: transparent;
@@ -7,9 +15,16 @@ body {
   width: 100vw;
   height: 100vh;
   overflow: hidden;
-  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-family: var(--font-ui, Manrope, system-ui, sans-serif);
   user-select: none;
   -webkit-user-select: none;
+  /* The droid's panels float over any desktop, so they always use the
+     dark surface, whatever the OS scheme. */
+  --droid-surface: rgb(9 9 11 / 0.8);
+  --droid-text: #fafafa;
+  --droid-muted: #a1a1aa;
+  --droid-accent: var(--portos-brand-gold, #ffda36);
+  --droid-hairline: #2e2e33;
 }
 
 #stage {
@@ -105,19 +120,20 @@ body[data-state="error"] .ball {
 
 #bubble {
   position: fixed;
-  left: 6vw;
-  right: 6vw;
-  bottom: 4vh;
+  left: var(--space-4, 16px);
+  right: var(--space-4, 16px);
+  bottom: var(--space-4, 16px);
   max-height: 30vh;
   overflow: hidden;
-  padding: 10px 14px;
-  border-radius: 16px;
-  background: rgba(18, 22, 30, 0.86);
-  color: #f2f6fa;
+  padding: var(--space-3, 12px) var(--space-5, 20px);
+  border-radius: var(--radius-2xl, 16px);
+  background: var(--droid-surface);
+  color: var(--droid-text);
   font-size: 15px;
+  font-weight: 600;
   line-height: 1.35;
   text-align: center;
-  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.35);
+  box-shadow: var(--shadow-floating);
   opacity: 0;
   transform: translateY(6px);
   transition: opacity 300ms ease, transform 300ms ease;
@@ -133,15 +149,16 @@ body[data-state="error"] .ball {
 
 #login {
   position: fixed;
-  left: 5vw;
-  right: 5vw;
+  left: var(--space-4, 16px);
+  right: var(--space-4, 16px);
   top: 56vh;
-  padding: 12px 14px;
-  border-radius: 16px;
-  background: rgba(18, 22, 30, 0.92);
-  color: #f2f6fa;
+  padding: var(--space-4, 16px) var(--space-5, 20px);
+  border-radius: var(--radius-2xl, 16px);
+  border: 1px solid var(--droid-hairline);
+  background: var(--droid-surface);
+  color: var(--droid-text);
   text-align: center;
-  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.4);
+  box-shadow: var(--shadow-modal);
   cursor: auto;
 }
 
@@ -151,20 +168,23 @@ body[data-state="error"] .ball {
 
 /* While signing in, the bubble moves out of the card's way. */
 body.login #bubble {
-  top: 4vh;
+  top: var(--space-4, 16px);
   bottom: auto;
 }
 
 .login-title {
-  font-weight: 600;
-  font-size: 16px;
-  margin-bottom: 6px;
+  font-size: var(--text-subsection-heading-size, 16px);
+  font-weight: var(--text-subsection-heading-weight, 600);
+  line-height: var(--text-subsection-heading-leading, 24px);
+  margin-bottom: var(--space-2, 8px);
 }
 
 .login-label {
-  font-size: 12px;
-  opacity: 0.7;
-  margin-top: 4px;
+  font-size: var(--text-label-size, 12px);
+  font-weight: var(--text-label-weight, 500);
+  letter-spacing: var(--text-label-tracking, 0.2px);
+  color: var(--droid-muted);
+  margin-top: var(--space-1, 4px);
 }
 
 .login-url,
@@ -176,13 +196,25 @@ body.login #bubble {
 
 .login-url {
   font-size: 13px;
-  color: #8fdcff;
+  font-weight: 600;
+  color: var(--droid-accent);
 }
 
+/* The code sits in a gold-edged pill so it reads as the thing to type. */
 .login-code {
-  font-family: ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace;
-  font-size: 34px;
-  font-weight: 700;
+  display: inline-block;
+  margin-top: var(--space-2, 8px);
+  padding: var(--space-1, 4px) var(--space-5, 20px);
+  border: 1px solid var(--droid-accent);
+  border-radius: var(--radius-pill, 999px);
+  color: var(--droid-accent);
+  font-family: var(--font-ui, Manrope, system-ui, sans-serif);
+  font-size: 30px;
+  font-weight: 800;
   letter-spacing: 0.12em;
-  margin-top: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+.login-code:empty {
+  display: none;
 }

@@ -28,11 +28,17 @@ const PAGE: &[u8] = include_bytes!("../../assets/index.html");
 const SCRIPT: &[u8] = include_bytes!("../../assets/avatar.js");
 const STYLE: &[u8] = include_bytes!("../../assets/avatar.css");
 const VRM_RUNTIME: &[u8] = include_bytes!("../../assets/vrm.js");
+// The shared Port OS brand assets (repository `assets/brand`).
+const TOKENS: &[u8] = include_bytes!("../../../../assets/brand/tokens.css");
+const FONT: &[u8] = include_bytes!("../../../../assets/brand/manrope.woff2");
+const ICON: &[u8] = include_bytes!("../../../../assets/brand/portos.ico");
 
 const HTML: &str = "text/html; charset=utf-8";
 const JAVASCRIPT: &str = "text/javascript; charset=utf-8";
 const CSS: &str = "text/css; charset=utf-8";
 const GLTF_BINARY: &str = "model/gltf-binary";
+const WOFF2: &str = "font/woff2";
+const ICO: &str = "image/x-icon";
 const TEXT: &str = "text/plain; charset=utf-8";
 
 /// A comment line on the event stream this often keeps it open.
@@ -262,12 +268,11 @@ enum Done {
 }
 
 async fn route(stream: &mut TcpStream, shared: &Shared, mut head: Head) -> Done {
-    if head.path == "/favicon.ico" {
-        http::status(stream, 404).await;
-        return Done::Respond;
-    }
     if !shared.authorized(&head) {
-        http::status(stream, 403).await;
+        // The browser's own favicon probe carries no token: a quiet 404 rather
+        // than a 403. The page links the icon with its token.
+        let status = if head.path == "/favicon.ico" { 404 } else { 403 };
+        http::status(stream, status).await;
         return Done::Respond;
     }
     let get = matches!(head.method.as_str(), "GET" | "HEAD");
@@ -278,6 +283,9 @@ async fn route(stream: &mut TcpStream, shared: &Shared, mut head: Head) -> Done 
         "/avatar.js" => Some((SCRIPT, JAVASCRIPT)),
         "/avatar.css" => Some((STYLE, CSS)),
         "/vrm.js" => Some((VRM_RUNTIME, JAVASCRIPT)),
+        "/tokens.css" => Some((TOKENS, CSS)),
+        "/manrope.woff2" => Some((FONT, WOFF2)),
+        "/favicon.ico" => Some((ICON, ICO)),
         _ => None,
     };
     if let Some((body, kind)) = asset {

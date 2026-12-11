@@ -82,6 +82,9 @@ async fn serves_page_with_token() {
         ("/avatar.js", "text/javascript; charset=utf-8", SCRIPT),
         ("/avatar.css", "text/css; charset=utf-8", STYLE),
         ("/vrm.js", "text/javascript; charset=utf-8", VRM_RUNTIME),
+        ("/tokens.css", "text/css; charset=utf-8", TOKENS),
+        ("/manrope.woff2", "font/woff2", FONT),
+        ("/favicon.ico", "image/x-icon", ICON),
     ] {
         let reply = get(&server, path).await;
         assert_eq!(reply.status, 200, "{path}");
@@ -122,11 +125,30 @@ async fn requests_without_token_are_forbidden() {
 }
 
 #[tokio::test]
-async fn favicon_is_404() {
+async fn favicon_needs_the_token() {
     let (server, _rx) = plain_server().await;
+    // The browser's own probe has no token: a quiet 404, not the icon.
     let raw = format!("GET /favicon.ico HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", server.port());
-    assert_eq!(exchange(&server, raw.as_bytes()).await.status, 404);
-    assert_eq!(get(&server, "/favicon.ico").await.status, 404);
+    let reply = exchange(&server, raw.as_bytes()).await;
+    assert_eq!(reply.status, 404);
+    assert_eq!(reply.body, b"");
+    let reply = get(&server, "/favicon.ico").await;
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.body, ICON);
+}
+
+#[test]
+fn page_links_the_brand_assets_with_its_token() {
+    let page = std::str::from_utf8(PAGE).unwrap();
+    for path in ["/tokens.css", "/manrope.woff2", "/favicon.ico", "/avatar.css", "/avatar.js"] {
+        assert!(page.contains(&format!("\"{path}\" + q")), "{path}");
+    }
+    // The real Port OS tokens and font, not stand-ins.
+    let tokens = std::str::from_utf8(TOKENS).unwrap();
+    assert!(tokens.contains("--portos-brand-gold: #ffda36;"));
+    assert!(tokens.contains("prefers-color-scheme: dark"));
+    assert_eq!(&FONT[..4], b"wOF2");
+    assert_eq!(ICON[..4], [0, 0, 1, 0]);
 }
 
 #[tokio::test]
