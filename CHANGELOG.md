@@ -6,6 +6,26 @@ Each release also calls out every change to permissions, data retention, network
 
 ## [Unreleased]
 
+### Added
+
+- **The tray launcher, `portos-tray`, on Windows and macOS.** An icon in the notification area (the menu bar on macOS) that starts Port OS: it starts the daemon if none is running (on Windows with no console window), sets up the droid if there is none, and opens the droid when you click it. Its menu has Open droid, Setup…, Start at sign-in and Quit; Quit closes the tray and the droid's window and leaves the daemon running. A first-run setup window checks that Codex is installed and signed in and has a switch for the droid's camera, off by default. `--check`, `--setup` and `--quit` are for scripts and the installer. See [the tray launcher](docs/guides/cli.md#the-tray-launcher-portos-tray).
+- **The Windows installer (MSI) is built and install-tested by the release workflow.** It installs per user, to `%LOCALAPPDATA%\Programs\PortOS`, with no administrator prompt and no wizard pages: `portos`, `portosw`, `portos-tray` and the bundled plugins, the folder on your `PATH`, a **Port OS** Start-menu shortcut and the tray's start at sign-in. It starts the tray when it finishes, unless it ran silently (`msiexec /qn`; add `LAUNCH=1` to start it anyway).
+- **`show-avatar` and `close-avatar`** on the droid's `assistant-session` interface open (and bring forward) or close its window. They are Port OS Desktop's own; Port OS Cloud does not send them. A new error reason, `AVATAR_WINDOW_FAILED`, says the window could not start.
+- The Windows `portos-tray.exe` and `portos-avatar.exe` carry the Port OS icon.
+
+### Security and privacy
+
+- **Start at sign-in.** The MSI, and the tray's Start at sign-in item, add the value `PortOS` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (on macOS the tray writes `~/Library/LaunchAgents/com.portoperatingsystem.portos-tray.plist`), so the tray, and through it the daemon and the droid, start when you sign in. It affects only your account. Turn it off from the tray menu; an upgrade keeps it off.
+- **Per-user install.** The MSI no longer asks for administrator rights: everything goes under your profile and your own `PATH`, and other accounts on the computer do not get Port OS. The daemon runs as you, as with the archive.
+- **The camera stays off until you turn it on** in the setup window; the setting is the droid's own `camera` and nothing else changes.
+- The tray answers only its own user, through the same named pipe (Windows) or owner-only socket (macOS) protection as the local API. Its setup window loads only its own built-in page and opens only `https` links in your browser.
+
+### Upgrade notes
+
+- The earlier per-machine MSI (under `Program Files`) was never published, so nothing upgrades from it. If you built and installed one yourself, uninstall it first: the per-user MSI installs beside it, not over it.
+- Installing or upgrading the MSI quits a running tray and stops the daemon before it changes files, and starts the tray again afterwards (not with `/qn`). Your home in `%LOCALAPPDATA%\PortOS` and its configuration are not touched.
+- The droid's camera switch writes the agent plugin's `camera` setting; with an agent plugin that does not have that setting yet, the switch reports `CAMERA_NOT_SAVED` and changes nothing.
+
 ## [0.3.0] - 2026-12-11
 
 ### Changed

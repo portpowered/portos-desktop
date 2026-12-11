@@ -328,9 +328,25 @@
     speechSynthesis.speak(u);
   }
 
+  // ---- Coming forward ---------------------------------------------------------
+
+  // `show-avatar` (the tray's click): a new number each time; the native
+  // window listens for "show" and comes forward, even if minimized.
+  let shown = 0;
+  function show(n) {
+    if (typeof n !== "number" || n <= shown) return;
+    shown = n;
+    try {
+      window.ipc?.postMessage("show");
+    } catch {
+      /* no native window */
+    }
+  }
+
   // ---- Events from the worker ----------------------------------------------
 
   function apply(frame) {
+    show(frame.show);
     say(frame.say);
     setState(frame.state);
     caption = typeof frame.caption === "string" && frame.caption ? frame.caption : null;

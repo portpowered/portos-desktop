@@ -13,6 +13,8 @@ are sorted and timestamped with ``SOURCE_DATE_EPOCH`` (default 1980-01-01).
 Layout (one top-level directory, named like the archive):
 
     portos[.exe]                     the CLI, daemon, app-server and MCP server
+    portos-tray[.exe]                Windows and macOS: the tray launcher, which
+                                     runs the `portos` beside it
     plugins/computer-use/            the bundled plugin, ready for
         plugin.toml                  `portos plugin install --from`
         config.schema.json
@@ -107,6 +109,9 @@ def contents(build: Path):
         ("README.md", REPO / "README.md", False),
     ]
     files += plugin_files(host_platform(), build, EXE)
+    if host_platform().startswith(("windows-", "macos-")):
+        # The tray launcher: starts the daemon and opens the droid.
+        files.append((f"portos-tray{EXE}", build / f"portos-tray{EXE}", True))
     files += [(p.name, p, False) for p in sorted(REPO.glob("LICENSE*")) if p.is_file()]
     if EXE:
         # Runs the daemon from the Windows logon task without a console.

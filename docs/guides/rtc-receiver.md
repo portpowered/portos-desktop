@@ -8,7 +8,7 @@ Media goes straight between the caller and the plugin's worker over UDP. It neve
 
 ## 1. Install the plugin
 
-On Windows, install it from the folder the archive or the MSI put beside `portos.exe` (the archive's `plugins\rtc-receiver`, or `C:\Program Files\PortOS\plugins\rtc-receiver`):
+On Windows, install it from the folder the archive or the MSI put beside `portos.exe` (the archive's `plugins\rtc-receiver`, or `%LOCALAPPDATA%\Programs\PortOS\plugins\rtc-receiver`):
 
 ```powershell
 portos plugin install --from "$env:LOCALAPPDATA\Programs\portos\plugins\rtc-receiver"

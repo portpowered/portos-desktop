@@ -1,0 +1,41 @@
+[package]
+name = "portos-tray"
+description = "The Port OS launcher: a notification-area (Windows) or menu-bar (macOS) icon that starts Port OS and opens the droid."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+build = "build.rs"
+
+[[bin]]
+name = "portos-tray"
+path = "src/main.rs"
+
+[dependencies]
+portos-config.workspace = true
+# Only for the per-home, user-only IPC endpoint a second launch finds the
+# first through (`ipc::tray_endpoint`, `listen`, `dial`).
+portos-runtime.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+# The setup window: the same native webview as the droid's window.
+tao = "0.38"
+wry = "0.58"
+# The notification-area / menu-bar icon and its menu: tao's companion
+# crate from the same project (Tauri), built against tao 0.38. Default
+# features off: they only add Linux's libappindicator.
+tray-icon = { version = "0.28", default-features = false }
+# Decodes the tray icon PNGs (tray-icon takes RGBA). Pure Rust; the same
+# version tray-icon itself uses on macOS.
+png = "0.18"
+
+[lints]
+workspace = true

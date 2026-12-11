@@ -1,0 +1,234 @@
+//! The setup page: what it shows and what it changes.
+//!
+//! 1. Codex: installed (`portos agent doctor`) and signed in (the droid's
+//!    page frame: a `login` code while it signs in).
+//! 2. Microphone and camera: the droid's `camera` setting, off by default,
+//!    written with `portos instances update agent --config`.
+//! 3. Done: writes the marker, so the page opens by itself only once.
+
+use std::io::{BufRead as _, BufReader, Write as _};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use portos_config::Home;
+use serde_json::{Value, json};
+
+use crate::portos::{INSTANCE, Portos, Problem};
+
+/// The marker file, in the home's `state` directory: the setup page has
+/// been finished (or closed) once.
+pub const MARKER: &str = "tray-setup-done";
+
+#[must_use]
+pub fn marker(home: &Home) -> PathBuf {
+    home.state_dir().join(MARKER)
+}
+
+/// True until the setup page has been closed once in this home.
+#[must_use]
+pub fn needs_setup(home: &Home) -> bool {
+    !marker(home).exists()
+}
+
+pub fn mark_done(home: &Home) -> std::io::Result<()> {
+    std::fs::create_dir_all(home.state_dir())?;
+    std::fs::write(marker(home), "The Port OS setup page was finished. Delete this file to see it again at the next start.\n")
+}
+
+/// The Codex step from `portos agent doctor` and the droid's frame:
+/// `{state, message, login}`, where `state` is `missing`, `starting`,
+/// `signing-in`, `signed-in` or `error`.
+#[must_use]
+pub fn codex_step(doctor: &Value, frame: Option<&Value>) -> Value {
+    let advice = doctor["advice"].as_str().unwrap_or("Install Codex: npm install -g @openai/codex");
+    if doctor["codex"]["path"].is_null() {
+        return json!({"state": "missing", "message": advice, "login": null});
+    }
+    let version = doctor["codex"]["version"].as_str().unwrap_or("installed");
+    let Some(frame) = frame else {
+        return json!({"state": "starting", "message": format!("Codex {version}. The droid is starting."), "login": null});
+    };
+    let login = frame["login"].as_object().filter(|l| l["url"].as_str().is_some_and(|u| u.starts_with("https://")));
+    match (frame["state"].as_str(), login) {
+        (_, Some(login)) => json!({
+            "state": "signing-in",
+            "message": "Sign in to Codex: open the link and enter the code.",
+            "login": {"url": login["url"], "code": login["code"]},
+        }),
+        (Some("setup"), None) => json!({"state": "starting", "message": format!("Codex {version}. Signing in..."), "login": null}),
+        (Some("error"), None) => {
+            json!({"state": "error", "message": frame["caption"].as_str().unwrap_or("The droid cannot start Codex."), "login": null})
+        }
+        _ => json!({"state": "signed-in", "message": format!("Codex {version}, signed in."), "login": null}),
+    }
+}
+
+/// The droid's current page frame, read from its page server (the URL in
+/// `instances/agent/data/avatar-url`), or `None` if it does not answer
+/// within `within`.
+#[must_use]
+pub fn read_frame(home: &Home, within: Duration) -> Option<Value> {
+    let url = std::fs::read_to_string(home.instance_data_dir(INSTANCE).join("avatar-url")).ok()?;
+    let rest = url.trim().strip_prefix("http://")?;
+    let (host, query) = rest.split_once('/')?;
+    let token = query.split_once("t=")?.1;
+    let name = host.rsplit_once(':').map_or(host, |(h, _)| h);
+    if !matches!(name, "127.0.0.1" | "localhost") {
+        return None;
+    }
+    let deadline = Instant::now() + within;
+    let addr = std::net::ToSocketAddrs::to_socket_addrs(host).ok()?.next()?;
+    let mut stream = std::net::TcpStream::connect_timeout(&addr, within).ok()?;
+    stream.set_read_timeout(Some(within)).ok()?;
+    write!(stream, "GET /v1/events?t={token} HTTP/1.1\r\nHost: {host}\r\n\r\n").ok()?;
+    let mut lines = BufReader::new(stream);
+    let mut line = String::new();
+    while Instant::now() < deadline {
+        line.clear();
+        if lines.read_line(&mut line).ok()? == 0 {
+            return None;
+        }
+        if let Some(frame) = line.trim_end().strip_prefix("data: ").and_then(|d| serde_json::from_str(d).ok()) {
+            return Some(frame);
+        }
+    }
+    None
+}
+
+/// The droid's instance file.
+fn instance_file(home: &Home) -> PathBuf {
+    home.instances_dir().join(format!("{INSTANCE}.toml"))
+}
+
+/// The droid's `[config]` as JSON (`{}` when it has none), or `None` when
+/// there is no droid instance.
+#[must_use]
+pub fn droid_config(home: &Home) -> Option<serde_json::Map<String, Value>> {
+    let text = std::fs::read_to_string(instance_file(home)).ok()?;
+    let table: toml::Table = toml::from_str(&text).ok()?;
+    let config = table.get("config").cloned().unwrap_or(toml::Value::Table(toml::Table::new()));
+    match serde_json::to_value(config).ok()? {
+        Value::Object(m) => Some(m),
+        _ => None,
+    }
+}
+
+/// Whether the droid may use the camera (`camera`, default off).
+#[must_use]
+pub fn camera(home: &Home) -> bool {
+    droid_config(home).is_some_and(|c| c.get("camera") == Some(&Value::Bool(true)))
+}
+
+/// Sets the droid's `camera` setting, keeping the rest of its `[config]`.
+pub fn set_camera(portos: &dyn Portos, home: &Home, on: bool) -> Result<(), Problem> {
+    let mut config = droid_config(home).ok_or_else(|| Problem {
+        kind: "UNAVAILABLE",
+        reason: "DROID_SETUP_FAILED",
+        message: "the droid is not set up yet".into(),
+    })?;
+    config.insert("camera".into(), Value::Bool(on));
+    let json = Value::Object(config).to_string();
+    let o = portos.run(&["--json", "instances", "update", INSTANCE, "--config", &json]).map_err(|e| Problem {
+        kind: "UNAVAILABLE",
+        reason: "PORTOS_FAILED",
+        message: format!("cannot run portos: {e}"),
+    })?;
+    if o.code == 0 {
+        return Ok(());
+    }
+    let detail = if o.stderr.trim().is_empty() { o.stdout.trim() } else { o.stderr.trim() };
+    Err(Problem { kind: "INVALID_CONFIG", reason: "CAMERA_NOT_SAVED", message: format!("the camera setting was not saved: {detail}") })
+}
+
+/// Everything the setup page shows.
+pub fn page_state(portos: &dyn Portos, home: &Home) -> Value {
+    let doctor = portos.run(&["--json", "agent", "doctor"]).ok().and_then(|o| serde_json::from_str::<Value>(o.stdout.trim()).ok());
+    let frame = read_frame(home, Duration::from_secs(3));
+    let codex = match &doctor {
+        Some(d) => codex_step(d, frame.as_ref()),
+        None => json!({"state": "error", "message": "portos agent doctor did not run.", "login": null}),
+    };
+    json!({"codex": codex, "camera": camera(home), "droid": droid_config(home).is_some()})
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use super::*;
+    use crate::portos::Output;
+
+    fn home() -> (tempfile::TempDir, Home) {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::new(dir.path().join("home"));
+        (dir, home)
+    }
+
+    #[test]
+    fn setup_opens_until_it_is_done_once() {
+        let (_dir, home) = home();
+        assert!(needs_setup(&home));
+        mark_done(&home).unwrap();
+        assert!(!needs_setup(&home));
+        assert!(marker(&home).starts_with(home.state_dir()));
+    }
+
+    #[test]
+    fn the_codex_step_follows_doctor_and_the_frame() {
+        let missing = json!({"codex": {"path": null}, "advice": "Install Codex: npm install -g @openai/codex"});
+        assert_eq!(codex_step(&missing, None)["state"], "missing");
+        assert_eq!(codex_step(&missing, None)["message"], "Install Codex: npm install -g @openai/codex");
+
+        let found = json!({"codex": {"path": "C:/codex.exe", "version": "0.50.0"}});
+        assert_eq!(codex_step(&found, None)["state"], "starting");
+        let signing = json!({"state": "setup", "login": {"url": "https://auth.openai.com/codex/device", "code": "AB-12"}});
+        let step = codex_step(&found, Some(&signing));
+        assert_eq!(step["state"], "signing-in");
+        assert_eq!(step["login"]["code"], "AB-12");
+        // Only https links are shown.
+        let odd = json!({"state": "setup", "login": {"url": "javascript:alert(1)", "code": "AB-12"}});
+        assert_eq!(codex_step(&found, Some(&odd))["state"], "starting");
+        assert_eq!(codex_step(&found, Some(&json!({"state": "idle", "login": null})))["state"], "signed-in");
+        let error = json!({"state": "error", "caption": "Codex exited"});
+        assert_eq!(codex_step(&found, Some(&error))["message"], "Codex exited");
+    }
+
+    struct Recorder(RefCell<Vec<Vec<String>>>, i32);
+
+    impl Portos for Recorder {
+        fn run(&self, args: &[&str]) -> std::io::Result<Output> {
+            self.0.borrow_mut().push(args.iter().map(|a| (*a).to_owned()).collect());
+            Ok(Output { code: self.1, stdout: String::new(), stderr: "error: unknown key `camera`".into() })
+        }
+        fn start_daemon(&self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn the_camera_is_off_by_default_and_set_with_the_rest_of_the_config() {
+        let (_dir, home) = home();
+        let portos = Recorder(RefCell::new(vec![]), 0);
+        assert!(!camera(&home));
+        assert_eq!(set_camera(&portos, &home, true).unwrap_err().reason, "DROID_SETUP_FAILED");
+
+        std::fs::create_dir_all(home.instances_dir()).unwrap();
+        let file = "[instance]\nid = \"agent\"\n\n[config]\nvoice = \"off\"\n";
+        std::fs::write(instance_file(&home), file).unwrap();
+        assert!(!camera(&home));
+        set_camera(&portos, &home, true).unwrap();
+        let call = portos.0.borrow()[0].clone();
+        assert_eq!(call[..5], ["--json", "instances", "update", "agent", "--config"]);
+        let config: Value = serde_json::from_str(&call[5]).unwrap();
+        assert_eq!(config, json!({"voice": "off", "camera": true}));
+
+        std::fs::write(instance_file(&home), format!("{file}camera = true\n")).unwrap();
+        assert!(camera(&home));
+
+        // A droid that does not know `camera` yet refuses it: a typed error.
+        let refusing = Recorder(RefCell::new(vec![]), 3);
+        let p = set_camera(&refusing, &home, true).unwrap_err();
+        assert_eq!((p.kind, p.reason), ("INVALID_CONFIG", "CAMERA_NOT_SAVED"));
+        assert!(p.message.contains("unknown key `camera`"));
+    }
+}

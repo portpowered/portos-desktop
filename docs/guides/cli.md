@@ -17,6 +17,27 @@ To make the standalone archive that releases will publish, run `python scripts/p
 
 The build also produces `portos-computer-use-helper`. Until the user-session helper ships, it serves a backend on stdio (`--backend fake`, or `--backend native` on Windows, optionally registering a login session with the broker via `--session`) and is used by tests. The daemon's computer-use worker does not need it: it runs the backend itself.
 
+## The tray launcher (`portos-tray`)
+
+On Windows and macOS, `portos-tray` sits in the notification area (the menu bar on macOS) and is how most people start Port OS. The Windows installer (`portos-<version>-windows-x64.msi`, per user, no administrator rights) puts it in the Start menu as **Port OS** and starts it at sign-in. It runs the `portos` beside it, for the default home or `--home <dir>`.
+
+When it starts, it makes sure Port OS is running the way the service would: it starts `portos daemon` (on Windows `portosw.exe`, with no console window; its output goes to `logs/daemon.log` in the home) if none is running, then runs `portos agent setup` if there is no droid. Clicking the icon opens [the droid](agent-avatar.md) (`show-avatar`). Its menu has **Open droid**, **Setup…**, **Start at sign-in** and **Quit**. Quit closes the tray and the droid's window and leaves the daemon running; `portos stop` stops it.
+
+**Setup** is a small window with three steps: Codex (installed and signed in, with how to fix it if not), microphone and camera (a switch for the droid's `camera` setting, off until you turn it on), and done. It opens by itself until you finish or close it once; afterwards it is in the menu. It writes `state/tray-setup-done` in the home when you do.
+
+**Start at sign-in** writes, or removes, the value `PortOS` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` on Windows, or `~/Library/LaunchAgents/com.portoperatingsystem.portos-tray.plist` on macOS. Only this user's sign-in is affected.
+
+Only one tray runs per home. Starting it again opens the droid in the running one instead (with `--setup`, its setup window).
+
+| Option | What it does |
+|---|---|
+| `--home <dir>` | Use this home instead of the default. |
+| `--setup` | Open the setup window. |
+| `--quit` | Ask the running tray to quit, and wait for it. Exit code 0 when it has (or none was running), 1 if it did not quit within 5 seconds. The installer runs this before it changes files. |
+| `--check [--show]` | Do the tray's start without the tray, print the result as JSON and exit: 0 when the daemon and the droid are up, 1 otherwise, with the [error](../reference/errors.md#tray-launcher) in `error`. `--show` also opens the droid. For scripts and tests; it works on Linux too. |
+
+Other exit codes: 2 for a usage error, or for running the tray on Linux, where it is not supported.
+
 ## The home directory
 
 Everything `portos` knows lives in one home directory:

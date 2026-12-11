@@ -256,6 +256,7 @@ async fn events_stream_latest_frame() {
         voice: false,
         session: None,
         say: None,
+        show: None,
     });
     let mut events = Events::open(&server).await;
     let first = events.frame().await;

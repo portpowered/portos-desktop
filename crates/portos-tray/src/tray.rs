@@ -1,0 +1,430 @@
+//! The tray itself (Windows and macOS): the icon, its menu and the setup
+//! window, on one tao event loop. Everything that runs `portos` runs on a
+//! worker thread and reports back as an event, so the menu never waits.
+
+use std::borrow::Cow;
+use std::io::Write as _;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use portos_config::Home;
+use serde_json::{Value, json};
+use tao::dpi::LogicalSize;
+use tao::event::{Event, StartCause, WindowEvent};
+use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget};
+use tao::window::{Window, WindowBuilder};
+use tokio_util::sync::CancellationToken;
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use wry::http::{Request, Response};
+use wry::{WebView, WebViewBuilder};
+
+use crate::autostart::{self, Autostart};
+use crate::first_run;
+use crate::instance;
+use crate::portos::{self, Cli, Report};
+
+/// The icon: gold on Windows; a template (black, tinted by the menu bar)
+/// on macOS.
+#[cfg(windows)]
+const ICON: &[u8] = include_bytes!("../../../assets/brand/tray-32.png");
+#[cfg(target_os = "macos")]
+const ICON: &[u8] = include_bytes!("../../../assets/brand/tray-template-32.png");
+
+/// The setup page and the brand files it loads, served from memory.
+const PAGE: &[(&str, &str, &[u8])] = &[
+    ("/setup.html", "text/html; charset=utf-8", include_bytes!("../assets/setup.html")),
+    ("/tokens.css", "text/css", include_bytes!("../../../assets/brand/tokens.css")),
+    ("/fonts.css", "text/css", include_bytes!("../../../assets/brand/fonts.css")),
+    ("/manrope.woff2", "font/woff2", include_bytes!("../../../assets/brand/manrope.woff2")),
+    ("/portos.svg", "image/svg+xml", include_bytes!("../../../assets/brand/portos.svg")),
+];
+
+/// The page's origin: wry serves a custom protocol as `http://<name>.localhost`
+/// on Windows (`WebView2`) and as `<name>://localhost` on macOS.
+#[cfg(windows)]
+const ORIGIN: &str = "http://portos.localhost/";
+#[cfg(target_os = "macos")]
+const ORIGIN: &str = "portos://localhost/";
+
+#[derive(Debug)]
+enum User {
+    Tray(TrayIconEvent),
+    Menu(MenuEvent),
+    /// From a second launch.
+    Launch(instance::Request),
+    /// The start finished (daemon and droid).
+    Ready(Report),
+    /// Showing the droid failed.
+    ShowFailed(String),
+    /// A message from the setup page.
+    PageCommand(String),
+    /// New state for the setup page.
+    PageState(Value),
+}
+
+/// Sends events to the loop from any thread.
+#[derive(Clone)]
+struct Proxy(Arc<Mutex<EventLoopProxy<User>>>);
+
+impl Proxy {
+    fn send(&self, event: User) {
+        if let Ok(p) = self.0.lock() {
+            let _ = p.send_event(event);
+        }
+    }
+}
+
+/// Appends a line to `<home>/logs/tray.log`: the tray has no console.
+pub fn log(home: &Home, message: &str) {
+    let path = home.logs_dir().join("tray.log");
+    let _ = std::fs::create_dir_all(home.logs_dir());
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "{message}");
+    }
+}
+
+fn icon() -> Result<Icon, String> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(ICON));
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = decoder.read_info().map_err(|e| e.to_string())?;
+    let mut buf = vec![0; reader.output_buffer_size().ok_or("the tray icon is too large")?];
+    let info = reader.next_frame(&mut buf).map_err(|e| e.to_string())?;
+    let pixels = &buf[..info.buffer_size()];
+    let rgba: Vec<u8> = match info.color_type {
+        png::ColorType::Rgba => pixels.to_vec(),
+        png::ColorType::Rgb => pixels.as_chunks::<3>().0.iter().flat_map(|&[r, g, b]| [r, g, b, 255]).collect(),
+        png::ColorType::GrayscaleAlpha => pixels.as_chunks::<2>().0.iter().flat_map(|&[g, a]| [g, g, g, a]).collect(),
+        png::ColorType::Grayscale => pixels.iter().flat_map(|&g| [g, g, g, 255]).collect(),
+        png::ColorType::Indexed => return Err("the tray icon is an indexed PNG".into()),
+    };
+    Icon::from_rgba(rgba, info.width, info.height).map_err(|e| e.to_string())
+}
+
+/// `https://` only, with nothing a command line could read as more.
+fn is_plain_https(url: &str) -> bool {
+    url.len() > "https://".len()
+        && url.starts_with("https://")
+        && url.chars().all(|c| c.is_ascii_graphic() && !matches!(c, '"' | '\'' | '`' | '\\' | '<' | '>' | '|' | '^'))
+}
+
+/// Opens a sign-in link in the user's browser (as `portos cloud link` does).
+fn open_url(url: &str) {
+    if !is_plain_https(url) {
+        return;
+    }
+    let mut c = if cfg!(windows) {
+        let mut c = std::process::Command::new("rundll32");
+        c.arg("url.dll,FileProtocolHandler").arg(url);
+        c
+    } else {
+        let mut c = std::process::Command::new("open");
+        c.arg(url);
+        c
+    };
+    if let Ok(mut child) = c.spawn() {
+        std::thread::spawn(move || child.wait());
+    }
+}
+
+/// The setup page's files.
+fn serve(request: &Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
+    let path = request.uri().path();
+    let found = PAGE.iter().find(|(p, _, _)| *p == path || (path == "/" && *p == "/setup.html"));
+    let response = match found {
+        Some((_, kind, body)) => Response::builder().header("Content-Type", *kind).body(Cow::Borrowed(*body)),
+        None => Response::builder().status(404).body(Cow::Borrowed(&b""[..])),
+    };
+    response.unwrap_or_else(|_| Response::new(Cow::Borrowed(&b""[..])))
+}
+
+struct Setup {
+    window: Window,
+    webview: WebView,
+}
+
+fn open_setup(target: &EventLoopWindowTarget<User>, proxy: &Proxy) -> Result<Setup, String> {
+    let window = WindowBuilder::new()
+        .with_title("Set up Port OS")
+        .with_inner_size(LogicalSize::new(480.0, 560.0))
+        .with_resizable(false)
+        .build(target)
+        .map_err(|e| e.to_string())?;
+    let proxy = proxy.clone();
+    let webview = WebViewBuilder::new()
+        .with_custom_protocol("portos".into(), |_, request| serve(&request))
+        .with_url(format!("{ORIGIN}setup.html"))
+        .with_ipc_handler(move |request| proxy.send(User::PageCommand(request.body().clone())))
+        // Only the page itself: links open in the browser.
+        .with_navigation_handler(|to| to.starts_with(ORIGIN))
+        .build(&window)
+        .map_err(|e| e.to_string())?;
+    Ok(Setup { window, webview })
+}
+
+struct Tray {
+    home: Home,
+    cli: Cli,
+    proxy: Proxy,
+    stop: CancellationToken,
+    autostart: Option<Autostart>,
+    menu: Menu,
+    open: MenuItem,
+    setup_item: MenuItem,
+    start_at_sign_in: CheckMenuItem,
+    quit: MenuItem,
+    icon: Option<TrayIcon>,
+    setup: Option<Setup>,
+    ready: bool,
+    /// Show the droid once the start finishes.
+    show_when_ready: bool,
+}
+
+impl Tray {
+    fn tooltip(&self, text: &str) {
+        if let Some(icon) = &self.icon {
+            let _ = icon.set_tooltip(Some(text));
+        }
+    }
+
+    /// Starts the daemon and the droid if needed, on a worker thread.
+    fn start(&mut self) {
+        self.ready = false;
+        let (cli, proxy) = (self.cli.clone(), self.proxy.clone());
+        std::thread::spawn(move || proxy.send(User::Ready(portos::ensure(&cli, Duration::from_millis(250)))));
+    }
+
+    fn show_droid(&mut self) {
+        if !self.ready {
+            self.show_when_ready = true;
+            return;
+        }
+        let (cli, proxy) = (self.cli.clone(), self.proxy.clone());
+        std::thread::spawn(move || {
+            if portos::droid_message(&cli, "show-avatar").is_ok() {
+                return;
+            }
+            // The daemon or the droid went away: start them again, once.
+            let report = portos::ensure(&cli, Duration::from_millis(250));
+            let result = match report.problem {
+                Some(p) => Err(p),
+                None => portos::droid_message(&cli, "show-avatar"),
+            };
+            if let Err(p) = result {
+                proxy.send(User::ShowFailed(p.message));
+            }
+        });
+    }
+
+    fn open_setup(&mut self, target: &EventLoopWindowTarget<User>) {
+        if let Some(setup) = &self.setup {
+            setup.window.set_minimized(false);
+            setup.window.set_focus();
+            return;
+        }
+        match open_setup(target, &self.proxy) {
+            Ok(setup) => self.setup = Some(setup),
+            Err(e) => log(&self.home, &format!("cannot open the setup window: {e}")),
+        }
+    }
+
+    fn close_setup(&mut self) {
+        if self.setup.take().is_some()
+            && let Err(e) = first_run::mark_done(&self.home)
+        {
+            log(&self.home, &format!("cannot write the setup marker: {e}"));
+        }
+    }
+
+    fn refresh_page(&self) {
+        if self.setup.is_none() {
+            return;
+        }
+        let (cli, home, proxy) = (self.cli.clone(), self.home.clone(), self.proxy.clone());
+        std::thread::spawn(move || proxy.send(User::PageState(first_run::page_state(&cli, &home))));
+    }
+
+    fn page_command(&mut self, body: &str) {
+        let Ok(msg) = serde_json::from_str::<Value>(body) else { return };
+        match msg["cmd"].as_str() {
+            Some("refresh") if self.ready => self.refresh_page(),
+            Some("refresh") => self.page_state(&json!({"codex": {"state": "starting", "message": "Starting Port OS...", "login": null}})),
+            Some("camera") => {
+                let on = msg["on"] == true;
+                let (cli, home, proxy) = (self.cli.clone(), self.home.clone(), self.proxy.clone());
+                std::thread::spawn(move || {
+                    let error = first_run::set_camera(&cli, &home, on).err().map(|p| p.message);
+                    proxy.send(User::PageState(json!({"camera": first_run::camera(&home), "cameraError": error})));
+                });
+            }
+            Some("open-droid") => self.show_droid(),
+            Some("open-url") => open_url(msg["url"].as_str().unwrap_or("")),
+            Some("done") => self.close_setup(),
+            _ => {}
+        }
+    }
+
+    fn page_state(&self, state: &Value) {
+        if let Some(setup) = &self.setup {
+            let _ = setup.webview.evaluate_script(&format!("window.portosSetup && window.portosSetup({state})"));
+        }
+    }
+
+    fn toggle_start_at_sign_in(&mut self) {
+        let on = self.start_at_sign_in.is_checked();
+        let Some(autostart) = &self.autostart else { return };
+        if let Err(e) = autostart.set(on) {
+            log(&self.home, &format!("cannot change start at sign-in: {e}"));
+            self.start_at_sign_in.set_checked(autostart.enabled());
+        }
+    }
+
+    fn quit(&mut self, flow: &mut ControlFlow) {
+        // The droid's window closes; the daemon keeps running for other agents.
+        let _ = portos::droid_message(&self.cli, "close-avatar");
+        self.setup = None;
+        self.icon = None;
+        self.stop.cancel();
+        *flow = ControlFlow::Exit;
+    }
+
+    fn handle(&mut self, event: Event<'_, User>, target: &EventLoopWindowTarget<User>, flow: &mut ControlFlow) {
+        match event {
+            Event::NewEvents(StartCause::Init) => {
+                // macOS needs the icon made once the loop runs.
+                let built = icon().and_then(|i| {
+                    let builder = TrayIconBuilder::new()
+                        .with_menu(Box::new(self.menu.clone()))
+                        .with_menu_on_left_click(false)
+                        .with_tooltip("Port OS: starting")
+                        .with_icon(i);
+                    #[cfg(target_os = "macos")]
+                    let builder = builder.with_icon_as_template(true);
+                    builder.build().map_err(|e| e.to_string())
+                });
+                match built {
+                    Ok(icon) => self.icon = Some(icon),
+                    Err(e) => {
+                        log(&self.home, &format!("cannot show the tray icon: {e}"));
+                        *flow = ControlFlow::Exit;
+                        return;
+                    }
+                }
+                self.start();
+            }
+            Event::UserEvent(User::Tray(TrayIconEvent::Click {
+                button: MouseButton::Left, button_state: MouseButtonState::Up, ..
+            })) => self.show_droid(),
+            Event::UserEvent(User::Menu(e)) if e.id == *self.open.id() => self.show_droid(),
+            Event::UserEvent(User::Menu(e)) if e.id == *self.setup_item.id() => self.open_setup(target),
+            Event::UserEvent(User::Menu(e)) if e.id == *self.start_at_sign_in.id() => self.toggle_start_at_sign_in(),
+            Event::UserEvent(User::Menu(e)) if e.id == *self.quit.id() => self.quit(flow),
+            Event::UserEvent(User::Launch(instance::Request::Show)) => self.show_droid(),
+            Event::UserEvent(User::Launch(instance::Request::Setup)) => self.open_setup(target),
+            Event::UserEvent(User::Launch(instance::Request::Quit)) => self.quit(flow),
+            Event::UserEvent(User::Ready(report)) => {
+                self.ready = true;
+                match &report.problem {
+                    None => self.tooltip("Port OS"),
+                    Some(p) => {
+                        log(&self.home, &format!("start: {} ({})", p.message, p.reason));
+                        self.tooltip(&format!("Port OS: {}", p.message));
+                    }
+                }
+                if std::mem::take(&mut self.show_when_ready) && report.problem.is_none() {
+                    self.show_droid();
+                }
+                self.refresh_page();
+            }
+            Event::UserEvent(User::ShowFailed(message)) => {
+                log(&self.home, &format!("open droid: {message}"));
+                self.tooltip(&format!("Port OS: {message}"));
+            }
+            Event::UserEvent(User::PageCommand(body)) => self.page_command(&body),
+            Event::UserEvent(User::PageState(state)) => self.page_state(&state),
+            Event::WindowEvent { event: WindowEvent::CloseRequested, window_id, .. }
+                if self.setup.as_ref().is_some_and(|s| s.window.id() == window_id) =>
+            {
+                self.close_setup();
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Runs the tray for `home` until Quit. If a tray already runs for it,
+/// hands it `request` and returns.
+pub fn run(home: Home, cli: Cli, request: instance::Request) -> Result<(), String> {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().map_err(|e| e.to_string())?;
+    let hand_over = |rt: &tokio::runtime::Runtime| rt.block_on(instance::send(&home, request)).unwrap_or(false);
+    if hand_over(&rt) {
+        return Ok(());
+    }
+
+    #[allow(unused_mut)]
+    let mut event_loop = EventLoopBuilder::<User>::with_user_event().build();
+    #[cfg(target_os = "macos")]
+    {
+        // A menu-bar app: no Dock icon.
+        use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS};
+        event_loop.set_activation_policy(ActivationPolicy::Accessory);
+    }
+    let proxy = Proxy(Arc::new(Mutex::new(event_loop.create_proxy())));
+    let stop = CancellationToken::new();
+    {
+        let _in_runtime = rt.enter();
+        let p = proxy.clone();
+        if let Err(e) = instance::listen(&home, move |r| p.send(User::Launch(r)), stop.clone()) {
+            // Another tray started at the same moment.
+            if hand_over(&rt) {
+                return Ok(());
+            }
+            return Err(format!("cannot listen for later launches: {e}"));
+        }
+    }
+    let p = proxy.clone();
+    TrayIconEvent::set_event_handler(Some(move |e| p.send(User::Tray(e))));
+    let p = proxy.clone();
+    MenuEvent::set_event_handler(Some(Arc::new(move |e| p.send(User::Menu(e)))));
+
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let autostart = autostart::for_this_system(&exe, cli.home_arg.as_deref());
+    let open = MenuItem::new("Open droid", true, None);
+    let setup_item = MenuItem::new("Setup...", true, None);
+    let start_at_sign_in =
+        CheckMenuItem::new("Start at sign-in", autostart.is_some(), autostart.as_ref().is_some_and(Autostart::enabled), None);
+    let quit = MenuItem::new("Quit", true, None);
+    let menu = Menu::new();
+    menu.append_items(&[&open, &setup_item, &PredefinedMenuItem::separator(), &start_at_sign_in, &PredefinedMenuItem::separator(), &quit])
+        .map_err(|e| e.to_string())?;
+
+    let open_setup_now = request == instance::Request::Setup || first_run::needs_setup(&home);
+    let mut tray = Tray {
+        home,
+        cli,
+        proxy,
+        stop,
+        autostart,
+        menu,
+        open,
+        setup_item,
+        start_at_sign_in,
+        quit,
+        icon: None,
+        setup: None,
+        ready: false,
+        show_when_ready: false,
+    };
+    let mut first = open_setup_now;
+    event_loop.run(move |event, target, flow| {
+        if *flow != ControlFlow::Exit {
+            *flow = ControlFlow::Wait;
+        }
+        let _keep = &rt;
+        if first {
+            first = false;
+            tray.open_setup(target);
+        }
+        tray.handle(event, target, flow);
+    })
+}

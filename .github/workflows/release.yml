@@ -148,10 +148,20 @@ jobs:
           if [ "$RUNNER_OS" = Linux ] && [ -n "$PORTOS_DEB_MAINTAINER" ]; then
             python scripts/package_deb.py --profile release --out dist
           fi
-          # pkgbuild ships with macOS. The MSI needs the WiX toolset, which
-          # the runners do not have; it is built where WiX is installed.
+          # pkgbuild ships with macOS.
           if [ "$RUNNER_OS" = macOS ]; then
             python scripts/package_pkg.py --profile release --out dist
+          fi
+          # The per-user MSI. WiX is not on the runners: install it, pinned
+          # to 5.x (the WiX v4 schema the .wxs uses; 6 and later add a
+          # maintenance-fee EULA that must be accepted first). Then install
+          # the MSI silently for the runner's user, check it and uninstall
+          # it (tests/python/test_package_msi.py, InstallTests).
+          if [ "$RUNNER_OS" = Windows ]; then
+            dotnet tool install --global wix --version 5.0.2
+            export PATH="$PATH:$USERPROFILE/.dotnet/tools"
+            python scripts/package_msi.py --profile release --out dist --manufacturer "${{ vars.PORTOS_MSI_MANUFACTURER || 'Port OS' }}"
+            PORTOS_MSI_INSTALL_TEST=1 PORTOS_MSI="$(ls dist/*.msi)" python -m unittest tests/python/test_package_msi.py -v
           fi
           # The CycloneDX SBOM of the crates this target's binaries contain.
           python scripts/sbom.py --out dist
