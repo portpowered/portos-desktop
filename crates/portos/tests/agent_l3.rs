@@ -704,56 +704,51 @@ fn l3_real_codex_sees_the_colour() {
     let spoke = page.eval(&format!("window.__say('{question}').then(() => window.__said[0].at)")).unwrap().as_f64().unwrap();
     let asked = Instant::now();
 
-    // The droid looks, then says what it sees.
-    until(&mut page, h, Duration::from_secs(90), "the droid to call its camera tool", |_| (camera_calls(h) > 0).then_some(Value::Null));
+    // The droid looks, then says what it sees. Each wait prints what the
+    // call did before it fails.
+    let wait = |page: &mut browser::Cdp, limit: u64, what: &str, mut ready: Ready<'_>| {
+        let deadline = Instant::now() + Duration::from_secs(limit);
+        loop {
+            if let Some(v) = ready(page) {
+                return v;
+            }
+            if Instant::now() >= deadline {
+                colour_report(page, h, spoke);
+                let log = page.eval("window.__log").unwrap_or(Value::Null);
+                panic!("timed out waiting for {what}; call log {log}; {}", explain(h));
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    };
+    wait(&mut page, 90, "the droid to call its camera tool", Box::new(|_| (camera_calls(h) > 0).then_some(Value::Null)));
     let looked = asked.elapsed();
-    let said_blue = until(&mut page, h, Duration::from_secs(90), "the droid to say blue", |p| {
-        let log = p.eval("window.__log").ok()?;
-        let after: Vec<Value> = log.as_array()?.iter().filter(|e| e["at"].as_f64().unwrap_or(0.0) > spoke).cloned().collect();
-        let words = droid_words(&after);
-        words.to_lowercase().contains("blue").then(|| json!(after.last().map_or(spoke, |e| e["at"].as_f64().unwrap_or(spoke))))
-    })
+    let said_blue = wait(
+        &mut page,
+        90,
+        "the droid to say blue",
+        Box::new(|p| {
+            let log = p.eval("window.__log").ok()?;
+            let after: Vec<Value> = log.as_array()?.iter().filter(|e| e["at"].as_f64().unwrap_or(0.0) > spoke).cloned().collect();
+            let words = droid_words(&after);
+            words.to_lowercase().contains("blue").then(|| json!(after.last().map_or(spoke, |e| e["at"].as_f64().unwrap_or(spoke))))
+        }),
+    )
     .as_f64()
     .unwrap();
-    until(&mut page, h, Duration::from_secs(30), "the answer to end", |p| {
-        let log = p.eval("window.__log").ok()?;
-        let ended = log.as_array()?.iter().any(|e| {
-            e["at"].as_f64().unwrap_or(0.0) >= said_blue
-                && (e["type"] == "output_audio_buffer.stopped" || (e["type"] == "turn.done" && e["role"] == "assistant"))
-        });
-        ended.then_some(Value::Null)
-    });
-    let log = page.eval("window.__log").unwrap();
-    let after: Vec<Value> = log.as_array().unwrap().iter().filter(|e| e["at"].as_f64().unwrap_or(0.0) > spoke).cloned().collect();
-    let first_word = after
-        .iter()
-        .find(|e| matches!(e["type"].as_str(), Some("output_transcript.added" | "response.output_audio_transcript.delta")))
-        .and_then(|e| e["at"].as_f64())
-        .unwrap_or(said_blue);
-    eprintln!("the droid said {:?}", droid_words(&after));
-    // When each of its words came, after the question started.
-    let timed: Vec<String> = after
-        .iter()
-        .filter(|e| matches!(e["type"].as_str(), Some("output_transcript.added" | "response.output_audio_transcript.delta")))
-        .map(|e| format!("{:.1}s{}", (e["at"].as_f64().unwrap_or(spoke) - spoke) / 1000.0, e["text"].as_str().unwrap_or_default()))
-        .collect();
-    eprintln!("its words: {}", timed.join(" "));
-    let looks = page.eval("window.__looks").unwrap();
-    let looks: Vec<String> = looks
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|l| format!("{:.1}s {}", (l["at"].as_f64().unwrap_or(spoke) - spoke) / 1000.0, l["picture"]))
-        .collect();
-    eprintln!("the pictures the tool got: {looks:?}");
-    let handed = page.eval("window.__delegation").unwrap();
-    let handed: Vec<String> = handed
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|e| format!("{:.1}s {}", (e[0].as_f64().unwrap_or(spoke) - spoke) / 1000.0, e[1].as_str().unwrap_or_default()))
-        .collect();
-    eprintln!("GPT-Live and the brain: {handed:?}");
+    wait(
+        &mut page,
+        30,
+        "the answer to end",
+        Box::new(|p| {
+            let log = p.eval("window.__log").ok()?;
+            let ended = log.as_array()?.iter().any(|e| {
+                e["at"].as_f64().unwrap_or(0.0) >= said_blue
+                    && (e["type"] == "output_audio_buffer.stopped" || (e["type"] == "turn.done" && e["role"] == "assistant"))
+            });
+            ended.then_some(Value::Null)
+        }),
+    );
+    let first_word = colour_report(&mut page, h, spoke).unwrap_or(said_blue);
     eprintln!(
         "call up after {:.1} s; after the question started: first word {:.1} s, camera tool by {:.1} s, \"blue\" {:.1} s; camera calls {}",
         up.as_secs_f64(),
@@ -934,6 +929,38 @@ fn l3_real_codex_waves_by_voice() {
         timings.join(", "),
         started.elapsed().as_secs_f64()
     );
+}
+
+/// A wait's check: `Some` once what it waits for has happened.
+type Ready<'a> = Box<dyn FnMut(&mut browser::Cdp) -> Option<Value> + 'a>;
+
+/// Prints what the droid said after the question (`spoke`, page clock) and
+/// when, the pictures the `camera` tool got (mean colour only), and when
+/// GPT-Live handed the question over and heard back. Returns when the
+/// droid's first word came.
+fn colour_report(page: &mut browser::Cdp, h: &Path, spoke: f64) -> Option<f64> {
+    let secs = |at: &Value| (at.as_f64().unwrap_or(spoke) - spoke) / 1000.0;
+    let log = page.eval("window.__log").unwrap_or(Value::Null);
+    let after: Vec<Value> =
+        log.as_array().map_or_else(Vec::new, |l| l.iter().filter(|e| e["at"].as_f64().unwrap_or(0.0) > spoke).cloned().collect());
+    let words: Vec<&Value> = after
+        .iter()
+        .filter(|e| matches!(e["type"].as_str(), Some("output_transcript.added" | "response.output_audio_transcript.delta")))
+        .collect();
+    eprintln!("the droid said {:?}", droid_words(&after));
+    let timed: Vec<String> = words.iter().map(|e| format!("{:.1}s{}", secs(&e["at"]), e["text"].as_str().unwrap_or_default())).collect();
+    eprintln!("its words: {}", timed.join(" "));
+    let looks = page.eval("window.__looks").unwrap_or(Value::Null);
+    let looks: Vec<String> =
+        looks.as_array().map_or_else(Vec::new, |l| l.iter().map(|l| format!("{:.1}s {}", secs(&l["at"]), l["picture"])).collect());
+    eprintln!("the pictures the tool got: {looks:?}");
+    let handed = page.eval("window.__delegation").unwrap_or(Value::Null);
+    let handed: Vec<String> = handed
+        .as_array()
+        .map_or_else(Vec::new, |d| d.iter().map(|e| format!("{:.1}s {}", secs(&e[0]), e[1].as_str().unwrap_or_default())).collect());
+    eprintln!("GPT-Live and the brain: {handed:?}");
+    eprintln!("camera calls {}", camera_calls(h));
+    words.first().and_then(|e| e["at"].as_f64())
 }
 
 /// The droid's state and the log lines that say where the call stopped;

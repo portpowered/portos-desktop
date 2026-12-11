@@ -108,10 +108,12 @@ Keep speaking short: the window shows the details.\n";
 const CAMERA: &str = "\n## The camera\n\n\
 During a voice call you can see through this computer's camera with your `camera` tool: it returns the picture the camera \
 sees now. When the person asks what you see, what colour or what thing is in front of you, or shows you something, call \
-`camera` first and answer from that picture; never guess what the camera shows. The call is your very first step: \
-write nothing before it, since the voice says aloud whatever you write. One picture is enough: answer from it at once, \
-even when it is plain or simple, and look again only when the person asks again. Do not describe it unasked. \
-The pictures are not saved.\n";
+`camera` exactly once, as your very first step, with no message before it (the voice may read out anything you write). \
+When you call tools from JavaScript, the picture comes back as a `data:` URL string that you see only once you pass it to \
+`image()`, so look with `image(await tools.camera({}))` and nothing else in that script. \
+Then answer in one short sentence from that picture. A picture of one plain colour is real, not a fault: something is held \
+close to the camera or it faces a wall, so name that colour. Never guess what the camera shows, and look again only when \
+the person asks again. Do not describe it unasked. The pictures are not saved.\n";
 
 /// Writes `config.toml` and `AGENTS.md` into `dir`, creating it.
 pub fn write(dir: &Path, spec: &HomeSpec) -> io::Result<()> {
@@ -170,6 +172,6 @@ mod tests {
         assert!(md.contains("Screen action <name> on surface <id>"));
         let seeing = agents_md(&HomeSpec { camera: true, ..spec(true) });
         assert!(seeing.contains("## The camera") && seeing.contains("see through this computer's camera"));
-        assert!(seeing.contains("`camera` tool") && seeing.contains("call `camera` first"));
+        assert!(seeing.contains("`camera` tool") && seeing.contains("call `camera` exactly once"));
     }
 }

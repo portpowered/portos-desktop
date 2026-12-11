@@ -296,11 +296,36 @@ async fn the_gesture_tool_lists_the_gestures() {
 fn the_camera_answer_carries_the_picture_or_the_typed_error() {
     let ok = camera_answer(Ok(vec![0xFF, 0xD8, 0xFF]));
     assert_eq!(ok["success"], true);
-    assert_eq!(ok["contentItems"][1], json!({"type": "inputImage", "imageUrl": "data:image/jpeg;base64,/9j/"}));
+    // The picture alone: from the brain's JavaScript, the answer's one
+    // string is then exactly the `data:` URL that `image()` takes.
+    assert_eq!(ok["contentItems"], json!([{"type": "inputImage", "imageUrl": "data:image/jpeg;base64,/9j/"}]));
     let failed = camera_answer(Err(crate::avatar::no_camera("none")));
     assert_eq!(failed["success"], false);
     let error: Value = serde_json::from_str(failed["contentItems"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(error["data"], json!({"type": "UNAVAILABLE", "reason": "NO_CAMERA"}));
+}
+
+#[test]
+fn a_live_call_starts_with_its_rules_and_quiet_commentary_with_the_camera() {
+    let developer = |text: &str| json!({"role": "developer", "text": text});
+    let start = RealtimeStart::new("t", "v=0 offer");
+    let live = call_params(&start, Voice::Live, Some("juniper"), true, true);
+    assert_eq!(live["initialItems"], json!([developer(LIVE_GESTURE_RULE), developer(LIVE_CAMERA_RULE)]));
+    assert_eq!(live["codexResponseHandoffMode"], "commentary");
+    assert_eq!(live["voice"], "juniper", "the voice_name setting still names the voice");
+    assert_eq!(live["threadId"], "t");
+
+    // No camera: the gesture rule only, and GPT-Live voices the brain as before.
+    let blind = call_params(&start, Voice::Live, None, false, true);
+    assert_eq!(blind["initialItems"], json!([developer(LIVE_GESTURE_RULE)]));
+    assert!(blind.get("codexResponseHandoffMode").is_none() && blind.get("voice").is_none());
+    let bare = call_params(&start, Voice::Live, None, false, false);
+    assert!(bare.get("initialItems").is_none());
+
+    let realtime = RealtimeStart::realtime("t", "v=0 offer", "gpt-realtime-2.1", "marin", "low");
+    let realtime = call_params(&realtime, Voice::Realtime, Some("juniper"), true, true);
+    assert!(realtime.get("initialItems").is_none() && realtime.get("codexResponseHandoffMode").is_none(), "{realtime}");
+    assert_eq!(realtime["voice"], "marin");
 }
 
 fn note(raw: Value) -> Option<BrainEvent> {

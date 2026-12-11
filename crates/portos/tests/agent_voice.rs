@@ -390,6 +390,8 @@ struct Seen {
     gestures: Value,
     /// What the brain's `gesture` tool got (the fake Codex's `gesture.jsonl`).
     gesture_answers: Vec<Value>,
+    /// What each call started GPT-Live with (`realtime.jsonl`).
+    starts: Vec<Value>,
 }
 
 impl Seen {
@@ -457,10 +459,12 @@ fn voice_call(test: &str, voice: Voice, camera: bool, text_reply: bool, extra_js
     };
     let gestures = page.eval("window.__gestures").unwrap();
     let threads = std::fs::read_to_string(codex.join("threads.log")).unwrap_or_default();
+    let starts = std::fs::read_to_string(codex.join("realtime.jsonl")).unwrap_or_default();
+    let starts = starts.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
     let received = std::fs::read_to_string(codex.join(realtime::RECEIVED_FILE)).unwrap_or_default().lines().map(str::to_owned).collect();
     drop(page);
     drop(browser);
-    Some(Seen { probe, received, text_reply, camera, threads, gestures, gesture_answers })
+    Some(Seen { probe, received, text_reply, camera, threads, gestures, gesture_answers, starts })
 }
 
 /// The lines of a JSON-lines file in `dir`, parsed.
@@ -589,9 +593,8 @@ fn the_trays_camera_switch_is_saved() {
     assert_eq!(table["config"]["camera"].as_bool(), Some(true), "{table}");
 }
 
-/// The page's `session.context.append` notes (GPT-Live only): the one
-/// that says the agent can move the character, and the one that says it can
-/// look.
+/// The page's `session.context.append` notes. It sends none: GPT-Live's
+/// rules come with the call's start ([`camera_rule`], [`gesture_rule`]).
 fn notes(messages: &[Value]) -> Vec<String> {
     messages
         .iter()
@@ -601,19 +604,37 @@ fn notes(messages: &[Value]) -> Vec<String> {
         .collect()
 }
 
-fn camera_notes(messages: &[Value]) -> Vec<String> {
-    notes(messages).into_iter().filter(|n| n.contains("camera")).collect()
+/// Whether a call started GPT-Live with a developer rule that names `what`.
+fn told(start: &Value, what: &str) -> bool {
+    let items = start["initialItems"].as_array();
+    items.is_some_and(|i| i.iter().any(|i| i["role"] == "developer" && i["text"].as_str().is_some_and(|t| t.contains(what))))
 }
 
-fn gesture_notes(messages: &[Value]) -> Vec<String> {
-    notes(messages).into_iter().filter(|n| n.contains("gesture tool")).collect()
+/// Every call started GPT-Live with the camera rule and quiet hand-off
+/// progress; or, with `on` false, with neither.
+fn camera_rule(seen: &Seen, on: bool) {
+    assert!(!seen.starts.is_empty(), "no call started");
+    for s in &seen.starts {
+        let quiet = s["codexResponseHandoffMode"] == "commentary";
+        assert!(told(s, "camera tool") == on && quiet == on, "call start: {s}");
+    }
+}
+
+/// Every call started GPT-Live with the gesture rule, or, with `on`
+/// false, without it.
+fn gesture_rule(seen: &Seen, on: bool) {
+    assert!(!seen.starts.is_empty(), "no call started");
+    for s in &seen.starts {
+        assert!(told(s, "gesture tool") == on, "call start: {s}");
+    }
 }
 
 fn no_video(seen: &Seen) {
+    camera_rule(seen, false);
     let media = seen.probe["media"].as_array().unwrap();
     assert!(!media.is_empty() && media.iter().all(|c| c.get("video").is_none_or(|v| v == &json!(false))), "video asked for: {media:?}");
     assert!(images(&seen.messages()).is_empty(), "a frame was sent");
-    assert!(camera_notes(&seen.messages()).is_empty(), "a camera note was sent");
+    assert!(notes(&seen.messages()).is_empty(), "a note was sent");
     assert!(seen.camera.is_empty(), "the camera tool ran: {:?}", seen.camera);
     assert!(!seen.threads.is_empty() && !seen.threads.contains("camera"), "threads: {}", seen.threads);
 }
@@ -652,6 +673,9 @@ fn realtime_subtitles_barge_in_and_a_camera_frame() {
     let frames = images(&seen.messages());
     assert_eq!(frames.len(), 1, "frames sent: {}", frames.len());
     assert!(notes(&seen.messages()).is_empty(), "a note was sent on the Realtime API");
+    // The Realtime API sees the frames itself: no GPT-Live rules.
+    camera_rule(&seen, false);
+    gesture_rule(&seen, false);
     let data = frames[0].strip_prefix("data:image/jpeg;base64,").expect("a JPEG data URL");
     let jpeg = base64::engine::general_purpose::STANDARD.decode(data).unwrap();
     assert_eq!(&jpeg[..3], [0xFF, 0xD8, 0xFF], "not a JPEG");
@@ -693,12 +717,11 @@ fn live_subtitles_barge_in_the_camera_tool_and_a_text_reply() {
     // GPT-Live sees through the brain's tool; it takes no image items.
     the_tool_saw(&seen);
     assert!(images(&seen.messages()).is_empty(), "a frame was sent to GPT-Live");
-    // GPT-Live is told, as text only, that its agent can look.
-    let camera = camera_notes(&seen.messages());
-    assert!(camera.len() == 1 && camera[0].contains("camera tool"), "camera notes: {camera:?}");
-    // And that it can move the character.
-    let gesture = gesture_notes(&seen.messages());
-    assert!(gesture.len() == 1 && !gesture[0].contains("camera"), "gesture notes: {gesture:?}");
+    // GPT-Live is told, from the call's start, that its backend can look
+    // and can move the character; the page sends no note.
+    camera_rule(&seen, true);
+    gesture_rule(&seen, true);
+    assert!(notes(&seen.messages()).is_empty(), "the page sent a note");
     // Another agent's text reply during the call shows in the bubble.
     assert_eq!(seen.text_reply.as_deref(), Some("You said: Your build passed"));
 }
@@ -715,8 +738,11 @@ fn live_the_camera_tool_without_a_camera() {
         seen.threads
     );
     assert_eq!(seen.camera[0], json!({"success": false, "image": null, "reason": "NO_CAMERA"}));
-    assert!(camera_notes(&seen.messages()).is_empty(), "a camera note was sent with no camera");
-    assert_eq!(gesture_notes(&seen.messages()).len(), 1, "notes: {:?}", notes(&seen.messages()));
+    assert!(notes(&seen.messages()).is_empty(), "the page sent a note");
+    gesture_rule(&seen, true);
+    // The setting is on: GPT-Live hands visual questions over, and the
+    // brain's tool says there is no camera.
+    camera_rule(&seen, true);
 }
 
 /// The width and height in a JPEG's first start-of-frame segment.
