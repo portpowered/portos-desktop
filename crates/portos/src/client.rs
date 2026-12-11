@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use portos_config::Home;
-use portos_jsonrpc::{CallError, Peer, RpcError};
+use portos_jsonrpc::{CallError, Peer, RpcError, error_codes};
 use portos_runtime::{HomeLock, LocalApi, LockError, Runtime, RuntimeDeps, ipc};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -25,8 +25,18 @@ pub enum Need {
 }
 
 pub enum Client {
-    Daemon(Peer),
-    Ephemeral { runtime: Arc<Runtime>, api: LocalApi, _lock: HomeLock },
+    /// The daemon over IPC. A long-lived client (`portos mcp`) outlives a
+    /// daemon restart: when the connection is gone, the next call connects
+    /// to the daemon again before it sends anything.
+    Daemon {
+        home: Home,
+        peer: tokio::sync::Mutex<Peer>,
+    },
+    Ephemeral {
+        runtime: Arc<Runtime>,
+        api: LocalApi,
+        _lock: HomeLock,
+    },
 }
 
 const IPC_TIMEOUT: Duration = Duration::from_secs(120);
@@ -34,7 +44,7 @@ const IPC_TIMEOUT: Duration = Duration::from_secs(120);
 impl Client {
     pub async fn connect(home: &Home, no_ephemeral: bool, need: Need) -> Result<Self, Failure> {
         if let Some(peer) = daemon(home).await? {
-            return Ok(Self::Daemon(peer));
+            return Ok(Self::daemon_client(home, peer));
         }
         if no_ephemeral {
             return Err(Failure::new(
@@ -44,7 +54,7 @@ impl Client {
         }
         let lock = match HomeLock::try_acquire(home) {
             Ok(lock) => lock,
-            Err(LockError::Busy(_)) => return wait_for_daemon(home).await.map(Self::Daemon),
+            Err(LockError::Busy(_)) => return wait_for_daemon(home).await.map(|peer| Self::daemon_client(home, peer)),
             Err(e) => return Err(Failure::new(exit::FAILURE, e.to_string())),
         };
         let runtime = Runtime::open(home.clone(), RuntimeDeps::production(home)).map_err(|e| Failure::new(exit::FAILURE, e.to_string()))?;
@@ -74,26 +84,57 @@ impl Client {
         Ok(Self::Ephemeral { runtime, api, _lock: lock })
     }
 
+    fn daemon_client(home: &Home, peer: Peer) -> Self {
+        Self::Daemon { home: home.clone(), peer: tokio::sync::Mutex::new(peer) }
+    }
+
     pub fn is_daemon(&self) -> bool {
-        matches!(self, Self::Daemon(_))
+        matches!(self, Self::Daemon { .. })
     }
 
     pub async fn call(&self, method: &str, params: Value) -> Result<Value, RpcError> {
         match self {
-            Self::Daemon(peer) => peer
-                .request(method, params, Some(IPC_TIMEOUT))
-                .await
-                .map_err(|e| if method == "message/dispatch" { e.into_outcome_error() } else { CallError::into_rpc_error(e) }),
+            Self::Daemon { home, peer } => {
+                let peer = {
+                    let mut current = peer.lock().await;
+                    if current.is_closed() {
+                        // Nothing was sent on the lost connection, so a new
+                        // one may carry the request, side effect or not.
+                        let fresh = daemon(home).await.ok().flatten().ok_or_else(daemon_stopped)?;
+                        tracing::info!("reconnected to the Port OS daemon");
+                        *current = fresh;
+                    }
+                    current.clone()
+                };
+                let dispatch = method == "message/dispatch";
+                peer.request(method, params, Some(IPC_TIMEOUT)).await.map_err(|e| match e {
+                    CallError::NotSent => daemon_stopped(),
+                    CallError::Closed if dispatch => RpcError::new(
+                        error_codes::OUTCOME_UNKNOWN,
+                        "the connection to the Port OS daemon closed while it ran the command; it may or may not have taken effect",
+                    ),
+                    CallError::Closed => daemon_stopped(),
+                    e if dispatch => e.into_outcome_error(),
+                    e => e.into_rpc_error(),
+                })
+            }
             Self::Ephemeral { api, .. } => api.call(method, params).await,
         }
     }
 
     pub async fn close(&self) {
         match self {
-            Self::Daemon(peer) => peer.close().await,
+            Self::Daemon { peer, .. } => peer.lock().await.close().await,
             Self::Ephemeral { runtime, .. } => runtime.shutdown().await,
         }
     }
+}
+
+/// The daemon this client used is gone and none answers now. Nothing was
+/// sent, so retrying is safe once a daemon runs again.
+fn daemon_stopped() -> RpcError {
+    RpcError::new(error_codes::UNAVAILABLE, "the Port OS daemon stopped; start it again with `portos daemon` (nothing was sent)")
+        .with_data("reason", json!("DAEMON_STOPPED"))
 }
 
 /// Connects to the daemon and completes the `initialize` handshake.
