@@ -28,7 +28,7 @@ Standard JSON-RPC errors carry no `data.type`. Invalid parameters (-32602) exit 
 The instance, helper or device that should handle the request is not running or cannot be reached. Nothing was sent.
 
 - `portos instances list` shows each instance's status. An instance that failed to start is listed with the reason, and `portos doctor` reports missing keys and invalid settings.
-- Reasons: [`SESSION_UNAVAILABLE`](#session_unavailable), [`BRIDGE_UNREACHABLE`](#bridge_unreachable), [`DEVICE_UNREACHABLE`](#device_unreachable), [`CLOUD_UNREACHABLE`](#cloud_unreachable), [`CLOUD_REJECTED`](#cloud_rejected), [`PAIRING_INCOMPLETE`](#pairing_incomplete), [`UPDATE_SOURCE_UNREACHABLE`](#update_source_unreachable), [`DAEMON_STOPPED`](#daemon_stopped), [`CODEX_NOT_FOUND`](#codex_not_found), [`CODEX_EXITED`](#codex_exited), [`CODEX_REFUSED`](#codex_refused), [`CALL_FAILED`](#call_failed), [`AGENT_NOT_READY`](#agent_not_ready), [`AGENT_STOPPED`](#agent_stopped), [`NOT_STARTED`](#not_started), [`AVATAR_SERVER_FAILED`](#avatar_server_failed), [`AVATAR_WINDOW_FAILED`](#avatar_window_failed), [`MICROPHONE_UNAVAILABLE`](#microphone_unavailable), [`NO_AVATAR_PAGE`](#no_avatar_page), [`NO_CAMERA`](#no_camera), and the [tray's](#tray-launcher) [`PORTOS_NOT_FOUND`](#portos_not_found), [`PORTOS_FAILED`](#portos_failed), [`DAEMON_START_FAILED`](#daemon_start_failed), [`DROID_SETUP_FAILED`](#droid_setup_failed), [`DROID_UNREACHABLE`](#droid_unreachable), [`DROID_NOT_STARTED`](#droid_not_started) and [`AGENT_NOT_INSTALLED`](#agent_not_installed).
+- Reasons: [`SESSION_UNAVAILABLE`](#session_unavailable), [`BRIDGE_UNREACHABLE`](#bridge_unreachable), [`DEVICE_UNREACHABLE`](#device_unreachable), [`CLOUD_UNREACHABLE`](#cloud_unreachable), [`CLOUD_REJECTED`](#cloud_rejected), [`PAIRING_INCOMPLETE`](#pairing_incomplete), [`UPDATE_SOURCE_UNREACHABLE`](#update_source_unreachable), [`DAEMON_STOPPED`](#daemon_stopped), [`CODEX_NOT_FOUND`](#codex_not_found), [`CODEX_EXITED`](#codex_exited), [`CODEX_REFUSED`](#codex_refused), [`CALL_FAILED`](#call_failed), [`REALTIME_NEEDS_PATCHED_CODEX`](#realtime_needs_patched_codex), [`AGENT_NOT_READY`](#agent_not_ready), [`AGENT_STOPPED`](#agent_stopped), [`NOT_STARTED`](#not_started), [`AVATAR_SERVER_FAILED`](#avatar_server_failed), [`AVATAR_WINDOW_FAILED`](#avatar_window_failed), [`MICROPHONE_UNAVAILABLE`](#microphone_unavailable), [`NO_AVATAR_PAGE`](#no_avatar_page), [`NO_CAMERA`](#no_camera), and the [tray's](#tray-launcher) [`PORTOS_NOT_FOUND`](#portos_not_found), [`PORTOS_FAILED`](#portos_failed), [`DAEMON_START_FAILED`](#daemon_start_failed), [`DROID_SETUP_FAILED`](#droid_setup_failed), [`DROID_UNREACHABLE`](#droid_unreachable), [`DROID_NOT_STARTED`](#droid_not_started) and [`AGENT_NOT_INSTALLED`](#agent_not_installed).
 
 ### `OVERLOADED`
 
@@ -336,7 +336,11 @@ Type `OUTCOME_UNKNOWN`. The voice call was hung up, or the session ended, while 
 
 #### `CALL_FAILED`
 
-Type `UNAVAILABLE`. Codex refused or closed the voice call, with its reason as the message. With `voice = "realtime"`, the usual cause is a stock Codex: that voice needs the patched one. Use `voice = "live"`, or install the patched Codex.
+Type `UNAVAILABLE`. Codex refused or closed the voice call, with its reason as the message.
+
+#### `REALTIME_NEEDS_PATCHED_CODEX`
+
+Type `UNAVAILABLE`. `voice = "realtime"` (the Realtime API) needs Echo's patched Codex, and the droid's Codex refused the call as the stock one does; the message quotes Codex's own (about AVAS). After the first refusal the droid's status names the problem too. Set `voice = "live"`, or install the patched Codex.
 
 #### `CALL_TIMEOUT`
 

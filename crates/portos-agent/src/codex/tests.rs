@@ -86,6 +86,23 @@ async fn a_call_speaks_in_the_chosen_voice() {
     brain.stop().await;
 }
 
+/// `voice = "realtime"` refused by the stock Codex: a typed error that says
+/// what to do; GPT-Live still calls.
+#[tokio::test]
+async fn the_stock_codex_says_the_realtime_voice_needs_the_patched_one() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join("fake-stock"), "").unwrap();
+    let (tx, _rx) = mpsc::channel(8);
+    let brain = CodexBrain::start(&fake(), home.path(), tx, None, None, None).await.unwrap();
+    let e = brain.call("v=0 offer", Voice::Realtime, None).await.unwrap_err();
+    assert_eq!((e.code, reason(&e)), (error_codes::UNAVAILABLE, Some(REALTIME_NEEDS_PATCHED_CODEX)));
+    assert!(e.message.contains("voice = \"live\"") && e.message.contains("AVAS"), "{}", e.message);
+    assert_eq!(brain.call("v=0 offer", Voice::Live, None).await.unwrap(), "v=0 fake-answer");
+    brain.end_call().await;
+    assert_eq!(lines(home.path(), "calls.log", 2).await, ["v2 voice: marin", "v3 voice: none"]);
+    brain.stop().await;
+}
+
 /// Waits until `turns.log` in `home` has the line `line`, or fails after 10 s.
 async fn logged(home: &Path, line: &str) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -338,6 +355,11 @@ fn transcript_and_login_notes_become_events() {
         note(json!({"method": "thread/realtime/transcript/done", "params": {"threadId": "t", "role": "user", "text": "hi"}})),
         Some(BrainEvent::Transcript { role: "user".into(), text: "hi".into() })
     );
+    assert_eq!(
+        note(json!({"method": "thread/realtime/transcript/delta", "params": {"threadId": "t", "role": "assistant", "delta": "Waving"}})),
+        Some(BrainEvent::TranscriptDelta { role: "assistant".into(), text: "Waving".into() })
+    );
+    assert_eq!(note(json!({"method": "thread/realtime/transcript/delta", "params": {"threadId": "t", "role": "assistant"}})), None);
     assert_eq!(
         note(json!({"method": "account/login/completed", "params": {"success": false}})),
         Some(BrainEvent::LoginCompleted { success: false })

@@ -34,7 +34,7 @@ Claude:  C:\Users\me\.local\bin\claude.exe
 Droid:   set up
 ```
 
-When Codex is missing it says `Install Codex: npm install -g @openai/codex` and exits with code 69, as `setup` does. `--json` prints `{ready, codex: {path, version, patched}, claude, instance, plugin: {version, trust, refusal?}, advice}`; a refused plugin release makes it not ready.
+When Codex is missing it says `Install Codex: npm install -g @openai/codex` and exits with code 69, as `setup` does. `--json` prints `{ready, codex: {path, version}, claude, instance, plugin: {version, trust, refusal?}, realtime?: {state, refusal?}, advice}`; a refused plugin release makes it not ready. `realtime` is there with `voice = "realtime"`: `works` or `refused` from the droid's last call on the Realtime API with this Codex (kept in `realtime-call.json` in the droid's data folder), else `unknown` until a call is tried. The patched Codex and the stock one have the same version, so nothing short of a call tells them apart; a refusal adds advice.
 
 The release is unsigned, but the copy bundled with your installation (the MSI, the packages or the archive) loads as it is, with no change to `config/portos.toml`: its files match the bundle beside `portos` (see [plugin signatures](cli.md#plugin-signatures)). `portos agent doctor` shows it as `bundled`. A release from a development build, or one installed with `--from` from elsewhere, loads only with this in `config/portos.toml`:
 
@@ -76,7 +76,7 @@ What you hear depends on `voice`:
 | `voice` | What it does |
 |---|---|
 | `live` (default) | A voice call with GPT-Live (Codex's realtime v3), in your ChatGPT account's voice. Works with the stock Codex. |
-| `realtime` | A voice call over the Realtime API (v2). Needs the patched Codex from Echo (patch 0005); the doctor shows it as `(patched)`, with a version ending in `-portos`. |
+| `realtime` | A voice call over the Realtime API (v2). Needs the patched Codex from Echo (patch 0005); `portos agent doctor` says whether it works once a call has been tried. With the stock Codex, a call fails with [`REALTIME_NEEDS_PATCHED_CODEX`](../reference/errors.md#realtime_needs_patched_codex), and the droid's status names the problem from then on. |
 | `off` | No voice call. The droid takes text from Port OS messages (below) and shows its replies as captions. |
 
 The call runs in the window (WebRTC in the webview).
@@ -100,7 +100,11 @@ Frames are kept in memory only: they are not stored or logged, on this computer 
 
 ### Gestures
 
-Ask the droid to wave, nod or shake its head and it does: its Codex brain has a `gesture` tool that plays a short movement on the character, in a voice call or a text request, while it answers. It also uses one now and then when it fits, such as a wave for hello. The gestures are `wave`, `nod`, `shake_head`, `thumbs_up`, `happy`, `sad`, `surprised` and `thinking` (Echo's built-in emotes). A VRM character plays the emote (arms, head, face); the eyes play a small movement of their own for each, on top of the voice's. A gesture lasts about one to two and a half seconds, then the character goes back to what it was doing; a new one replaces it. In a GPT-Live voice call (`live`), the call starts by telling the voice model that its agent can move the character, but it does not always pass the request on: sometimes it only says "waving now". Asking again, or asking in text, works.
+Ask the droid to wave, nod or shake its head and it does: its Codex brain has a `gesture` tool that plays a short movement on the character, in a voice call or a text request, while it answers. It also uses one now and then when it fits, such as a wave for hello. The gestures are `wave`, `nod`, `shake_head`, `thumbs_up`, `happy`, `sad`, `surprised` and `thinking` (Echo's built-in emotes). A VRM character plays the emote (arms, head, face); the eyes play a small movement of their own for each, on top of the voice's. A gesture lasts about one to two and a half seconds, then the character goes back to what it was doing; a new one replaces it. In a voice call, the voice model often answers in words ("Sure, waving now", "Hi there!") and does not pass the request on. So the droid also plays what it says it does:
+- It says it makes a gesture: `wave`, `waves` or `waving`; `nod`, `nods` or `nodding`; "shake my head"; "thumbs up".
+- Or you asked for one of those ("can you wave?", "nod if you agree") and its reply does not refuse ("I can't", "I won't"). The gesture plays when the reply's first phrase ends.
+
+The droid plays each gesture at most once a reply, and only from words that name a movement, never from the mood. A gesture already playing is not started again when the brain's tool asks for it too.
 
 To add a gesture, or change a built-in one, put a definition in Echo's emote format (format 1: a `name`, a `description` the brain reads, `duration_ms` from 300 to 8000, and 2 to 32 `keyframes` from 0 to `duration_ms`) in a file named `<name>.json` in an `emotes` folder beside the droid's `vrm` file. Names are lowercase letters, digits and `_`. The brain sees the folder's gestures when its next conversation starts; a file that is not a valid definition of its name is skipped, and the worker logs why. The eyes play a small hop for a gesture of their own.
 

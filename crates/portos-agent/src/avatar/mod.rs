@@ -164,6 +164,8 @@ struct Shared {
     /// Gestures for the open pages to play (`event: gesture`), as JSON.
     gestures: broadcast::Sender<String>,
     next_gesture: AtomicU64,
+    /// The gesture last played, and until when it plays.
+    playing: Mutex<Option<(String, std::time::Instant)>>,
     /// The `generative-ui` surface the page draws.
     surfaces: Surfaces,
     stop: watch::Sender<bool>,
@@ -210,6 +212,7 @@ impl AvatarServer {
             pending: Mutex::new(HashMap::new()),
             gestures,
             next_gesture: AtomicU64::new(0),
+            playing: Mutex::new(None),
             surfaces: Surfaces::new(),
             stop,
         });
@@ -293,6 +296,9 @@ impl Gestures {
 
     /// Tells the open pages to play gesture `name`. It returns once they
     /// are told, with the gesture; the page plays it for `duration_ms`.
+    /// The same gesture already playing is not started again: the brain's
+    /// `gesture` tool and the droid's words ([`crate::said`]) may both ask
+    /// for the wave the droid is making.
     ///
     /// # Errors
     /// [`UNKNOWN_GESTURE`] (`INVALID_PARAMS`) for a name that is no
@@ -310,11 +316,17 @@ impl Gestures {
             )
             .with_data("type", serde_json::json!("INVALID_PARAMS")));
         };
+        let now = std::time::Instant::now();
+        let mut playing = shared.playing.lock().unwrap_or_else(PoisonError::into_inner);
+        if playing.as_ref().is_some_and(|(name, until)| *name == gesture.name && now < *until) {
+            return Ok(gesture);
+        }
         let id = shared.next_gesture.fetch_add(1, Ordering::Relaxed) + 1;
         let event = serde_json::json!({"id": id, "name": gesture.name, "ms": gesture.duration_ms}).to_string();
         if shared.gestures.receiver_count() == 0 || shared.gestures.send(event).is_err() {
             return Err(typed(error_codes::UNAVAILABLE, NO_AVATAR_PAGE, "no avatar page is open to show the gesture"));
         }
+        *playing = Some((gesture.name.clone(), now + Duration::from_millis(gesture.duration_ms)));
         Ok(gesture)
     }
 }

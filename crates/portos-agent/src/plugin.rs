@@ -25,6 +25,7 @@ use tokio::task::JoinHandle;
 use crate::avatar::{AvatarRequest, AvatarServer, Frame, Say};
 use crate::codex::{BrainEvent, CodexBrain, Login, TURN_CANCELLED, home};
 use crate::machine::{Effect, Event, Machine, MachineError, Origin, State};
+use crate::said::{Role, Said};
 use crate::settings::{AvatarMode, Settings, Voice, typed};
 use crate::surface::{self, Surfaces};
 use crate::wake;
@@ -208,7 +209,9 @@ impl Droid {
             signed_in_early: false,
             call_up: false,
             calls_pending: 0,
+            realtime_evidence: None,
             said: 0,
+            words: Said::default(),
             next_say: None,
             shown: 0,
             next_show: None,
@@ -282,8 +285,9 @@ enum Done {
         session: String,
         result: Result<String, RpcError>,
     },
-    /// Codex answered the page's call, or failed to.
-    CallSettled,
+    /// Codex answered the page's call, or failed to; with a problem for the
+    /// droid's status when the failure is one the user must fix.
+    CallSettled(Option<String>),
 }
 
 struct Actor {
@@ -301,8 +305,12 @@ struct Actor {
     /// bounded by the call's timeouts): the session does not idle out
     /// meanwhile.
     calls_pending: u32,
+    /// The Codex and the data folder for [`crate::doctor::record_realtime`].
+    realtime_evidence: Option<(PathBuf, PathBuf)>,
     /// Replies said to come forward so far: the next one's [`Say::id`].
     said: u64,
+    /// The call's transcript, read for the gestures the droid says it makes.
+    words: Said,
     /// The reply to say in the next frame.
     next_say: Option<Say>,
     /// `show-avatar` messages so far: the next frame's [`Frame::show`].
@@ -325,6 +333,7 @@ impl Actor {
         let (done_tx, mut done) = mpsc::channel::<Done>(16);
         let (events_tx, mut events) = mpsc::channel::<BrainEvent>(64);
         let start = done_tx.clone();
+        self.realtime_evidence = paths.codex_home.parent().map(|data| (paths.codex.clone(), data.to_owned()));
         let camera = self.settings.sees().then(|| self.avatar.camera());
         let (gestures, surfaces) = (Some(self.avatar.gestures()), Some(self.avatar.surfaces()));
         tokio::spawn(async move {
@@ -407,6 +416,7 @@ impl Actor {
                     return;
                 };
                 self.call_up = true;
+                self.words = Said::default();
                 // Setting the call up is not the user being quiet: the
                 // session does not idle out while Codex answers, and its
                 // idle time counts from when they can talk. A slow window
@@ -416,14 +426,41 @@ impl Actor {
                 let (voice, speaker) = (self.settings.voice, self.settings.voice_name.clone());
                 eprintln!("agent: voice call requested");
                 let done = done.clone();
+                let evidence = self.realtime_evidence.clone().filter(|_| voice == Voice::Realtime);
                 tokio::spawn(async move {
-                    let answer = brain.call(&sdp, voice, speaker.as_deref()).await.map_err(|e| e.message);
-                    if let Err(why) = &answer {
-                        eprintln!("agent: voice call failed: {why}");
+                    let answer = brain.call(&sdp, voice, speaker.as_deref()).await;
+                    // The stock Codex refusing the Realtime API: the droid's
+                    // status says so until the setting or Codex changes.
+                    let mut problem = None;
+                    if let Err(e) = &answer {
+                        eprintln!("agent: voice call failed: {}", e.message);
+                        let reason = e.data.as_ref().and_then(|d| d.get("reason")).and_then(Value::as_str);
+                        if reason == Some(crate::codex::REALTIME_NEEDS_PATCHED_CODEX) {
+                            problem = Some(e.message.clone());
+                        }
                     }
-                    let _ = done.send(Done::CallSettled).await;
+                    // What the doctor tells of `voice = "realtime"`: a call
+                    // Codex answered, or the stock Codex's refusal.
+                    if let Some((codex, data)) = evidence
+                        && (answer.is_ok() || problem.is_some())
+                    {
+                        let refusal = problem.clone();
+                        let _ = tokio::task::spawn_blocking(move || crate::doctor::record_realtime(&data, &codex, refusal)).await;
+                    }
+                    let _ = done.send(Done::CallSettled(problem)).await;
+                    let answer = answer.map_err(|e| e.message);
                     let _ = reply.send(answer);
                 });
+            }
+        }
+    }
+
+    /// Plays the gestures the droid said it makes (see [`crate::said`]).
+    fn play_said(&self, play: Vec<&'static str>) {
+        for name in play {
+            eprintln!("agent: the droid said it makes gesture {name}");
+            if let Err(e) = self.avatar.gestures().show(name) {
+                eprintln!("agent: gesture {name}: {}", e.message);
             }
         }
     }
@@ -431,13 +468,25 @@ impl Actor {
     fn brain_event(&mut self, event: BrainEvent, done: &mpsc::Sender<Done>) {
         match event {
             BrainEvent::Transcript { role, text } => {
+                if let Some(role) = Role::from_codex(&role) {
+                    let play = self.words.done(role, &text);
+                    self.play_said(play);
+                }
                 if role == "assistant" && !text.trim().is_empty() {
                     self.frame.caption = Some(text);
                     self.frame.caption_spoken = true;
                 }
                 self.handle(Event::Activity);
             }
+            BrainEvent::TranscriptDelta { role, text } => {
+                if let Some(role) = Role::from_codex(&role) {
+                    let play = self.words.delta(role, &text);
+                    self.play_said(play);
+                }
+                self.handle(Event::Activity);
+            }
             BrainEvent::CallClosed => {
+                self.words = Said::default();
                 self.call_up = false;
                 self.handle(Event::CallEnded);
             }
@@ -462,8 +511,13 @@ impl Actor {
 
     fn done(&mut self, d: Done, done: &mpsc::Sender<Done>) {
         match d {
-            Done::CallSettled => {
+            Done::CallSettled(problem) => {
                 self.calls_pending = self.calls_pending.saturating_sub(1);
+                if let Some(problem) = problem
+                    && !self.problems.contains(&problem)
+                {
+                    self.problems.push(problem);
+                }
                 self.handle(Event::Activity);
             }
             Done::Brain(Ok(brain)) => {

@@ -90,7 +90,9 @@ fn doctor_for(home: &Home) -> doctor::Doctor {
     let config = current_config(home).ok().flatten();
     let codex_path = config.as_ref().and_then(|c| c.get("codex_path")).and_then(Value::as_str).map(PathBuf::from);
     let beside = installed_bin_dir(home);
-    doctor::run(&DoctorInput { codex_path, beside, instance: config.is_some(), plugin: plugin_check(home) })
+    let realtime = config.as_ref().and_then(|c| c.get("voice")).and_then(Value::as_str) == Some("realtime");
+    let data = Some(home.instance_data_dir(INSTANCE));
+    doctor::run(&DoctorInput { codex_path, beside, instance: config.is_some(), plugin: plugin_check(home), realtime, data })
 }
 
 /// The release the instance names (the newest installed one before there is
@@ -139,8 +141,7 @@ fn print_doctor(d: &doctor::Doctor, out: Out) {
     match &d.codex {
         Some(c) => {
             let version = c.version.as_deref().unwrap_or("does not run");
-            let patched = if c.patched { " (patched)" } else { "" };
-            println!("Codex:   {} {version}{patched}", c.path.display());
+            println!("Codex:   {} {version}", c.path.display());
         }
         None => println!("Codex:   not found"),
     }
@@ -148,6 +149,14 @@ fn print_doctor(d: &doctor::Doctor, out: Out) {
     println!("Droid:   {}", if d.instance { "set up" } else { "not set up" });
     if let Some(p) = &d.plugin {
         println!("Plugin:  agent {} ({})", p.version, p.trust);
+    }
+    if let Some(r) = &d.realtime {
+        match (r.state.as_str(), &r.refusal) {
+            ("works", _) => println!("Realtime: works (the last call went through with this Codex)"),
+            ("refused", Some(why)) => println!("Realtime: refused by this Codex ({why})"),
+            ("refused", None) => println!("Realtime: refused by this Codex"),
+            _ => println!("Realtime: unknown until a realtime call is tried"),
+        }
     }
     for a in &d.advice {
         println!("- {a}");

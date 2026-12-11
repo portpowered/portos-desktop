@@ -15,19 +15,21 @@
 //!   there, and the droid must answer the question.
 //! - `l3_real_codex_sees_the_colour`: the camera on, the browser's fake
 //!   camera showing solid blue. Asked "what colour do you see?", the droid
-//!   must call its `camera` tool (stock Codex: GPT-Live hands the question
-//!   to the Codex brain, whose tool gets the page's picture) and say blue.
+//!   must say blue. On GPT-Live it must also call its `camera` tool
+//!   (GPT-Live hands the question to the Codex brain, whose tool gets the
+//!   page's picture); on the Realtime API a frame goes with the question,
+//!   so the tool is optional.
 //! - `l3_real_codex_waves_and_nods`: by text (`voice = "off"`), asked to
 //!   wave hello and then to nod, the droid's brain must call its `gesture`
 //!   tool and the page must play `wave`, then `nod`. With `PORTOS_L3_VRM`
 //!   (a `.vrm` file of your own; it is only read) the page shows that
 //!   character with Echo's real VRM runtime, which must fetch each gesture's
 //!   definition.
-//! - `l3_real_codex_waves_by_voice` (also `PORTOS_L3_GESTURE_VOICE=1`): the
-//!   same two requests spoken into the page's microphone during a GPT-Live
-//!   call. GPT-Live must hand each to the brain. It does not yet do so
-//!   reliably: in December 2026 it handed over the first request in two
-//!   runs of three and the second in none, saying "nodding now" instead.
+//! - `l3_real_codex_waves_by_voice`: the same two requests spoken into the
+//!   page's microphone during a call. The page must play each within 45 s:
+//!   the brain's `gesture` tool, when the voice model hands it over, or the
+//!   droid's own words ("Sure, waving now"), which the worker reads from the
+//!   call's transcript. It prints which played each.
 //! - `l3_real_codex_shows_a_card_and_its_button_works`: asked by text (no
 //!   call) to "show me a card with the kitchen light status and a button to
 //!   turn it off", the brain must draw a card with a button on the page
@@ -468,17 +470,25 @@ fn until(
 }
 
 /// The droid's words so far in the call's events (GPT-Live's pieces, or
-/// the Realtime API's deltas).
+/// the Realtime API's deltas). Replies are kept apart: a reply cut off
+/// mid-word ("Stopping now") is not run into the next ("Four.").
 fn droid_words(log: &[Value]) -> String {
-    log.iter()
-        .filter(|e| {
-            matches!(
-                e["type"].as_str(),
-                Some("output_transcript.added" | "response.output_audio_transcript.delta" | "response.audio_transcript.delta")
-            )
-        })
-        .filter_map(|e| e["text"].as_str())
-        .collect()
+    let mut words = String::new();
+    let mut reply = None;
+    for e in log.iter().filter(|e| {
+        matches!(
+            e["type"].as_str(),
+            Some("output_transcript.added" | "response.output_audio_transcript.delta" | "response.audio_transcript.delta")
+        )
+    }) {
+        let Some(text) = e["text"].as_str() else { continue };
+        if reply.is_some_and(|r| r != &e["id"]) {
+            words.push(' ');
+        }
+        reply = Some(&e["id"]);
+        words.push_str(text);
+    }
+    words
 }
 
 fn has_number(text: &str, words: &[&str]) -> bool {
@@ -688,7 +698,8 @@ fn l3_real_codex_sees_the_colour() {
         return;
     }
     let started = Instant::now();
-    let droid = droid(voice(), true);
+    let voice = voice();
+    let droid = droid(voice, true);
     let h = droid.path();
     let question = clip(&synthesize(h, "colour", COLOUR_QUESTION));
     let exe = browser::find().expect("no Chrome or Edge; set PORTOS_TEST_BROWSER");
@@ -720,8 +731,13 @@ fn l3_real_codex_sees_the_colour() {
             std::thread::sleep(Duration::from_millis(200));
         }
     };
-    wait(&mut page, 90, "the droid to call its camera tool", Box::new(|_| (camera_calls(h) > 0).then_some(Value::Null)));
-    let looked = asked.elapsed();
+    // On GPT-Live the droid sees only through its camera tool. On the
+    // Realtime API a frame also goes with the question, so the tool is
+    // optional there.
+    let looked = (voice != "realtime").then(|| {
+        wait(&mut page, 90, "the droid to call its camera tool", Box::new(|_| (camera_calls(h) > 0).then_some(Value::Null)));
+        asked.elapsed()
+    });
     let said_blue = wait(
         &mut page,
         90,
@@ -750,10 +766,10 @@ fn l3_real_codex_sees_the_colour() {
     );
     let first_word = colour_report(&mut page, h, spoke).unwrap_or(said_blue);
     eprintln!(
-        "call up after {:.1} s; after the question started: first word {:.1} s, camera tool by {:.1} s, \"blue\" {:.1} s; camera calls {}",
+        "call up after {:.1} s; after the question started: first word {:.1} s, camera tool by {}, \"blue\" {:.1} s; camera calls {}",
         up.as_secs_f64(),
         (first_word - spoke) / 1000.0,
-        looked.as_secs_f64(),
+        looked.map_or_else(|| "-".to_owned(), |l| format!("{:.1} s", l.as_secs_f64())),
         (said_blue - spoke) / 1000.0,
         camera_calls(h),
     );
@@ -888,10 +904,6 @@ fn l3_real_codex_waves_by_voice() {
     if !enabled() {
         return;
     }
-    if std::env::var("PORTOS_L3_GESTURE_VOICE").as_deref() != Ok("1") {
-        eprintln!("skipped: set PORTOS_L3_GESTURE_VOICE=1 too (GPT-Live does not yet hand every gesture to the brain)");
-        return;
-    }
     let started = Instant::now();
     let droid = droid(voice(), false);
     let h = droid.path();
@@ -906,11 +918,31 @@ fn l3_real_codex_waves_by_voice() {
     });
     let up = started.elapsed();
     let mut timings = vec![];
+    let mut missed = vec![];
     for (i, (clip, name)) in [(wave, "wave"), (nod, "nod")].into_iter().enumerate() {
+        let played_so_far = |p: &mut browser::Cdp| p.eval("window.__gestures").ok().and_then(|g| g.as_array().cloned()).unwrap_or_default();
+        let before = played_so_far(&mut page).len();
         let asked = Instant::now();
         let spoke = page.eval(&format!("window.__say('{clip}').then(() => window.__said[{i}].at)")).unwrap().as_f64().unwrap();
-        played(&mut page, h, name, i);
-        timings.push(format!("{name} {:.1} s", asked.elapsed().as_secs_f64()));
+        // Each request has its own deadline: a miss is reported, and the
+        // next request is still asked, so each gesture is measured.
+        let deadline = asked + Duration::from_secs(GESTURE_WAIT_SECS);
+        let seen = loop {
+            if played_so_far(&mut page).iter().skip(before).any(|g| g["name"] == name) {
+                break true;
+            }
+            if Instant::now() >= deadline {
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        };
+        if seen {
+            timings.push(format!("{name} {:.1} s", asked.elapsed().as_secs_f64()));
+        } else {
+            timings.push(format!("{name} not played in {GESTURE_WAIT_SECS} s"));
+            missed.push(name);
+        }
+        eprintln!("gesture {}", timings.last().unwrap());
         // Let the droid answer and finish talking before the next request.
         until(&mut page, h, Duration::from_secs(60), "the droid to answer and stop talking", |p| {
             let speaking = p.eval("window.__speaking").ok()?;
@@ -923,13 +955,25 @@ fn l3_real_codex_waves_by_voice() {
     eprintln!("the droid said {:?}", droid_words(log.as_array().unwrap()));
     eprintln!("gesture tool calls: {:?}; page played: {}", gesture_calls(h), page.eval("window.__gestures").unwrap());
     eprintln!("GPT-Live and the brain: {}", page.eval("window.__delegation").unwrap());
+    let daemon = std::fs::read_to_string(h.join("daemon.log")).unwrap_or_default();
+    for name in ["wave", "nod"] {
+        let by_tool = daemon.matches(&format!("gesture tool {name}")).count();
+        let by_words = daemon.matches(&format!("the droid said it makes gesture {name}")).count();
+        eprintln!("{name}: by the gesture tool {by_tool}, by the droid's words {by_words}");
+    }
     eprintln!(
         "call up after {:.1} s; from the request to the page playing it: {}; passed in {:.1} s",
         up.as_secs_f64(),
         timings.join(", "),
         started.elapsed().as_secs_f64()
     );
+    assert!(missed.is_empty(), "the page did not play {missed:?}; the droid said {:?}", droid_words(log.as_array().unwrap()));
 }
+
+/// How long a gesture asked for by voice may take to play: the voice model
+/// hands it to the brain, which calls its `gesture` tool, or says it makes
+/// it.
+const GESTURE_WAIT_SECS: u64 = 45;
 
 /// A wait's check: `Some` once what it waits for has happened.
 type Ready<'a> = Box<dyn FnMut(&mut browser::Cdp) -> Option<Value> + 'a>;
