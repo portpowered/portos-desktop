@@ -10,8 +10,10 @@
 //! - A turn whose text is "turn off [the] <name>" starts the
 //!   `[mcp_servers.portos]` server from `CODEX_HOME/config.toml` and calls
 //!   its `control` tool with `power/turn-off` on `<name>`, as the real agent
-//!   would. Any other text is echoed. Each turn's text is appended to
-//!   `CODEX_HOME/turns.log`.
+//!   would. A turn whose text starts with "hold" does not finish until
+//!   `turn/interrupt`, which completes it as `interrupted` and appends
+//!   `interrupted <turn id>` to `CODEX_HOME/turns.log`. Any other text is
+//!   echoed. Each turn's text is appended to `CODEX_HOME/turns.log`.
 //! - A realtime start is answered with the SDP `v=0 fake-answer`.
 //!
 //! Run as `portos-fake-codex app-server`; `--version` prints a patched
@@ -111,6 +113,8 @@ fn main() {
     let mut out = std::io::stdout();
     let mut threads = 0u32;
     let mut turns = 0u32;
+    // A "hold" turn waiting for `turn/interrupt`: its thread and id.
+    let mut held: Option<(Value, String)> = None;
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
         let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
@@ -149,6 +153,10 @@ fn main() {
                 if let Ok(mut log) = std::fs::OpenOptions::new().create(true).append(true).open(home.join("turns.log")) {
                     let _ = writeln!(log, "{text}");
                 }
+                if text.starts_with("hold") {
+                    held = Some((thread, turn));
+                    continue;
+                }
                 let reply = reply_to(&home, &text);
                 send(
                     &mut out,
@@ -164,6 +172,18 @@ fn main() {
                     &mut out,
                     &json!({"method": "turn/completed", "params": {"threadId": thread, "turn": {"id": turn, "status": "completed"}}}),
                 );
+            }
+            "turn/interrupt" => {
+                send(&mut out, &json!({"id": id, "result": {}}));
+                if let Some((thread, turn)) = held.take() {
+                    if let Ok(mut log) = std::fs::OpenOptions::new().create(true).append(true).open(home.join("turns.log")) {
+                        let _ = writeln!(log, "interrupted {turn}");
+                    }
+                    send(
+                        &mut out,
+                        &json!({"method": "turn/completed", "params": {"threadId": thread, "turn": {"id": turn, "status": "interrupted"}}}),
+                    );
+                }
             }
             "thread/realtime/start" => {
                 send(&mut out, &json!({"id": id, "result": {}}));

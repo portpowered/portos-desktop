@@ -27,6 +27,14 @@ getrandom.workspace = true
 # The wake word's spectrum (MFCC features for the enrolled-template matcher).
 # Already in Cargo.lock through the RTC receiver's resampler; pure Rust.
 rustfft = "6"
+# The Codex app-server client (child launcher, typed calls and events) shared
+# with Echo and the other Port OS harnesses, instead of a copy of our own.
+# A git dependency because portos-rs is not published; pinned to a commit.
+portos-codex = { git = "https://github.com/portpowered/portos-rs", rev = "2595a60657ac3796358b6de67aada931abb9e00c" }
+# portos-codex's JSON-RPC layer, for its `Message` and `Error` types. It has the
+# same package name as this workspace's `crates/portos-jsonrpc` but another
+# source, so it is renamed here; both are in the build.
+codex-jsonrpc = { package = "portos-jsonrpc", git = "https://github.com/portpowered/portos-rs", rev = "2595a60657ac3796358b6de67aada931abb9e00c" }
 
 [dev-dependencies]
 portos-testkit.workspace = true

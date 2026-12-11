@@ -21,7 +21,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::avatar::{AvatarRequest, AvatarServer, Frame};
-use crate::codex::{BrainEvent, CodexBrain, Login, home};
+use crate::codex::{BrainEvent, CodexBrain, Login, TURN_CANCELLED, home};
 use crate::machine::{Effect, Event, Machine, MachineError, Origin, State};
 use crate::settings::{AvatarMode, Settings, Voice, typed};
 use crate::wake;
@@ -365,6 +365,11 @@ impl Actor {
                 }
                 match result {
                     Ok(reply) => self.handle(Event::TurnFinished(reply)),
+                    // The call was hung up during the turn, which stopped it:
+                    // the session ends, as a hang-up between turns ends it.
+                    Err(e) if e.data.as_ref().and_then(|d| d.get("reason")).and_then(Value::as_str) == Some(TURN_CANCELLED) => {
+                        self.handle(Event::EndSession(session));
+                    }
                     Err(e) => self.handle(Event::Failed(e.message)),
                 }
             }
