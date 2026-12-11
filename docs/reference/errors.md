@@ -28,7 +28,7 @@ Standard JSON-RPC errors carry no `data.type`. Invalid parameters (-32602) exit 
 The instance, helper or device that should handle the request is not running or cannot be reached. Nothing was sent.
 
 - `portos instances list` shows each instance's status. An instance that failed to start is listed with the reason, and `portos doctor` reports missing keys and invalid settings.
-- Reasons: [`SESSION_UNAVAILABLE`](#session_unavailable), [`BRIDGE_UNREACHABLE`](#bridge_unreachable), [`DEVICE_UNREACHABLE`](#device_unreachable), [`CLOUD_UNREACHABLE`](#cloud_unreachable), [`CLOUD_REJECTED`](#cloud_rejected), [`PAIRING_INCOMPLETE`](#pairing_incomplete), [`UPDATE_SOURCE_UNREACHABLE`](#update_source_unreachable), [`CODEX_NOT_FOUND`](#codex_not_found), [`CODEX_EXITED`](#codex_exited), [`CALL_FAILED`](#call_failed), [`AGENT_NOT_READY`](#agent_not_ready), [`AGENT_STOPPED`](#agent_stopped), [`NOT_STARTED`](#not_started), [`AVATAR_SERVER_FAILED`](#avatar_server_failed), [`MICROPHONE_UNAVAILABLE`](#microphone_unavailable).
+- Reasons: [`SESSION_UNAVAILABLE`](#session_unavailable), [`BRIDGE_UNREACHABLE`](#bridge_unreachable), [`DEVICE_UNREACHABLE`](#device_unreachable), [`CLOUD_UNREACHABLE`](#cloud_unreachable), [`CLOUD_REJECTED`](#cloud_rejected), [`PAIRING_INCOMPLETE`](#pairing_incomplete), [`UPDATE_SOURCE_UNREACHABLE`](#update_source_unreachable), [`CODEX_NOT_FOUND`](#codex_not_found), [`CODEX_EXITED`](#codex_exited), [`CODEX_REFUSED`](#codex_refused), [`CALL_FAILED`](#call_failed), [`AGENT_NOT_READY`](#agent_not_ready), [`AGENT_STOPPED`](#agent_stopped), [`NOT_STARTED`](#not_started), [`AVATAR_SERVER_FAILED`](#avatar_server_failed), [`MICROPHONE_UNAVAILABLE`](#microphone_unavailable).
 
 ### `OVERLOADED`
 
@@ -60,7 +60,7 @@ A plugin worker or the desktop helper speaks a protocol version this `portos` do
 
 The command was delivered, then the worker stopped, the connection dropped or the wait ran out. **The device may have acted.** Read its state (`portos devices show <device>`) before you retry, because retrying blindly could act twice. Port OS never retries these itself. A local command's error has its `data.dispatchId`; a running daemon shows what it knows of the command with `portos devices commands <id>` (`messages/status`).
 
-Reasons: [`PARTIAL`](#partial), [`INTERRUPTED`](#interrupted), [`CODEX_LOST`](#codex_lost), [`TURN_FAILED`](#turn_failed), [`TURN_TIMEOUT`](#turn_timeout). Computer use also reports `OUTCOME_UNKNOWN` as the reason when the backend failed partway through an input action.
+Reasons: [`PARTIAL`](#partial), [`INTERRUPTED`](#interrupted), [`CODEX_LOST`](#codex_lost), [`TURN_FAILED`](#turn_failed), [`TURN_TIMEOUT`](#turn_timeout), [`TURN_CANCELLED`](#turn_cancelled). Computer use also reports `OUTCOME_UNKNOWN` as the reason when the backend failed partway through an input action.
 
 ### `NOT_FOUND`
 
@@ -296,6 +296,10 @@ Type `UNAVAILABLE`. Codex could not be started: no file at `codex_path` (or none
 
 Type `UNAVAILABLE`. The `codex app-server` process closed its output while the droid waited for an answer. The droid goes to `error`; `portos instances restart agent` starts Codex again. A turn that was already sent is reported as [`CODEX_LOST`](#codex_lost) instead.
 
+#### `CODEX_REFUSED`
+
+Type `UNAVAILABLE`. Codex answered a request (such as reading the account, starting a thread or starting a turn) with an error, given in the message. Nothing was done. A Codex too old or too new for the plugin is the usual cause: update Codex and run `portos agent doctor`.
+
 #### `CODEX_TIMEOUT`
 
 Type `TIMEOUT`. Codex did not answer a request in time (30 seconds), such as reading the account or starting a thread. Nothing was asked of the agent. A turn that was already sent is reported as [`CODEX_LOST`](#codex_lost) instead.
@@ -319,6 +323,10 @@ Type `OUTCOME_UNKNOWN`. Codex reported the agent turn as failed, with its reason
 #### `TURN_TIMEOUT`
 
 Type `OUTCOME_UNKNOWN`. The agent turn did not finish within 15 minutes. It may still have acted.
+
+#### `TURN_CANCELLED`
+
+Type `OUTCOME_UNKNOWN`. The voice call was hung up, or the session ended, while an agent turn ran, so the droid interrupted the turn. **The agent may have done part of the work.** After a hang-up the session ends and the droid goes back to `idle`.
 
 #### `CALL_FAILED`
 

@@ -180,6 +180,7 @@ While a turn is running, another `start-session` is refused with [`AGENT_BUSY`](
 - `portos agent doctor` says what is missing. `portos instances list` shows the instance's state and, when degraded, why (Codex stopped, no wake word, no microphone).
 - The window shows "Sign in to ChatGPT" with a code: finish the sign-in, or run `portos agent setup --copy-codex-auth`.
 - A command the droid ran may or may not have finished when Codex stops in the middle of a turn ([`CODEX_LOST`](../reference/errors.md#codex_lost)); check before asking again.
+- Hanging up the voice call, or ending the session, while the droid works on a text request stops that request ([`TURN_CANCELLED`](../reference/errors.md#turn_cancelled)); it may have done part of it.
 - Codex's own messages appear in the daemon's log, prefixed `codex:` (`portos logs`).
 
 Every reason the plugin reports is in the [error reference](../reference/errors.md#agent-droid).

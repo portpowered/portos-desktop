@@ -3070,7 +3070,7 @@ dependencies = [
 [[package]]
 name = "portos-codex"
 version = "0.1.0"
-source = "git+https://github.com/portpowered/portos-rs?rev=77e9bd005b1b1a412775a2a1e6580574a8247243#77e9bd005b1b1a412775a2a1e6580574a8247243"
+source = "git+https://github.com/portpowered/portos-rs?rev=2595a60657ac3796358b6de67aada931abb9e00c#2595a60657ac3796358b6de67aada931abb9e00c"
 dependencies = [
  "portos-jsonrpc 0.1.0",
  "portos-types",
@@ -3132,7 +3132,7 @@ dependencies = [
 [[package]]
 name = "portos-jsonrpc"
 version = "0.1.0"
-source = "git+https://github.com/portpowered/portos-rs?rev=77e9bd005b1b1a412775a2a1e6580574a8247243#77e9bd005b1b1a412775a2a1e6580574a8247243"
+source = "git+https://github.com/portpowered/portos-rs?rev=2595a60657ac3796358b6de67aada931abb9e00c#2595a60657ac3796358b6de67aada931abb9e00c"
 dependencies = [
  "serde",
  "serde_json",
@@ -3265,7 +3265,7 @@ dependencies = [
 [[package]]
 name = "portos-types"
 version = "0.1.0"
-source = "git+https://github.com/portpowered/portos-rs?rev=77e9bd005b1b1a412775a2a1e6580574a8247243#77e9bd005b1b1a412775a2a1e6580574a8247243"
+source = "git+https://github.com/portpowered/portos-rs?rev=2595a60657ac3796358b6de67aada931abb9e00c#2595a60657ac3796358b6de67aada931abb9e00c"
 dependencies = [
  "schemars",
  "serde",

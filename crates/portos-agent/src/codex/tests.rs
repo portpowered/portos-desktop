@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use portos_jsonrpc::error_codes;
 use portos_testkit::workspace_bin;
@@ -62,6 +62,43 @@ async fn call_returns_the_sdp_answer_and_close_is_reported() {
     brain.end_call().await;
     let event = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.unwrap();
     assert_eq!(event, Some(BrainEvent::CallClosed));
+    brain.stop().await;
+}
+
+/// Waits until `turns.log` in `home` has the line `line`, or fails after 10 s.
+async fn logged(home: &Path, line: &str) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let log = std::fs::read_to_string(home.join("turns.log")).unwrap_or_default();
+        if log.lines().any(|l| l == line) {
+            return;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "turns.log has no {line:?}: {log:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn hanging_up_stops_a_running_turn() {
+    let home = tempfile::tempdir().unwrap();
+    let (tx, mut rx) = mpsc::channel(8);
+    let brain = std::sync::Arc::new(CodexBrain::start(&fake(), home.path(), tx).await.unwrap());
+    assert_eq!(brain.call("v=0 offer", Voice::Live).await.unwrap(), "v=0 fake-answer");
+    let turn = tokio::spawn({
+        let brain = brain.clone();
+        async move { brain.turn("hold this").await }
+    });
+    logged(home.path(), "hold this").await;
+    // The hang-up does not wait for the turn: it stops it.
+    tokio::time::timeout(Duration::from_secs(10), brain.end_call()).await.unwrap();
+    let e = turn.await.unwrap().unwrap_err();
+    assert_eq!(e.code, error_codes::OUTCOME_UNKNOWN);
+    assert_eq!(reason(&e), Some(TURN_CANCELLED));
+    let event = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.unwrap();
+    assert_eq!(event, Some(BrainEvent::CallClosed));
+    logged(home.path(), "interrupted turn-1").await;
+    // Codex is still there for the next turn.
+    assert_eq!(brain.turn("again").await.unwrap(), "You said: again");
     brain.stop().await;
 }
 

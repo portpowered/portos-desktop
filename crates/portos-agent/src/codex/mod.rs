@@ -14,10 +14,10 @@ pub mod home;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use codex_jsonrpc::{Error, Limits, Message};
+use codex_jsonrpc::{Error, Limits, Message, RemoteError};
 use portos_codex::{
-    CallError, ChildLauncher, ClientError, ClientInfo, CodexChild, CodexEvent, CodexIo, EventKind, RealtimeStart, ThreadStart, TurnError,
-    client,
+    CallError, ChildLauncher, ClientError, ClientInfo, CodexChild, CodexEvent, CodexIo, EventKind, ProcessError, RealtimeStart,
+    ThreadStart, TurnError, client,
 };
 use portos_jsonrpc::{RpcError, error_codes};
 use serde_json::Value;
@@ -61,9 +61,9 @@ pub struct Login {
 
 pub struct CodexBrain {
     cmds: mpsc::Sender<Cmd>,
-    /// Bumped by [`CodexBrain::new_thread`]: a turn still running on the old
-    /// thread is no longer waited for, so it does not hold up the next one.
-    reset: watch::Sender<u64>,
+    /// Bumped by [`CodexBrain::new_thread`] and [`CodexBrain::end_call`]:
+    /// a running turn is interrupted, so neither waits for it.
+    cancel: watch::Sender<u64>,
     child: tokio::sync::Mutex<Option<CodexChild>>,
 }
 
@@ -100,8 +100,10 @@ impl CodexBrain {
         }
         let client = ClientInfo::new("portos_agent", "Port OS agent", env!("CARGO_PKG_VERSION"));
         let launcher = ChildLauncher::new(program, client.clone()).pipe_stderr();
-        // portos-codex keeps the OS error to itself (payload-free diagnostics).
-        let mut child = launcher.spawn(codex_home, &user_home(), &[]).map_err(|_| not_found(program, "it did not start"))?;
+        let mut child = launcher.spawn(codex_home, &user_home(), &[]).map_err(|e| match e {
+            ProcessError::Spawn(e) => not_found(program, &e.text()),
+            _ => not_found(program, "it did not start"),
+        })?;
         let limits =
             Limits { line_bytes: MAX_LINE, pending_requests: 128, notifications: MAX_NOTIFICATIONS, request_timeout: REQUEST_TIMEOUT };
         let mut io = child.take_io(limits).map_err(|_| not_found(program, "no stdio"))?;
@@ -125,10 +127,10 @@ impl CodexBrain {
         });
         client::initialize(&mut io, &client).await.map_err(|e| client_error("initialize", e))?;
         let (cmds, cmds_rx) = mpsc::channel(16);
-        let (reset, _) = watch::channel(0);
-        let owner = Owner { io, forward, reset: reset.clone(), thread: None, cwd: user_home(), alive: true };
+        let (cancel, _) = watch::channel(0);
+        let owner = Owner { io, forward, cancel: cancel.clone(), thread: None, cwd: user_home(), alive: true };
         tokio::spawn(owner.run(cmds_rx));
-        Ok(CodexBrain { cmds, reset, child: tokio::sync::Mutex::new(Some(child)) })
+        Ok(CodexBrain { cmds, cancel, child: tokio::sync::Mutex::new(Some(child)) })
     }
 
     async fn ask<T>(&self, cmd: impl FnOnce(Reply<T>) -> Cmd) -> Result<T, RpcError> {
@@ -147,9 +149,15 @@ impl CodexBrain {
         self.ask(Cmd::Login).await
     }
 
+    /// Interrupts the turn that is running, if any ([`TURN_CANCELLED`]).
+    fn cancel_turn(&self) {
+        self.cancel.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
     /// Forgets the conversation: the next turn or call starts a new thread.
+    /// A turn still running is interrupted.
     pub async fn new_thread(&self) {
-        self.reset.send_modify(|n| *n = n.wrapping_add(1));
+        self.cancel_turn();
         let _ = self.cmds.send(Cmd::NewThread).await;
     }
 
@@ -163,8 +171,10 @@ impl CodexBrain {
         self.ask(|tx| Cmd::Call(offer.to_owned(), voice, tx)).await
     }
 
-    /// Ends the voice call, if one is up.
+    /// Ends the voice call, if one is up. A turn still running is
+    /// interrupted, so the hang-up does not wait for it.
     pub async fn end_call(&self) {
+        self.cancel_turn();
         let (tx, rx) = oneshot::channel();
         if self.cmds.send(Cmd::EndCall(tx)).await.is_ok() {
             let _ = rx.await;
@@ -184,7 +194,7 @@ impl CodexBrain {
 struct Owner {
     io: CodexIo,
     forward: mpsc::UnboundedSender<BrainEvent>,
-    reset: watch::Sender<u64>,
+    cancel: watch::Sender<u64>,
     thread: Option<String>,
     cwd: PathBuf,
     /// Codex's output is still open.
@@ -267,22 +277,15 @@ impl Owner {
     }
 
     async fn turn(&mut self, thread: &str, text: &str) -> Result<String, RpcError> {
-        let mut reset = self.reset.subscribe();
+        let mut cancel = self.cancel.subscribe();
+        let cancelled = async move {
+            let _ = cancel.changed().await;
+        };
         let started = Instant::now();
         let forward = self.forward.clone();
-        let turn = client::run_turn(&mut self.io, thread, text, TURN_TIMEOUT, |io, message| aside(&forward, io, message));
-        tokio::select! {
-            r = turn => r.map_err(|e| turn_error(e, started.elapsed())),
-            // The conversation was reset: Codex finishes the turn on its own,
-            // as it did when each call had its own task, and nobody waits for
-            // it, so the next turn or call is not held up. (Should this
-            // happen before `turn/start` is answered, its id stays admitted.)
-            _ = reset.changed() => Err(typed(
-                error_codes::OUTCOME_UNKNOWN,
-                "CODEX_LOST",
-                "the conversation was reset during the turn; the agent may or may not have acted",
-            )),
-        }
+        client::run_turn_until(&mut self.io, thread, text, TURN_TIMEOUT, cancelled, |io, message| aside(&forward, io, message))
+            .await
+            .map_err(|e| turn_error(e, started.elapsed()))
     }
 
     async fn call(&mut self, thread: &str, offer: &str, voice: Voice) -> Result<String, RpcError> {
@@ -326,13 +329,24 @@ fn brain_event(message: &Message) -> Option<BrainEvent> {
     })
 }
 
+/// The reason a turn stopped by [`CodexBrain::end_call`] or
+/// [`CodexBrain::new_thread`] reports.
+pub const TURN_CANCELLED: &str = "TURN_CANCELLED";
+
+/// Codex answered a request with an error: nothing it asked for was done.
+fn refused(method: &str, e: &RemoteError) -> RpcError {
+    typed(error_codes::UNAVAILABLE, "CODEX_REFUSED", format!("codex refused {method}: {} (error {})", e.message, e.code))
+}
+
 /// A request that failed; nothing it asked for was done.
 fn rpc_error(method: &str, e: Error) -> RpcError {
     match e {
         Error::Disconnected => exited(),
         Error::Deadline => typed(error_codes::TIMEOUT, "CODEX_TIMEOUT", format!("codex did not answer {method} in time")),
-        // portos-jsonrpc keeps only the code of Codex's error, not its message.
-        Error::Remote(code) | Error::RemoteTransient(code) => RpcError::new(code, format!("codex refused {method} (error {code})")),
+        // Only without its body, which `refused` reports.
+        Error::Remote(code) | Error::RemoteTransient(code) => {
+            typed(error_codes::UNAVAILABLE, "CODEX_REFUSED", format!("codex refused {method} (error {code})"))
+        }
         // Each of these closes the connection.
         Error::Malformed | Error::LineTooLong | Error::EventsFull => {
             typed(error_codes::UNAVAILABLE, "CODEX_EXITED", format!("codex app-server connection closed: {e}"))
@@ -344,6 +358,7 @@ fn rpc_error(method: &str, e: Error) -> RpcError {
 fn client_error(method: &str, e: ClientError) -> RpcError {
     match e {
         ClientError::Rpc(e) => rpc_error(method, e),
+        ClientError::Refused(e) => refused(method, &e),
         ClientError::Unexpected => RpcError::new(error_codes::INTERNAL_ERROR, format!("unexpected {method} reply")),
     }
 }
@@ -351,10 +366,16 @@ fn client_error(method: &str, e: ClientError) -> RpcError {
 /// A turn that may have been sent may have acted.
 fn turn_error(e: TurnError, elapsed: Duration) -> RpcError {
     match e {
-        TurnError::NotSent(e) | TurnError::Refused(e) => rpc_error("turn/start", e),
+        TurnError::NotSent(e) => rpc_error("turn/start", e),
+        TurnError::Refused(e) => refused("turn/start", &e),
         TurnError::OutcomeUnknown(Error::Deadline) if elapsed >= TURN_TIMEOUT => {
             typed(error_codes::OUTCOME_UNKNOWN, "TURN_TIMEOUT", "the agent turn did not finish in time")
         }
+        TurnError::OutcomeUnknown(Error::Cancelled) => typed(
+            error_codes::OUTCOME_UNKNOWN,
+            TURN_CANCELLED,
+            "the agent turn was stopped (call ended or conversation reset); it may have acted",
+        ),
         TurnError::OutcomeUnknown(e) => typed(
             error_codes::OUTCOME_UNKNOWN,
             "CODEX_LOST",
@@ -371,7 +392,7 @@ fn call_error(e: CallError) -> RpcError {
     let failed = |why: &str| typed(error_codes::UNAVAILABLE, "CALL_FAILED", if why.is_empty() { "the call was refused" } else { why });
     match e {
         CallError::Rpc(Error::Deadline) => typed(error_codes::TIMEOUT, "CALL_TIMEOUT", "Codex did not answer the call in time"),
-        CallError::Rpc(Error::Remote(code) | Error::RemoteTransient(code)) => failed(&format!("Codex refused the call (error {code})")),
+        CallError::Refused(e) => failed(&e.message),
         CallError::Rpc(e) => rpc_error("thread/realtime/start", e),
         CallError::Failed(why) => failed(why.text()),
         CallError::Closed(why) => failed(why.as_ref().map_or("", |why| why.text())),
