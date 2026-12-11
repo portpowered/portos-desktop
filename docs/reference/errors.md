@@ -28,7 +28,7 @@ Standard JSON-RPC errors carry no `data.type`. Invalid parameters (-32602) exit 
 The instance, helper or device that should handle the request is not running or cannot be reached. Nothing was sent.
 
 - `portos instances list` shows each instance's status. An instance that failed to start is listed with the reason, and `portos doctor` reports missing keys and invalid settings.
-- Reasons: [`SESSION_UNAVAILABLE`](#session_unavailable), [`BRIDGE_UNREACHABLE`](#bridge_unreachable), [`DEVICE_UNREACHABLE`](#device_unreachable), [`CLOUD_UNREACHABLE`](#cloud_unreachable), [`CLOUD_REJECTED`](#cloud_rejected), [`PAIRING_INCOMPLETE`](#pairing_incomplete), [`UPDATE_SOURCE_UNREACHABLE`](#update_source_unreachable), [`DAEMON_STOPPED`](#daemon_stopped), [`CODEX_NOT_FOUND`](#codex_not_found), [`CODEX_EXITED`](#codex_exited), [`CODEX_REFUSED`](#codex_refused), [`CALL_FAILED`](#call_failed), [`AGENT_NOT_READY`](#agent_not_ready), [`AGENT_STOPPED`](#agent_stopped), [`NOT_STARTED`](#not_started), [`AVATAR_SERVER_FAILED`](#avatar_server_failed), [`AVATAR_WINDOW_FAILED`](#avatar_window_failed), [`MICROPHONE_UNAVAILABLE`](#microphone_unavailable), [`NO_AVATAR_PAGE`](#no_avatar_page), [`NO_CAMERA`](#no_camera), and the [tray's](#tray-launcher) [`PORTOS_NOT_FOUND`](#portos_not_found), [`PORTOS_FAILED`](#portos_failed), [`DAEMON_START_FAILED`](#daemon_start_failed), [`DROID_SETUP_FAILED`](#droid_setup_failed) and [`DROID_UNREACHABLE`](#droid_unreachable).
+- Reasons: [`SESSION_UNAVAILABLE`](#session_unavailable), [`BRIDGE_UNREACHABLE`](#bridge_unreachable), [`DEVICE_UNREACHABLE`](#device_unreachable), [`CLOUD_UNREACHABLE`](#cloud_unreachable), [`CLOUD_REJECTED`](#cloud_rejected), [`PAIRING_INCOMPLETE`](#pairing_incomplete), [`UPDATE_SOURCE_UNREACHABLE`](#update_source_unreachable), [`DAEMON_STOPPED`](#daemon_stopped), [`CODEX_NOT_FOUND`](#codex_not_found), [`CODEX_EXITED`](#codex_exited), [`CODEX_REFUSED`](#codex_refused), [`CALL_FAILED`](#call_failed), [`AGENT_NOT_READY`](#agent_not_ready), [`AGENT_STOPPED`](#agent_stopped), [`NOT_STARTED`](#not_started), [`AVATAR_SERVER_FAILED`](#avatar_server_failed), [`AVATAR_WINDOW_FAILED`](#avatar_window_failed), [`MICROPHONE_UNAVAILABLE`](#microphone_unavailable), [`NO_AVATAR_PAGE`](#no_avatar_page), [`NO_CAMERA`](#no_camera), and the [tray's](#tray-launcher) [`PORTOS_NOT_FOUND`](#portos_not_found), [`PORTOS_FAILED`](#portos_failed), [`DAEMON_START_FAILED`](#daemon_start_failed), [`DROID_SETUP_FAILED`](#droid_setup_failed), [`DROID_UNREACHABLE`](#droid_unreachable), [`DROID_NOT_STARTED`](#droid_not_started) and [`AGENT_NOT_INSTALLED`](#agent_not_installed).
 
 ### `OVERLOADED`
 
@@ -72,7 +72,7 @@ Reasons: [`SESSION_EXPIRED`](#session_expired), [`NOT_LINKED`](#not_linked), [`U
 
 `portos.toml`, an instance file, a plugin manifest or the home's `layout.toml` is invalid, or an instance's `[config]` breaks its plugin's schema. Run `portos config validate`, which names each file and problem, or `portos doctor`. The daemon keeps running its last valid configuration until you fix it.
 
-Reasons: the [agent plugin's](#agent-droid) settings and files, such as [`WAKE_MODEL_REQUIRED`](#wake_model_required) and [`VRM_INVALID`](#vrm_invalid), and the tray's [`CAMERA_NOT_SAVED`](#camera_not_saved).
+Reasons: the [agent plugin's](#agent-droid) settings and files, such as [`WAKE_MODEL_REQUIRED`](#wake_model_required) and [`VRM_INVALID`](#vrm_invalid), and the tray's [`CAMERA_NOT_SAVED`](#camera_not_saved) and [`AGENT_NOT_SAVED`](#agent_not_saved).
 
 ### `UNSUPPORTED`
 
@@ -402,6 +402,10 @@ Type `INVALID_CONFIG`. The file is not a glTF 2 binary, or it declares neither t
 
 Type `INVALID_CONFIG`. `voice` is not `live`, `realtime` or `off`.
 
+#### `VOICE_NAME_INVALID`
+
+Type `INVALID_CONFIG`. `voice_name` is not 1 to 32 lowercase ASCII letters.
+
 #### `WAKE_ENGINE_INVALID`
 
 Type `INVALID_CONFIG`. `wake_engine` is not `template`, `tone` or `off`.
@@ -485,6 +489,22 @@ Type `UNAVAILABLE`. The droid did not take `show-avatar` (or `close-avatar`): it
 #### `CAMERA_NOT_SAVED`
 
 Type `INVALID_CONFIG`. The setup page could not save the droid's `camera` setting with `portos instances update agent`. The message has the reason; an agent plugin older than the setting refuses it.
+
+#### `DROID_NOT_STARTED`
+
+Type `UNAVAILABLE`. Port OS started but the droid's instance did not: it is in `backoff`, `stopped` or `disabled`. The tray's window says so with a retry; `portos instances list` and `logs/instances/agent.log` in the home say why.
+
+#### `AGENT_UNKNOWN`
+
+Type `INVALID_PARAMS`. The agents page asked for an agent that is not in the tray's list. Close the window and open Choose agent... again.
+
+#### `AGENT_NOT_INSTALLED`
+
+Type `UNAVAILABLE`. The agent's VRM model is not in this installation (`agents/<id>/model.vrm` beside `portos-tray`). Builds from source have only the droid's face; reinstall Port OS to get the others.
+
+#### `AGENT_NOT_SAVED`
+
+Type `INVALID_CONFIG`. The agents page could not save the droid's `vrm` and `voice_name` with `portos instances update agent`. The message has the reason; an agent plugin older than `voice_name` refuses it.
 
 ### Philips Hue
 

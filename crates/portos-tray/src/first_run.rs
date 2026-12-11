@@ -121,23 +121,33 @@ pub fn camera(home: &Home) -> bool {
 
 /// Sets the droid's `camera` setting, keeping the rest of its `[config]`.
 pub fn set_camera(portos: &dyn Portos, home: &Home, on: bool) -> Result<(), Problem> {
-    let mut config = droid_config(home).ok_or_else(|| Problem {
-        kind: "UNAVAILABLE",
-        reason: "DROID_SETUP_FAILED",
-        message: "the droid is not set up yet".into(),
-    })?;
-    config.insert("camera".into(), Value::Bool(on));
+    update_droid(portos, home, "CAMERA_NOT_SAVED", |config| {
+        config.insert("camera".into(), Value::Bool(on));
+    })
+}
+
+/// Changes the droid's `[config]` with `change` and saves it with
+/// `portos instances update agent --config`, which restarts the droid with
+/// it. A refusal is an `INVALID_CONFIG` problem with `reason`
+/// (`CAMERA_NOT_SAVED`, `AGENT_NOT_SAVED`).
+pub fn update_droid(
+    portos: &dyn Portos,
+    home: &Home,
+    reason: &'static str,
+    change: impl FnOnce(&mut serde_json::Map<String, Value>),
+) -> Result<(), Problem> {
+    let mut config = droid_config(home).ok_or_else(|| Problem::new("UNAVAILABLE", "DROID_SETUP_FAILED", "the droid is not set up yet"))?;
+    change(&mut config);
     let json = Value::Object(config).to_string();
-    let o = portos.run(&["--json", "instances", "update", INSTANCE, "--config", &json]).map_err(|e| Problem {
-        kind: "UNAVAILABLE",
-        reason: "PORTOS_FAILED",
-        message: format!("cannot run portos: {e}"),
-    })?;
+    let o = portos
+        .run(&["--json", "instances", "update", INSTANCE, "--config", &json])
+        .map_err(|e| Problem::new("UNAVAILABLE", "PORTOS_FAILED", format!("cannot run portos: {e}")))?;
     if o.code == 0 {
         return Ok(());
     }
     let detail = if o.stderr.trim().is_empty() { o.stdout.trim() } else { o.stderr.trim() };
-    Err(Problem { kind: "INVALID_CONFIG", reason: "CAMERA_NOT_SAVED", message: format!("the camera setting was not saved: {detail}") })
+    let what = if reason == "CAMERA_NOT_SAVED" { "the camera setting" } else { "the agent" };
+    Err(Problem::new("INVALID_CONFIG", reason, format!("{what} was not saved: {detail}")))
 }
 
 /// Everything the setup page shows.

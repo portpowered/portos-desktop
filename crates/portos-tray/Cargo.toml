@@ -17,12 +17,18 @@ portos-config.workspace = true
 # Only for the per-home, user-only IPC endpoint a second launch finds the
 # first through (`ipc::tray_endpoint`, `listen`, `dial`).
 portos-runtime.workspace = true
+# The agents list (assets/agents/agents.json).
+serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 toml.workspace = true
 
 [dev-dependencies]
+# tests/setup_page.rs: the page in a headless browser against a real
+# droid, with a tiny VRM (`portos_agent::vrm::sample`). Workspace crates.
+portos-agent.workspace = true
+portos-testkit.workspace = true
 tempfile.workspace = true
 
 [target.'cfg(windows)'.dependencies]

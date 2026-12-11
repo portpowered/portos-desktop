@@ -1,0 +1,197 @@
+//! The setup page: its files, the state the tray pushes to it
+//! (`window.portosSetup(state)`) and the commands it posts back
+//! (`window.ipc.postMessage`). The tray serves it in its window; the tests
+//! serve it to a headless browser.
+//!
+//! The page has three views, picked by its URL's `view`:
+//!
+//! - `setup` (the first start, and Setup... in the menu): Port OS starting,
+//!   then the agents, Codex, the camera and done.
+//! - `agents` (Choose agent... in the menu): Port OS starting if it is,
+//!   then the agents.
+//! - `boot` (Open droid before Port OS is up, or a failed start): Port OS
+//!   starting, or why it did not, with a retry.
+
+use std::borrow::Cow;
+use std::time::Duration;
+
+use portos_config::Home;
+use serde_json::{Value, json};
+
+use crate::agents::Agents;
+use crate::first_run;
+use crate::portos::{self, Portos, Problem, Report, Stage};
+
+/// The page and the files it loads, built in.
+const FILES: &[(&str, &str, &[u8])] = &[
+    ("/setup.html", "text/html; charset=utf-8", include_bytes!("../assets/setup.html")),
+    ("/setup.js", "text/javascript", include_bytes!("../assets/setup.js")),
+    ("/tokens.css", "text/css", include_bytes!("../../../assets/brand/tokens.css")),
+    ("/fonts.css", "text/css", include_bytes!("../../../assets/brand/fonts.css")),
+    ("/manrope.woff2", "font/woff2", include_bytes!("../../../assets/brand/manrope.woff2")),
+    ("/portos.svg", "image/svg+xml", include_bytes!("../../../assets/brand/portos.svg")),
+    // The droid's VRM runtime, to show each agent as the droid will.
+    ("/vrm.js", "text/javascript", include_bytes!("../../portos-agent/assets/vrm.js")),
+];
+
+/// One file for the page.
+#[derive(Debug)]
+pub struct File {
+    pub status: u16,
+    pub kind: &'static str,
+    pub body: Cow<'static, [u8]>,
+}
+
+/// The file at `path` (the URL's path): the page's own, or an agent's
+/// recording or model (see [`Agents::serve`]). 404 for anything else.
+#[must_use]
+pub fn serve(path: &str, agents: &Agents) -> File {
+    let path = if path == "/" { "/setup.html" } else { path };
+    if let Some((_, kind, body)) = FILES.iter().find(|(p, _, _)| *p == path) {
+        return File { status: 200, kind, body: Cow::Borrowed(*body) };
+    }
+    if let Some((kind, body)) = path.strip_prefix("/agents/").and_then(|p| agents.serve(p)) {
+        return File { status: 200, kind, body };
+    }
+    File { status: 404, kind: "text/plain", body: Cow::Borrowed(b"not found") }
+}
+
+/// What the page asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    /// The page state again.
+    Refresh,
+    /// Start Port OS again after it failed.
+    Retry,
+    Camera(bool),
+    /// Make this agent the droid, then show the droid.
+    Choose(String),
+    OpenDroid,
+    OpenUrl(String),
+    /// Close the window: the setup is done.
+    Done,
+}
+
+impl Command {
+    /// The command in a message from the page, if it is one.
+    #[must_use]
+    pub fn parse(body: &str) -> Option<Self> {
+        let msg = serde_json::from_str::<Value>(body).ok()?;
+        let text = |key: &str| msg[key].as_str().map(str::to_owned);
+        Some(match msg["cmd"].as_str()? {
+            "refresh" => Self::Refresh,
+            "retry" => Self::Retry,
+            "camera" => Self::Camera(msg["on"] == true),
+            "choose" => Self::Choose(text("agent")?),
+            "open-droid" => Self::OpenDroid,
+            "open-url" => Self::OpenUrl(text("url")?),
+            "done" => Self::Done,
+            _ => return None,
+        })
+    }
+}
+
+/// The page state while Port OS starts: `{boot: {stage}}`, where `stage`
+/// is `daemon` or `droid`.
+#[must_use]
+pub fn starting(stage: Stage) -> Value {
+    json!({"boot": {"stage": stage.as_str()}})
+}
+
+/// The page state once the start has finished: `{boot: {stage: "ready"}}`,
+/// or `{boot: {stage: "failed", reason, message}}` with the start's typed
+/// problem. A droid the daemon could not start (`backoff`, `stopped` or
+/// `disabled`) is a failure too (`DROID_NOT_STARTED`).
+#[must_use]
+pub fn started(report: &Report) -> Value {
+    if let Some(p) = &report.problem {
+        return json!({"boot": {"stage": "failed", "reason": p.reason, "message": p.message}});
+    }
+    match report.droid_status.as_deref() {
+        Some(status @ ("backoff" | "stopped" | "disabled")) => {
+            let why = report.droid_error.as_deref().map_or_else(|| format!("its status is {status}"), str::to_owned);
+            json!({"boot": {"stage": "failed", "reason": "DROID_NOT_STARTED", "message": format!("The droid did not start: {why}")}})
+        }
+        _ => json!({"boot": {"stage": "ready"}}),
+    }
+}
+
+/// Everything the page shows once Port OS runs: Codex, the camera and the
+/// agents.
+#[must_use]
+pub fn state(portos: &dyn Portos, home: &Home, agents: &Agents) -> Value {
+    let mut state = first_run::page_state(portos, home);
+    state["agents"] = agents.page_state(home);
+    state
+}
+
+/// [`Command::Choose`]: makes `id` the droid, shows the droid once it has
+/// restarted with it, and returns the page's new agents state: `chosen`,
+/// or `error` with what went wrong.
+#[must_use]
+pub fn choose(portos: &dyn Portos, home: &Home, agents: &Agents, id: &str, poll: Duration) -> Value {
+    let result = agents.choose(portos, home, id).map(|a| a.name.clone()).and_then(|name| {
+        portos::show_droid_when_up(portos, poll)
+            .map_err(|p| Problem { message: format!("{name} is your agent now, but the droid did not open: {}", p.message), ..p })
+    });
+    let mut state = agents.page_state(home);
+    match result {
+        Ok(()) => state["chosen"] = json!(id),
+        Err(p) => state["error"] = json!({"reason": p.reason, "message": p.message}),
+    }
+    json!({"agents": state})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_page_and_its_files_are_served() {
+        let agents = Agents::new(None);
+        for path in ["/", "/setup.html", "/setup.js", "/vrm.js", "/tokens.css", "/agents/droid/line-1.webm"] {
+            let file = serve(path, &agents);
+            assert_eq!(file.status, 200, "{path}");
+            assert!(!file.body.is_empty(), "{path}");
+        }
+        assert_eq!(serve("/agents/vita/model.vrm", &agents).status, 404, "no models in a development build");
+        assert_eq!(serve("/../Cargo.toml", &agents).status, 404);
+        let html = String::from_utf8_lossy(&serve("/", &agents).body).into_owned();
+        assert!(html.contains("Content-Security-Policy"));
+    }
+
+    #[test]
+    fn page_commands() {
+        assert_eq!(Command::parse(r#"{"cmd":"choose","agent":"vita"}"#), Some(Command::Choose("vita".into())));
+        assert_eq!(Command::parse(r#"{"cmd":"camera","on":true}"#), Some(Command::Camera(true)));
+        assert_eq!(Command::parse(r#"{"cmd":"camera"}"#), Some(Command::Camera(false)));
+        assert_eq!(Command::parse(r#"{"cmd":"retry"}"#), Some(Command::Retry));
+        assert_eq!(Command::parse(r#"{"cmd":"choose"}"#), None);
+        assert_eq!(Command::parse(r#"{"cmd":"format-disk"}"#), None);
+        assert_eq!(Command::parse("not json"), None);
+    }
+
+    #[test]
+    fn the_boot_screen_follows_the_start() {
+        assert_eq!(starting(Stage::Daemon), json!({"boot": {"stage": "daemon"}}));
+        assert_eq!(starting(Stage::Droid), json!({"boot": {"stage": "droid"}}));
+        let ok = Report { daemon: Some("started"), droid: Some("existing"), droid_status: Some("ready".into()), ..Report::default() };
+        assert_eq!(started(&ok), json!({"boot": {"stage": "ready"}}));
+        // Codex missing leaves the droid degraded: the setup page says what to do.
+        let degraded = Report { droid_status: Some("degraded".into()), ..ok.clone() };
+        assert_eq!(started(&degraded)["boot"]["stage"], "ready");
+
+        let timeout = Report {
+            problem: Some(Problem::new("TIMEOUT", "DAEMON_TIMEOUT", "the daemon did not answer within 30 seconds")),
+            ..Report::default()
+        };
+        let v = started(&timeout);
+        assert_eq!((&v["boot"]["stage"], &v["boot"]["reason"]), (&json!("failed"), &json!("DAEMON_TIMEOUT")));
+        assert_eq!(v["boot"]["message"], "the daemon did not answer within 30 seconds");
+
+        let backoff = Report { droid_status: Some("backoff".into()), droid_error: Some("Codex exited".into()), ..ok };
+        let v = started(&backoff);
+        assert_eq!((&v["boot"]["stage"], &v["boot"]["reason"]), (&json!("failed"), &json!("DROID_NOT_STARTED")));
+        assert_eq!(v["boot"]["message"], "The droid did not start: Codex exited");
+    }
+}

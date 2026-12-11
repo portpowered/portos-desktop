@@ -28,7 +28,15 @@ Layout (one top-level directory, named like the archive):
         config.schema.json           the worker looks for it
         bin/portos-agent-worker[.exe]
         bin/portos-avatar[.exe]
+    agents/                          Windows and macOS: the agents' VRM models
+        NOTICE.md                    for the tray's Choose agent... (their
+        <id>/model.vrm               licences in NOTICE.md), from
+                                     assets/agents in Git LFS
     README.md, LICENSE*              from the repository root
+
+The models must be the real files (``git lfs pull``), each matching the
+size and SHA-256 in ``assets/agents/agents.json``; ``--agents DIR`` takes
+them, and that catalog, from another directory (the tests' fixtures).
 
     python scripts/package.py --verify dist
 
@@ -43,6 +51,7 @@ import argparse
 import gzip
 import hashlib
 import io
+import json
 import os
 import platform
 import subprocess
@@ -55,6 +64,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 EXE = ".exe" if os.name == "nt" else ""
 PLATFORMS = ("windows-x64", "macos-arm64", "macos-x64", "linux-amd64", "linux-arm64")
+AGENTS = REPO / "assets" / "agents"
+LFS_POINTER = b"version https://git-lfs.github.com/spec/"
 
 
 def host_platform() -> str:
@@ -102,7 +113,43 @@ def plugin_files(platform_name: str, build: Path, exe: str):
     return files
 
 
-def contents(build: Path):
+def agent_models(agents: Path = AGENTS):
+    """(id, model) for each agent in `agents`/agents.json with a model; the
+    droid's own face has none."""
+    catalog = json.loads((agents / "agents.json").read_text(encoding="utf-8"))
+    return [(a["id"], a["model"]) for a in catalog["agents"] if a.get("model")]
+
+
+def agent_files(platform_name: str, agents: Path = AGENTS):
+    """(path, source file, executable) for the agents' models and their
+    notices, under `agents/`, beside the tray, which a release for
+    `platform_name` has on Windows and macOS only. The archive and the MSI
+    lay them out this way; the tray finds them there."""
+    if not platform_name.startswith(("windows-", "macos-")):
+        return []
+    files = [("agents/NOTICE.md", agents / "NOTICE.md", False)]
+    files += [(f"agents/{agent}/model.vrm", agents / agent / model["file"], False) for agent, model in agent_models(agents)]
+    return files
+
+
+def agent_problems(agents: Path = AGENTS) -> list:
+    """Why the models in `agents` cannot ship: missing, a Git LFS pointer
+    rather than the file, or not the size and SHA-256 agents.json names."""
+    problems = []
+    for agent, model in agent_models(agents):
+        path = agents / agent / model["file"]
+        if not path.is_file():
+            problems.append(f"{path} is missing")
+            continue
+        data = path.read_bytes()
+        if data.startswith(LFS_POINTER):
+            problems.append(f"{path} is a Git LFS pointer; run `git lfs pull` first")
+        elif len(data) != model["bytes"] or hashlib.sha256(data).hexdigest() != model["sha256"]:
+            problems.append(f"{path} is not the model agents.json names (size or SHA-256 differ)")
+    return problems
+
+
+def contents(build: Path, agents: Path = AGENTS):
     """(archive path, source file, executable) for every file, sorted."""
     files = [
         (f"portos{EXE}", build / f"portos{EXE}", True),
@@ -112,6 +159,7 @@ def contents(build: Path):
     if host_platform().startswith(("windows-", "macos-")):
         # The tray launcher: starts the daemon and opens the droid.
         files.append((f"portos-tray{EXE}", build / f"portos-tray{EXE}", True))
+    files += agent_files(host_platform(), agents)
     files += [(p.name, p, False) for p in sorted(REPO.glob("LICENSE*")) if p.is_file()]
     if EXE:
         # Runs the daemon from the Windows logon task without a console.
@@ -191,6 +239,7 @@ def main(argv=None) -> int:
     parser.add_argument("--out", type=Path, default=REPO / "dist", help="output directory (default dist)")
     parser.add_argument("--platform", default=None, help=f"archive platform name (default this host; one of {', '.join(PLATFORMS)})")
     parser.add_argument("--verify", type=Path, metavar="DIR", help="only check DIR's archives against its SHA256SUMS; exit 1 on any problem")
+    parser.add_argument("--agents", type=Path, default=AGENTS, help="the agents' catalog and models (default assets/agents)")
     args = parser.parse_args(argv)
 
     if args.verify is not None:
@@ -210,11 +259,17 @@ def main(argv=None) -> int:
         print(f"package: cannot package {name} on {host_platform()}; build and package on that system", file=sys.stderr)
         return 2
     build = args.target_dir / args.profile
-    files = contents(build)
+    files = contents(build, args.agents)
     missing = [str(source) for _, source, _ in files if not source.is_file()]
     if missing:
         print(f"package: missing {', '.join(missing)}; run `cargo build --workspace{' --release' if args.profile == 'release' else ''}` first", file=sys.stderr)
         return 1
+    if agent_files(name, args.agents):
+        problems = agent_problems(args.agents)
+        for problem in problems:
+            print(f"package: {problem}", file=sys.stderr)
+        if problems:
+            return 1
     version = subprocess.run([str(build / f"portos{EXE}"), "--version"], capture_output=True, text=True, check=True).stdout.split()[-1]
     root = f"portos-{version}-{name}"
     mtime = float(os.environ.get("SOURCE_DATE_EPOCH", 315532800))

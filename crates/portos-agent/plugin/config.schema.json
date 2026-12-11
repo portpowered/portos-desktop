@@ -7,6 +7,7 @@
     "portos_path": {"type": "string"},
     "model": {"type": "string"},
     "voice": {"type": "string", "enum": ["live", "realtime", "off"]},
+    "voice_name": {"type": "string", "minLength": 1, "maxLength": 32, "pattern": "^[a-z]+$"},
     "wake_engine": {"type": "string", "enum": ["template", "tone", "off"]},
     "wake_model": {"type": "string"},
     "wake_threshold": {"type": "number", "minimum": 0, "maximum": 1},

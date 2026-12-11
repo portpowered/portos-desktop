@@ -85,6 +85,20 @@ Until then, release builds cannot update themselves (`portos update` trusts only
 - Archive `evidence.json` with the release.
 - Announce it, and update the support runbook for any new failure modes.
 
+## The agents' models and voice samples
+
+The tray's Choose agent… lists the agents in `assets/agents/agents.json`. Each agent with a model has `assets/agents/<id>/model.vrm`, in Git LFS (run `git lfs pull` before packaging; only the release workflow's Windows and macOS package jobs fetch LFS files). `scripts/package.py` and `package_msi.py` refuse a model that is an LFS pointer or not the size and SHA-256 the catalog names. Licences and sources are in `assets/agents/NOTICE.md`, which ships beside the models.
+
+Every agent has three sample lines, recorded once in its voice and committed as `assets/agents/<id>/line-<n>.webm` (Opus, mono, about 10 KB each); the tray builds them in. When the lines or the voices change, record them again with
+
+```sh
+node scripts/voice_samples.mjs [--only <id>]
+```
+
+It needs Node 22, Codex signed in to ChatGPT, Chrome or Edge, and ffmpeg. It talks to OpenAI through Codex, using a copy of your Codex sign-in in a temporary Codex home that it deletes at the end, and checks each recording against the call's transcript. Commit the clips with the catalog change.
+
+Adding an agent: its entry in `agents.json` (with the model's size and SHA-256), its model and clips, its clips in `CLIPS` in `crates/portos-tray/src/agents.rs`, a folder and a component in `packaging/windows/portos.wxs`, and a row in `NOTICE.md`.
+
 ## Rolling back
 
 Archive installs go back with `portos update --rollback` (see the [upgrade guide](../guides/upgrade.md)). A bad release is withdrawn by re-promoting the previous stable files, never by rebuilding them; see the [release plan](../release-plan.md#8-rollback-and-incident-response). Neither re-enables remote control or widens permissions.

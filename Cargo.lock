@@ -3367,9 +3367,12 @@ name = "portos-tray"
 version = "0.4.0"
 dependencies = [
  "png",
+ "portos-agent",
  "portos-config",
  "portos-ipc-security",
  "portos-runtime",
+ "portos-testkit",
+ "serde",
  "serde_json",
  "tao",
  "tempfile",

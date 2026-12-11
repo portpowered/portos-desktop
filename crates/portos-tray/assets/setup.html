@@ -3,8 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self'">
-<title>Set up Port OS</title>
+<!-- blob: and data: are the VRM runtime's textures, made from the model. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' blob: data:; connect-src 'self' blob: data:; media-src 'self'">
+<title>Port OS</title>
 <link rel="stylesheet" href="fonts.css">
 <link rel="stylesheet" href="tokens.css">
 <style>
@@ -27,12 +28,10 @@
   h1 { font-size: 20px; font-weight: 700; margin: 0; letter-spacing: -0.01em; }
   .sub { color: var(--color-muted-foreground); margin: 0; font-size: 13px; }
   ol.steps { list-style: none; margin: 0; padding: 0; display: flex; gap: var(--space-2); }
-  ol.steps li {
-    flex: 1; height: 4px; border-radius: var(--radius-pill); background: var(--color-muted);
-  }
+  ol.steps li { flex: 1; height: 4px; border-radius: var(--radius-pill); background: var(--color-muted); }
   ol.steps li.on { background: var(--portos-brand-gold); }
   section {
-    flex: 1; display: none; flex-direction: column; gap: var(--space-4);
+    flex: 1; min-height: 0; display: none; flex-direction: column; gap: var(--space-4);
     background: var(--color-card); border: 1px solid var(--color-border);
     border-radius: var(--radius-2xl); padding: var(--space-6);
   }
@@ -54,8 +53,11 @@
     padding: var(--space-2) var(--space-4); border: 1px solid var(--color-border);
     background: var(--color-background); color: var(--color-foreground);
   }
+  button:disabled { opacity: var(--portos-action-disabled-opacity, 0.5); cursor: default; }
   button.primary { background: var(--color-primary); color: var(--color-primary-foreground); border-color: var(--color-primary); }
-  button:focus-visible, input:focus-visible + .track { outline: 2px solid var(--portos-brand-gold); outline-offset: 2px; }
+  button:focus-visible, input:focus-visible + .track, .carousel:focus-visible {
+    outline: 2px solid var(--portos-brand-gold); outline-offset: 2px;
+  }
   .toggle { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); cursor: pointer; }
   .toggle input { position: absolute; opacity: 0; }
   .track {
@@ -71,21 +73,147 @@
   .note { color: var(--color-muted-foreground); font-size: 13px; margin: 0; }
   .error { color: var(--color-destructive); font-size: 13px; margin: 0; min-height: 1em; }
   footer { display: flex; justify-content: space-between; align-items: center; }
+  footer #next { margin-left: auto; }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   [hidden] { display: none !important; }
+
+  /* ---- Boot: Port OS starting --------------------------------------- */
+  #view-boot { align-items: center; justify-content: center; text-align: center; gap: var(--space-6); }
+  .boot-mark { position: relative; width: 96px; height: 96px; display: grid; place-items: center; }
+  .boot-mark img { width: 64px; height: 64px; position: relative; }
+  .boot-mark::before {
+    content: ""; position: absolute; inset: 0; border-radius: 50%;
+    background: radial-gradient(circle, color-mix(in srgb, var(--portos-brand-gold) 35%, transparent) 0%, transparent 70%);
+    animation: breathe 2.8s ease-in-out infinite;
+  }
+  body.failed .boot-mark::before { animation: none; opacity: 0.25; }
+  @keyframes breathe { 0%, 100% { transform: scale(0.85); opacity: 0.5; } 50% { transform: scale(1.1); opacity: 1; } }
+  ol.boot-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-3); text-align: left; min-width: 240px; }
+  ol.boot-steps li { display: flex; align-items: center; gap: var(--space-3); color: var(--color-muted-foreground); }
+  ol.boot-steps li .mark-step {
+    flex: none; width: 18px; height: 18px; border-radius: 50%; border: 2px solid var(--color-border);
+    display: grid; place-items: center; font-size: 11px; font-weight: 800; line-height: 1;
+  }
+  ol.boot-steps li.active { color: var(--color-foreground); font-weight: 600; }
+  ol.boot-steps li.active .mark-step { border-color: var(--portos-brand-gold); border-right-color: transparent; animation: spin 1s linear infinite; }
+  ol.boot-steps li.done { color: var(--color-foreground); }
+  ol.boot-steps li.done .mark-step { border-color: var(--color-success); background: var(--color-success); color: var(--color-background); }
+  ol.boot-steps li.done .mark-step::after { content: "\2713"; }
+  ol.boot-steps li.failed { color: var(--color-destructive); font-weight: 600; }
+  ol.boot-steps li.failed .mark-step { border-color: var(--color-destructive); background: var(--color-destructive); color: var(--color-background); }
+  ol.boot-steps li.failed .mark-step::after { content: "!"; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .boot-error {
+    width: 100%; text-align: left; display: flex; flex-direction: column; gap: var(--space-2);
+    border: 1px solid var(--color-destructive); border-radius: var(--radius); padding: var(--space-4);
+  }
+  .boot-error p { margin: 0; user-select: text; }
+  .boot-error code { font-family: var(--font-mono); font-size: 12px; }
+
+  /* ---- Agents: the carousel ------------------------------------------ */
+  #view-agents { padding: var(--space-4) var(--space-5); gap: var(--space-3); overflow-y: auto; }
+  .carousel { position: relative; display: flex; align-items: center; gap: var(--space-2); border-radius: var(--radius-xl); }
+  .stage {
+    position: relative; flex: 1; height: 210px; overflow: hidden; border-radius: var(--radius-xl);
+    background: radial-gradient(ellipse at 50% 85%, color-mix(in srgb, var(--portos-brand-gold) 22%, var(--color-muted)) 0%, var(--color-muted) 70%);
+  }
+  /* Narrower than the VRM runtime's wide framing (1.25:1 and wider puts the
+     character to one side, for the droid's captions): centred here. */
+  .stage .view { position: absolute; top: 0; bottom: 0; left: 50%; transform: translateX(-50%); aspect-ratio: 6 / 5; }
+  .stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .nav { flex: none; width: 36px; height: 36px; padding: 0; font-size: 20px; line-height: 1; display: grid; place-items: center; }
+  .loading, .monogram, .face { position: absolute; inset: 0; display: grid; place-items: center; }
+  .loading { color: var(--color-muted-foreground); font-size: 13px; }
+  .monogram span {
+    width: 120px; height: 120px; border-radius: 50%; display: grid; place-items: center;
+    background: var(--portos-brand-ink); color: var(--portos-brand-gold); font-size: 56px; font-weight: 800;
+  }
+  /* The droid's own face: two eyes on a dark screen, as on the droid. */
+  .face { --level: 0; }
+  .face .screen {
+    width: 190px; height: 130px; border-radius: 36px; background: #0b0b0d; box-shadow: 0 10px 30px rgb(0 0 0 / 0.3);
+    display: flex; align-items: center; justify-content: center; gap: 34px;
+  }
+  .face .eye {
+    width: 26px; height: calc(46px - var(--level) * 22px); border-radius: 14px; background: var(--portos-brand-gold);
+    box-shadow: 0 0 18px color-mix(in srgb, var(--portos-brand-gold) 70%, transparent);
+    transition: height 0.06s linear; animation: blink 5s infinite;
+  }
+  @keyframes blink { 0%, 95%, 100% { transform: scaleY(1); } 97% { transform: scaleY(0.1); } }
+  .agent-head { display: flex; align-items: center; gap: var(--space-2); }
+  .agent-head .dots { margin-left: auto; }
+  .agent-head h3 { margin: 0; font-size: 18px; font-weight: 800; }
+  .badge { font-size: 11px; font-weight: 700; padding: 1px 8px; border-radius: var(--radius-pill); background: var(--color-muted); color: var(--color-muted-foreground); }
+  .about { margin: 0; color: var(--color-muted-foreground); font-size: 13px; }
+  .dots { display: flex; gap: var(--space-2); }
+  .dots button { width: 10px; height: 10px; padding: 0; border-radius: 50%; background: var(--color-muted); border: 1px solid var(--color-border); }
+  .dots button[aria-selected="true"] { background: var(--portos-brand-gold); border-color: var(--portos-brand-gold); }
+  ul.lines { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+  ul.lines button {
+    width: 100%; display: flex; align-items: center; gap: var(--space-3); text-align: left; font-weight: 500;
+    border-radius: var(--radius); padding: 6px var(--space-3); font-size: 13px;
+  }
+  ul.lines button .icon {
+    flex: none; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center;
+    background: var(--portos-brand-gold); color: var(--portos-brand-ink); font-size: 11px;
+  }
+  ul.lines button[aria-pressed="true"] { border-color: var(--portos-brand-gold); }
+  .voice { font-size: 12px; color: var(--color-muted-foreground); margin: 0 0 calc(-1 * var(--space-1)); }
+  .error:empty { display: none; }
+
+  @media (prefers-reduced-motion: reduce) {
+    .boot-mark::before, ol.boot-steps li.active .mark-step, .face .eye { animation: none; }
+  }
 </style>
 </head>
 <body>
 <header>
   <img class="mark" src="portos.svg" alt="">
   <div>
-    <h1>Set up Port OS</h1>
-    <p class="sub">The droid answers when you talk to it, and when your agents finish.</p>
+    <h1 id="title">Set up Port OS</h1>
+    <p class="sub" id="subtitle">The droid answers when you talk to it, and when your agents finish.</p>
   </div>
 </header>
-<ol class="steps" aria-hidden="true"><li></li><li></li><li></li></ol>
+<ol class="steps" id="progress" aria-hidden="true"><li></li><li></li><li></li><li></li></ol>
 
-<section id="step-codex" aria-labelledby="h-codex">
-  <h2 id="h-codex">1. Codex</h2>
+<section id="view-boot" aria-labelledby="h-boot">
+  <div class="boot-mark" aria-hidden="true"><img src="portos.svg" alt=""></div>
+  <h2 id="h-boot">Starting Port OS</h2>
+  <ol class="boot-steps" id="boot-steps" aria-live="polite">
+    <li data-stage="daemon"><span class="mark-step" aria-hidden="true"></span><span>Starting Port OS</span></li>
+    <li data-stage="droid"><span class="mark-step" aria-hidden="true"></span><span>Setting up your agent</span></li>
+    <li data-stage="ready"><span class="mark-step" aria-hidden="true"></span><span>Ready</span></li>
+  </ol>
+  <div class="boot-error" id="boot-error" role="alert" hidden>
+    <p id="boot-message"></p>
+    <p class="note">Code <code id="boot-reason"></code>. The details are in <code>logs\daemon.log</code> in the Port OS home, and <code>portos doctor</code> checks the rest.</p>
+    <div class="row"><button class="primary" id="boot-retry">Try again</button></div>
+  </div>
+</section>
+
+<section id="view-agents" aria-labelledby="h-agents">
+  <h2 id="h-agents">Choose your agent</h2>
+  <div class="carousel" id="carousel" role="region" aria-roledescription="carousel" aria-label="Agents" tabindex="0">
+    <button class="nav" id="prev" aria-label="Previous agent">&#8249;</button>
+    <div class="stage" id="stage" aria-hidden="true"></div>
+    <button class="nav" id="next-agent" aria-label="Next agent">&#8250;</button>
+  </div>
+  <div id="slide" role="group" aria-roledescription="slide">
+    <div class="agent-head">
+      <h3 id="agent-name"></h3><span class="badge" id="agent-current" hidden>Your agent</span>
+      <div class="dots" id="dots" role="tablist" aria-label="Agents"></div>
+    </div>
+    <p class="about" id="agent-about"></p>
+  </div>
+  <p class="voice" id="agent-voice"></p>
+  <ul class="lines" id="lines"></ul>
+  <p class="error" id="agents-error" role="alert"></p>
+  <p class="sr-only" id="agents-live" aria-live="polite"></p>
+  <audio id="player" preload="auto"></audio>
+</section>
+
+<section id="view-codex" aria-labelledby="h-codex">
+  <h2 id="h-codex">Codex</h2>
   <p class="note">The droid thinks with Codex, signed in with your ChatGPT account.</p>
   <div class="status"><span class="dot wait" id="codex-dot"></span><span id="codex-message">Checking Codex...</span></div>
   <div id="codex-login" hidden>
@@ -100,8 +228,8 @@
   </div>
 </section>
 
-<section id="step-devices" aria-labelledby="h-devices">
-  <h2 id="h-devices">2. Microphone and camera</h2>
+<section id="view-devices" aria-labelledby="h-devices">
+  <h2 id="h-devices">Microphone and camera</h2>
   <p class="note">The droid listens through your microphone while you talk to it. Your system asks the first time.</p>
   <label class="toggle">
     <span>Let the droid see through your camera</span>
@@ -112,57 +240,17 @@
   <p class="error" id="camera-error" role="status"></p>
 </section>
 
-<section id="step-done" aria-labelledby="h-done">
-  <h2 id="h-done">3. Done</h2>
-  <p>Port OS runs in the background. Click its icon to open the droid; its menu has Setup..., Start at sign-in and Quit.</p>
+<section id="view-done" aria-labelledby="h-done">
+  <h2 id="h-done">Done</h2>
+  <p>Port OS runs in the background. Click its icon to open the droid; its menu has Choose agent..., Setup..., Start at sign-in and Quit.</p>
   <p class="note">Quit closes the icon and the droid's window. Port OS itself keeps running for your other agents.</p>
 </section>
 
-<footer>
+<footer id="footer">
   <button id="back">Back</button>
   <button class="primary" id="next">Next</button>
 </footer>
 
-<script>
-  "use strict";
-  const steps = ["step-codex", "step-devices", "step-done"];
-  let step = 0;
-  let login = null;
-  const $ = (id) => document.getElementById(id);
-  const send = (msg) => window.ipc.postMessage(JSON.stringify(msg));
-
-  function show(n) {
-    step = Math.max(0, Math.min(steps.length - 1, n));
-    steps.forEach((id, i) => $(id).classList.toggle("on", i === step));
-    document.querySelectorAll("ol.steps li").forEach((li, i) => li.classList.toggle("on", i <= step));
-    $("back").hidden = step === 0;
-    $("next").textContent = step === steps.length - 1 ? "Finish" : "Next";
-  }
-
-  // Called by the tray with what it found (see first_run.rs, page_state).
-  window.portosSetup = (state) => {
-    if (state.codex) {
-      const c = state.codex;
-      const dot = { "signed-in": "ok", missing: "bad", error: "bad" }[c.state] || "wait";
-      $("codex-dot").className = "dot " + dot;
-      $("codex-message").textContent = c.message;
-      login = c.login;
-      $("codex-login").hidden = !login;
-      if (login) $("codex-code").textContent = login.code;
-    }
-    if (typeof state.camera === "boolean") $("camera").checked = state.camera;
-    if (typeof state.droid === "boolean") $("camera").disabled = !state.droid;
-    if ("cameraError" in state) $("camera-error").textContent = state.cameraError || "";
-  };
-
-  $("codex-refresh").onclick = () => { $("codex-message").textContent = "Checking Codex..."; send({ cmd: "refresh" }); };
-  $("codex-droid").onclick = () => send({ cmd: "open-droid" });
-  $("codex-link").onclick = () => login && send({ cmd: "open-url", url: login.url });
-  $("camera").onchange = (e) => { $("camera-error").textContent = ""; send({ cmd: "camera", on: e.target.checked }); };
-  $("back").onclick = () => show(step - 1);
-  $("next").onclick = () => (step === steps.length - 1 ? send({ cmd: "done" }) : show(step + 1));
-  show(0);
-  send({ cmd: "refresh" });
-</script>
+<script src="setup.js"></script>
 </body>
 </html>

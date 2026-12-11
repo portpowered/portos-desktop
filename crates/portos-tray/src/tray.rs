@@ -1,6 +1,11 @@
-//! The tray itself (Windows and macOS): the icon, its menu and the setup
-//! window, on one tao event loop. Everything that runs `portos` runs on a
-//! worker thread and reports back as an event, so the menu never waits.
+//! The tray itself (Windows and macOS): the icon, its menu and its window
+//! (the setup page, [`portos_tray::page`]), on one tao event loop.
+//! Everything that runs `portos` runs on a worker thread and reports back
+//! as an event, so the menu never waits.
+//!
+//! The window shows Port OS starting on the first start, when the droid is
+//! asked for before Port OS is up, and when the start fails (with why, and
+//! a retry); then the setup steps or the agents.
 
 use std::borrow::Cow;
 use std::io::Write as _;
@@ -19,10 +24,13 @@ use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, 
 use wry::http::{Request, Response};
 use wry::{WebView, WebViewBuilder};
 
+use portos_tray::agents::Agents;
+use portos_tray::first_run;
+use portos_tray::page::{self, Command};
+use portos_tray::portos::{self, Cli, Report, Stage};
+
 use crate::autostart::{self, Autostart};
-use crate::first_run;
 use crate::instance;
-use crate::portos::{self, Cli, Report};
 
 /// The icon: gold on Windows; a template (black, tinted by the menu bar)
 /// on macOS.
@@ -30,15 +38,6 @@ use crate::portos::{self, Cli, Report};
 const ICON: &[u8] = include_bytes!("../../../assets/brand/tray-32.png");
 #[cfg(target_os = "macos")]
 const ICON: &[u8] = include_bytes!("../../../assets/brand/tray-template-32.png");
-
-/// The setup page and the brand files it loads, served from memory.
-const PAGE: &[(&str, &str, &[u8])] = &[
-    ("/setup.html", "text/html; charset=utf-8", include_bytes!("../assets/setup.html")),
-    ("/tokens.css", "text/css", include_bytes!("../../../assets/brand/tokens.css")),
-    ("/fonts.css", "text/css", include_bytes!("../../../assets/brand/fonts.css")),
-    ("/manrope.woff2", "font/woff2", include_bytes!("../../../assets/brand/manrope.woff2")),
-    ("/portos.svg", "image/svg+xml", include_bytes!("../../../assets/brand/portos.svg")),
-];
 
 /// The page's origin: wry serves a custom protocol as `http://<name>.localhost`
 /// on Windows (`WebView2`) and as `<name>://localhost` on macOS.
@@ -53,8 +52,12 @@ enum User {
     Menu(MenuEvent),
     /// From a second launch.
     Launch(instance::Request),
+    /// The start began a step.
+    Stage(Stage),
     /// The start finished (daemon and droid).
     Ready(Report),
+    /// An agent was chosen (or not): the page's new state.
+    Chosen(Value),
     /// Showing the droid failed.
     ShowFailed(String),
     /// A message from the setup page.
@@ -134,39 +137,69 @@ fn open_url(url: &str) {
     }
 }
 
-/// The setup page's files.
-fn serve(request: &Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
-    let path = request.uri().path();
-    let found = PAGE.iter().find(|(p, _, _)| *p == path || (path == "/" && *p == "/setup.html"));
-    let response = match found {
-        Some((_, kind, body)) => Response::builder().header("Content-Type", *kind).body(Cow::Borrowed(*body)),
-        None => Response::builder().status(404).body(Cow::Borrowed(&b""[..])),
-    };
-    response.unwrap_or_else(|_| Response::new(Cow::Borrowed(&b""[..])))
+/// The page's files.
+fn serve(agents: &Agents, request: &Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
+    let file = page::serve(request.uri().path(), agents);
+    Response::builder()
+        .status(file.status)
+        .header("Content-Type", file.kind)
+        .body(file.body)
+        .unwrap_or_else(|_| Response::new(Cow::Borrowed(&b""[..])))
+}
+
+/// What the window shows (the page's `view`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum View {
+    /// The first start and Setup...: starting, then the setup steps.
+    Setup,
+    /// Choose agent...: starting, then the agents.
+    Agents,
+    /// Port OS starting, or why it did not.
+    Boot,
+}
+
+impl View {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Setup => "setup",
+            Self::Agents => "agents",
+            Self::Boot => "boot",
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Setup => "Set up Port OS",
+            Self::Agents => "Choose your agent",
+            Self::Boot => "Port OS",
+        }
+    }
 }
 
 struct Setup {
     window: Window,
     webview: WebView,
+    view: View,
 }
 
-fn open_setup(target: &EventLoopWindowTarget<User>, proxy: &Proxy) -> Result<Setup, String> {
+fn open_setup(target: &EventLoopWindowTarget<User>, proxy: &Proxy, agents: &Arc<Agents>, view: View) -> Result<Setup, String> {
     let window = WindowBuilder::new()
-        .with_title("Set up Port OS")
-        .with_inner_size(LogicalSize::new(480.0, 560.0))
+        .with_title(view.title())
+        .with_inner_size(LogicalSize::new(520.0, 720.0))
         .with_resizable(false)
         .build(target)
         .map_err(|e| e.to_string())?;
     let proxy = proxy.clone();
+    let agents = agents.clone();
     let webview = WebViewBuilder::new()
-        .with_custom_protocol("portos".into(), |_, request| serve(&request))
-        .with_url(format!("{ORIGIN}setup.html"))
+        .with_custom_protocol("portos".into(), move |_, request| serve(&agents, &request))
+        .with_url(format!("{ORIGIN}setup.html?view={}", view.name()))
         .with_ipc_handler(move |request| proxy.send(User::PageCommand(request.body().clone())))
         // Only the page itself: links open in the browser.
         .with_navigation_handler(|to| to.starts_with(ORIGIN))
         .build(&window)
         .map_err(|e| e.to_string())?;
-    Ok(Setup { window, webview })
+    Ok(Setup { window, webview, view })
 }
 
 struct Tray {
@@ -177,11 +210,16 @@ struct Tray {
     autostart: Option<Autostart>,
     menu: Menu,
     open: MenuItem,
+    choose_item: MenuItem,
     setup_item: MenuItem,
     start_at_sign_in: CheckMenuItem,
     quit: MenuItem,
     icon: Option<TrayIcon>,
     setup: Option<Setup>,
+    agents: Arc<Agents>,
+    /// The page's `boot` state: the start's step, or how it ended.
+    boot: Value,
+    /// The start has finished (well or not).
     ready: bool,
     /// Show the droid once the start finishes.
     show_when_ready: bool,
@@ -196,16 +234,37 @@ impl Tray {
         }
     }
 
-    /// Starts the daemon and the droid if needed, on a worker thread.
+    /// Starts the daemon and the droid if needed, on a worker thread; the
+    /// window follows its steps.
     fn start(&mut self) {
         self.ready = false;
+        self.set_boot(page::starting(Stage::Daemon));
         let (cli, proxy) = (self.cli.clone(), self.proxy.clone());
-        std::thread::spawn(move || proxy.send(User::Ready(portos::ensure(&cli, Duration::from_millis(250)))));
+        std::thread::spawn(move || {
+            let p = proxy.clone();
+            let report = portos::ensure_with(&cli, Duration::from_millis(250), &mut |stage| p.send(User::Stage(stage)));
+            proxy.send(User::Ready(report));
+        });
     }
 
-    fn show_droid(&mut self) {
-        if !self.ready {
+    fn set_boot(&mut self, state: Value) {
+        self.page_state(&state);
+        self.boot = state;
+    }
+
+    /// The start finished and the droid can be shown.
+    fn up(&self) -> bool {
+        self.ready && self.boot["boot"]["stage"] == "ready"
+    }
+
+    fn show_droid(&mut self, target: &EventLoopWindowTarget<User>) {
+        if !self.up() {
+            // Port OS is starting (or did not): the window says so, and the
+            // droid comes once it is up.
             self.show_when_ready = true;
+            if self.setup.is_none() {
+                self.open_setup(target, View::Boot);
+            }
             return;
         }
         let (cli, proxy) = (self.cli.clone(), self.proxy.clone());
@@ -225,51 +284,65 @@ impl Tray {
         });
     }
 
-    fn open_setup(&mut self, target: &EventLoopWindowTarget<User>) {
+    fn open_setup(&mut self, target: &EventLoopWindowTarget<User>, view: View) {
         if let Some(setup) = &self.setup {
-            setup.window.set_minimized(false);
-            setup.window.set_focus();
-            return;
+            if setup.view == view || view == View::Boot {
+                setup.window.set_minimized(false);
+                setup.window.set_focus();
+                return;
+            }
+            // Another view: the window opens again with this one.
+            self.setup = None;
         }
-        match open_setup(target, &self.proxy) {
+        match open_setup(target, &self.proxy, &self.agents, view) {
             Ok(setup) => self.setup = Some(setup),
             Err(e) => log(&self.home, &format!("cannot open the setup window: {e}")),
         }
     }
 
+    /// Closes the window. Closing the setup or the agents counts as having
+    /// seen the setup page.
     fn close_setup(&mut self) {
-        if self.setup.take().is_some()
+        if let Some(setup) = self.setup.take()
+            && setup.view != View::Boot
             && let Err(e) = first_run::mark_done(&self.home)
         {
             log(&self.home, &format!("cannot write the setup marker: {e}"));
         }
     }
 
+    /// The page's whole state, once Port OS is up.
     fn refresh_page(&self) {
-        if self.setup.is_none() {
+        if self.setup.is_none() || !self.up() {
             return;
         }
-        let (cli, home, proxy) = (self.cli.clone(), self.home.clone(), self.proxy.clone());
-        std::thread::spawn(move || proxy.send(User::PageState(first_run::page_state(&cli, &home))));
+        let (cli, home, agents, proxy) = (self.cli.clone(), self.home.clone(), self.agents.clone(), self.proxy.clone());
+        std::thread::spawn(move || proxy.send(User::PageState(page::state(&cli, &home, &agents))));
     }
 
-    fn page_command(&mut self, body: &str) {
-        let Ok(msg) = serde_json::from_str::<Value>(body) else { return };
-        match msg["cmd"].as_str() {
-            Some("refresh") if self.ready => self.refresh_page(),
-            Some("refresh") => self.page_state(&json!({"codex": {"state": "starting", "message": "Starting Port OS...", "login": null}})),
-            Some("camera") => {
-                let on = msg["on"] == true;
+    fn page_command(&mut self, body: &str, target: &EventLoopWindowTarget<User>) {
+        let Some(command) = Command::parse(body) else { return };
+        match command {
+            Command::Refresh => {
+                self.page_state(&self.boot);
+                self.refresh_page();
+            }
+            Command::Retry if self.ready => self.start(),
+            Command::Retry => {}
+            Command::Camera(on) => {
                 let (cli, home, proxy) = (self.cli.clone(), self.home.clone(), self.proxy.clone());
                 std::thread::spawn(move || {
                     let error = first_run::set_camera(&cli, &home, on).err().map(|p| p.message);
                     proxy.send(User::PageState(json!({"camera": first_run::camera(&home), "cameraError": error})));
                 });
             }
-            Some("open-droid") => self.show_droid(),
-            Some("open-url") => open_url(msg["url"].as_str().unwrap_or("")),
-            Some("done") => self.close_setup(),
-            _ => {}
+            Command::Choose(id) => {
+                let (cli, home, agents, proxy) = (self.cli.clone(), self.home.clone(), self.agents.clone(), self.proxy.clone());
+                std::thread::spawn(move || proxy.send(User::Chosen(page::choose(&cli, &home, &agents, &id, Duration::from_millis(250)))));
+            }
+            Command::OpenDroid => self.show_droid(target),
+            Command::OpenUrl(url) => open_url(&url),
+            Command::Done => self.close_setup(),
         }
     }
 
@@ -339,35 +412,50 @@ impl Tray {
             }
             Event::UserEvent(User::Tray(TrayIconEvent::Click {
                 button: MouseButton::Left, button_state: MouseButtonState::Up, ..
-            })) => self.show_droid(),
-            Event::UserEvent(User::Menu(e)) if e.id == *self.open.id() => self.show_droid(),
-            Event::UserEvent(User::Menu(e)) if e.id == *self.setup_item.id() => self.open_setup(target),
+            })) => self.show_droid(target),
+            Event::UserEvent(User::Menu(e)) if e.id == *self.open.id() => self.show_droid(target),
+            Event::UserEvent(User::Menu(e)) if e.id == *self.choose_item.id() => self.open_setup(target, View::Agents),
+            Event::UserEvent(User::Menu(e)) if e.id == *self.setup_item.id() => self.open_setup(target, View::Setup),
             Event::UserEvent(User::Menu(e)) if e.id == *self.start_at_sign_in.id() => self.toggle_start_at_sign_in(),
             Event::UserEvent(User::Menu(e)) if e.id == *self.quit.id() => self.quit(flow, true),
-            Event::UserEvent(User::Launch(instance::Request::Show)) => self.show_droid(),
-            Event::UserEvent(User::Launch(instance::Request::Setup)) => self.open_setup(target),
+            Event::UserEvent(User::Launch(instance::Request::Show)) => self.show_droid(target),
+            Event::UserEvent(User::Launch(instance::Request::Setup)) => self.open_setup(target, View::Setup),
             Event::UserEvent(User::Launch(instance::Request::Quit)) => self.quit(flow, false),
             Event::UserEvent(User::DroidClosed) => *flow = ControlFlow::Exit,
             Event::NewEvents(StartCause::ResumeTimeReached { .. }) if self.quitting.is_some() => *flow = ControlFlow::Exit,
+            Event::UserEvent(User::Stage(stage)) => self.set_boot(page::starting(stage)),
             Event::UserEvent(User::Ready(report)) => {
                 self.ready = true;
-                match &report.problem {
-                    None => self.tooltip("Port OS"),
-                    Some(p) => {
-                        log(&self.home, &format!("start: {} ({})", p.message, p.reason));
-                        self.tooltip(&format!("Port OS: {}", p.message));
+                self.set_boot(page::started(&report));
+                if self.up() {
+                    self.tooltip("Port OS");
+                    if std::mem::take(&mut self.show_when_ready) {
+                        self.show_droid(target);
                     }
+                    if self.setup.as_ref().is_some_and(|s| s.view == View::Boot) {
+                        self.close_setup();
+                    }
+                    self.refresh_page();
+                } else {
+                    let message = self.boot["boot"]["message"].as_str().unwrap_or_default().to_owned();
+                    log(&self.home, &format!("start: {message} ({})", self.boot["boot"]["reason"].as_str().unwrap_or_default()));
+                    self.tooltip(&format!("Port OS: {message}"));
+                    // Said plainly, with a retry.
+                    self.open_setup(target, View::Boot);
                 }
-                if std::mem::take(&mut self.show_when_ready) && report.problem.is_none() {
-                    self.show_droid();
+            }
+            Event::UserEvent(User::Chosen(state)) => {
+                self.page_state(&state);
+                // The droid came forward: the setup goes on in front of it.
+                if let Some(setup) = self.setup.as_ref().filter(|s| s.view == View::Setup) {
+                    setup.window.set_focus();
                 }
-                self.refresh_page();
             }
             Event::UserEvent(User::ShowFailed(message)) => {
                 log(&self.home, &format!("open droid: {message}"));
                 self.tooltip(&format!("Port OS: {message}"));
             }
-            Event::UserEvent(User::PageCommand(body)) => self.page_command(&body),
+            Event::UserEvent(User::PageCommand(body)) => self.page_command(&body, target),
             Event::UserEvent(User::PageState(state)) => self.page_state(&state),
             Event::WindowEvent { event: WindowEvent::CloseRequested, window_id, .. }
                 if self.setup.as_ref().is_some_and(|s| s.window.id() == window_id) =>
@@ -422,13 +510,23 @@ pub fn run(home: Home, cli: Cli, request: instance::Request) -> Result<(), Strin
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let autostart = autostart::for_this_system(&exe, cli.home_arg.as_deref());
     let open = MenuItem::new("Open droid", true, None);
+    let choose_item = MenuItem::new("Choose agent...", true, None);
     let setup_item = MenuItem::new("Setup...", true, None);
     let start_at_sign_in =
         CheckMenuItem::new("Start at sign-in", autostart.is_some(), autostart.as_ref().is_some_and(Autostart::enabled), None);
     let quit = MenuItem::new("Quit", true, None);
     let menu = Menu::new();
-    menu.append_items(&[&open, &setup_item, &PredefinedMenuItem::separator(), &start_at_sign_in, &PredefinedMenuItem::separator(), &quit])
-        .map_err(|e| e.to_string())?;
+    menu.append_items(&[
+        &open,
+        &choose_item,
+        &setup_item,
+        &PredefinedMenuItem::separator(),
+        &start_at_sign_in,
+        &PredefinedMenuItem::separator(),
+        &quit,
+    ])
+    .map_err(|e| e.to_string())?;
+    let agents = Arc::new(Agents::beside(&cli.exe));
 
     let open_setup_now = request == instance::Request::Setup || first_run::needs_setup(&home);
     let mut tray = Tray {
@@ -439,11 +537,14 @@ pub fn run(home: Home, cli: Cli, request: instance::Request) -> Result<(), Strin
         autostart,
         menu,
         open,
+        choose_item,
         setup_item,
         start_at_sign_in,
         quit,
         icon: None,
         setup: None,
+        agents,
+        boot: page::starting(Stage::Daemon),
         ready: false,
         show_when_ready: false,
         quitting: None,
@@ -454,7 +555,7 @@ pub fn run(home: Home, cli: Cli, request: instance::Request) -> Result<(), Strin
         let _keep = (&rt, &owner);
         if first {
             first = false;
-            tray.open_setup(target);
+            tray.open_setup(target, View::Setup);
         }
         tray.handle(event, target, flow);
         if *flow != ControlFlow::Exit {

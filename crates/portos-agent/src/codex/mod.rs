@@ -80,7 +80,7 @@ enum Cmd {
     SignedIn(Reply<bool>),
     Login(Reply<Login>),
     Turn(String, Reply<String>),
-    Call(String, Voice, Reply<String>),
+    Call(String, Voice, Option<String>, Reply<String>),
     EndCall(oneshot::Sender<()>),
     NewThread,
 }
@@ -182,8 +182,12 @@ impl CodexBrain {
     }
 
     /// Starts a realtime call with the page's SDP offer; returns the answer.
-    pub async fn call(&self, offer: &str, voice: Voice) -> Result<String, RpcError> {
-        self.ask(|tx| Cmd::Call(offer.to_owned(), voice, tx)).await
+    /// `speaker` is the voice it speaks in (the `voice_name` setting).
+    /// GPT-Live speaks in the `ChatGPT` account's voice unless the call
+    /// names one; the Realtime API takes `speaker` when it is one of its
+    /// voices ([`REALTIME_VOICES`]), otherwise `marin`.
+    pub async fn call(&self, offer: &str, voice: Voice, speaker: Option<&str>) -> Result<String, RpcError> {
+        self.ask(|tx| Cmd::Call(offer.to_owned(), voice, speaker.map(str::to_owned), tx)).await
     }
 
     /// Ends the voice call, if one is up. A turn still running is
@@ -311,9 +315,9 @@ impl Owner {
                 };
                 let _ = reply.send(r);
             }
-            Cmd::Call(offer, voice, reply) => {
+            Cmd::Call(offer, voice, speaker, reply) => {
                 let r = match self.thread().await {
-                    Ok(thread) => self.call(&thread, &offer, voice).await,
+                    Ok(thread) => self.call(&thread, &offer, voice, speaker.as_deref()).await,
                     Err(e) => Err(e),
                 };
                 let _ = reply.send(r);
@@ -359,20 +363,26 @@ impl Owner {
             .map_err(|e| turn_error(e, started.elapsed()))
     }
 
-    async fn call(&mut self, thread: &str, offer: &str, voice: Voice) -> Result<String, RpcError> {
-        let start = if voice == Voice::Realtime {
-            // The Realtime API on the Platform route: Echo's patch 0005.
-            RealtimeStart::realtime(thread, offer, "gpt-realtime-2.1", "marin", "low")
-        } else {
-            RealtimeStart::new(thread, offer)
-        };
+    async fn call(&mut self, thread: &str, offer: &str, voice: Voice, speaker: Option<&str>) -> Result<String, RpcError> {
         let forward = self.forward.clone();
         let tools = &self.tools;
-        let r = client::start_call(&mut self.io, &start, REQUEST_TIMEOUT, |io, message| aside(&forward, Some(tools), io, message)).await;
+        let aside = |io: &mut CodexIo, message| aside(&forward, Some(tools), io, message);
+        let r = match (voice, speaker) {
+            (Voice::Realtime, _) => {
+                // The Realtime API on the Platform route: Echo's patch 0005.
+                let speaker = speaker.filter(|s| REALTIME_VOICES.contains(s)).unwrap_or("marin");
+                let start = RealtimeStart::realtime(thread, offer, "gpt-realtime-2.1", speaker, "low");
+                client::start_call(&mut self.io, &start, REQUEST_TIMEOUT, aside).await.map_err(call_error)
+            }
+            (_, Some(speaker)) => start_call_in(&mut self.io, &RealtimeStart::new(thread, offer), thread, speaker, aside).await,
+            (_, None) => {
+                client::start_call(&mut self.io, &RealtimeStart::new(thread, offer), REQUEST_TIMEOUT, aside).await.map_err(call_error)
+            }
+        };
         if r.is_ok() {
             eprintln!("codex note: thread/realtime/sdp");
         }
-        r.map_err(call_error)
+        r
     }
 }
 
@@ -492,6 +502,58 @@ fn turn_error(e: TurnError, elapsed: Duration) -> RpcError {
         }
         TurnError::Interrupted => typed(error_codes::OUTCOME_UNKNOWN, "TURN_FAILED", "the agent turn was interrupted"),
     }
+}
+
+/// The Realtime API's (`v2`) voices, from Codex's `RealtimeVoice` list.
+/// GPT-Live (`v3`) has others; `marin` is in both.
+pub const REALTIME_VOICES: &[&str] = &["alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse", "marin", "cedar"];
+
+/// `client::start_call` for a GPT-Live call that names its voice: the
+/// `thread/realtime/start` parameters with `voice` added, which
+/// `RealtimeStart` has no setter for on `v3` yet (portos-rs should get one;
+/// then this goes). It waits for the SDP answer as `start_call` does.
+async fn start_call_in(
+    io: &mut CodexIo,
+    start: &RealtimeStart<'_>,
+    thread: &str,
+    speaker: &str,
+    mut aside: impl FnMut(&mut CodexIo, Message),
+) -> Result<String, RpcError> {
+    let mut params = serde_json::to_value(start).map_err(|e| RpcError::new(error_codes::INTERNAL_ERROR, e.to_string()))?;
+    params["voice"] = json!(speaker);
+    let failed = |why: &str| typed(error_codes::UNAVAILABLE, "CALL_FAILED", if why.is_empty() { "the call was refused" } else { why });
+    let id = io.begin_request("thread/realtime/start", &params).map_err(|e| rpc_error("thread/realtime/start", e))?;
+    let driven = tokio::time::timeout(REQUEST_TIMEOUT, async {
+        io.wait_reply_detailed(&id).await.map_err(|e| match e.remote {
+            Some(remote) => failed(&remote.message),
+            None => rpc_error("thread/realtime/start", e.error),
+        })?;
+        let mut started = false;
+        loop {
+            let message = io.next_event().await.map_err(|e| rpc_error("thread/realtime/start", e))?;
+            let Message::Notification { method, params, .. } = &message else {
+                aside(io, message);
+                continue;
+            };
+            if params.get("threadId").and_then(Value::as_str) != Some(thread) {
+                aside(io, message);
+                continue;
+            }
+            let text = |key: &str| params.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
+            match method.as_str() {
+                "thread/realtime/started" if !started => started = true,
+                "thread/realtime/sdp" if params.get("sdp").and_then(Value::as_str).is_some() => return Ok(text("sdp")),
+                "thread/realtime/error" => return Err(failed(&text("message"))),
+                "thread/realtime/closed" if started => return Err(failed(&text("reason"))),
+                _ => aside(io, message),
+            }
+        }
+    })
+    .await;
+    driven.unwrap_or_else(|_| {
+        io.cancel(&id);
+        Err(typed(error_codes::TIMEOUT, "CALL_TIMEOUT", "Codex did not answer the call in time"))
+    })
 }
 
 fn call_error(e: CallError) -> RpcError {

@@ -1,0 +1,372 @@
+//! The tray's window (`assets/setup.html` and `setup.js`) in a headless
+//! browser, against a real daemon and droid: the page the tray serves, with
+//! the tray's own handlers for its commands (`page::state`, `page::choose`).
+//! Only the window is stood in for: a small HTTP server serves the page's
+//! files with [`page::serve`] and takes its `window.ipc` messages, which a
+//! script in the page posts to `/ipc`, answering with the state the tray
+//! would push.
+//!
+//! The agents list in the carousel, a voice sample plays, choosing an agent
+//! saves its model and voice in the droid's settings, and the droid
+//! restarts with that model and comes forward. A tiny VRM stands in for
+//! the agent's model; the droid has no window and a fake Codex. Needs
+//! `cargo build --workspace` first, and Chrome or Edge (skipped without
+//! one, except in CI).
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use portos_config::Home;
+use portos_testkit::browser::{self, Browser, Cdp};
+use portos_testkit::{TestHome, workspace_bin};
+use portos_tray::agents::Agents;
+use portos_tray::first_run;
+use portos_tray::page::{self, Command as PageCommand};
+use portos_tray::portos::{self as tray, Cli};
+use serde_json::{Value, json};
+
+const POLL: Duration = Duration::from_millis(100);
+
+fn run(home: &Path, args: &[&str]) -> Output {
+    Command::new(workspace_bin("portos")).arg("--home").arg(home).args(args).stdin(Stdio::null()).output().unwrap()
+}
+
+/// A home with the agent plugin installed and the droid's instance: no
+/// window, no voice, a fake Codex.
+fn home_with_droid() -> TestHome {
+    let th = TestHome::new();
+    let rel = th.path().join("agent-release");
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../portos-agent/plugin");
+    std::fs::create_dir_all(rel.join("bin")).unwrap();
+    for f in ["plugin.toml", "config.schema.json"] {
+        std::fs::copy(src.join(f), rel.join(f)).unwrap();
+    }
+    let worker = format!("portos-agent-worker{}", std::env::consts::EXE_SUFFIX);
+    std::fs::copy(workspace_bin("portos-agent-worker"), rel.join("bin").join(worker)).unwrap();
+    let o = run(th.path(), &["plugin", "install", "--from", rel.to_str().unwrap()]);
+    assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    let toml_path = |p: &Path| toml::Value::String(p.display().to_string()).to_string();
+    let body = format!(
+        "schema_version = 1\n[instance]\nid = \"agent\"\nplugin = \"agent\"\nversion = \"0.1.0\"\n[config]\navatar = \"none\"\n\
+         voice = \"off\"\nwake_engine = \"off\"\ncodex_path = {}\nportos_path = {}\n",
+        toml_path(&workspace_bin("portos-fake-codex")),
+        toml_path(&workspace_bin("portos")),
+    );
+    std::fs::write(th.home.instances_dir().join("agent.toml"), body).unwrap();
+    th
+}
+
+/// Stops the daemon, and waits until it has exited, so no process outlives
+/// the test.
+struct StopDaemon<'a>(&'a TestHome);
+
+impl Drop for StopDaemon<'_> {
+    fn drop(&mut self) {
+        let _ = run(self.0.path(), &["stop"]);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
+            if portos_runtime::HomeLock::try_acquire(&self.0.home).is_ok() {
+                return;
+            }
+            std::thread::sleep(POLL);
+        }
+    }
+}
+
+/// What the tray does for the window, over HTTP: the page's files, and its
+/// commands answered with the state the tray would push.
+struct Tray {
+    cli: Cli,
+    home: Home,
+    agents: Agents,
+    boot: Value,
+    /// Every command the page sent, in order.
+    commands: Mutex<Vec<PageCommand>>,
+}
+
+impl Tray {
+    fn command(&self, body: &str) -> Value {
+        let Some(command) = PageCommand::parse(body) else { return json!({}) };
+        self.commands.lock().unwrap().push(command.clone());
+        match command {
+            PageCommand::Refresh => {
+                let mut state = page::state(&self.cli, &self.home, &self.agents);
+                state["boot"] = self.boot["boot"].clone();
+                state
+            }
+            PageCommand::Choose(id) => page::choose(&self.cli, &self.home, &self.agents, &id, POLL),
+            _ => json!({}),
+        }
+    }
+
+    fn respond(&self, mut stream: TcpStream) {
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut line = String::new();
+        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+            return;
+        }
+        let mut parts = line.split_whitespace();
+        let (method, target) = (parts.next().unwrap_or("").to_owned(), parts.next().unwrap_or("/").to_owned());
+        let mut length = 0;
+        loop {
+            let mut header = String::new();
+            if reader.read_line(&mut header).unwrap_or(0) == 0 || header.trim().is_empty() {
+                break;
+            }
+            if let Some((name, value)) = header.split_once(':')
+                && name.eq_ignore_ascii_case("content-length")
+            {
+                length = value.trim().parse().unwrap_or(0);
+            }
+        }
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).unwrap();
+        let path = target.split('?').next().unwrap_or("/");
+        let (status, kind, bytes): (u16, &str, Vec<u8>) = if method == "POST" && path == "/ipc" {
+            (200, "application/json", self.command(&String::from_utf8_lossy(&body)).to_string().into_bytes())
+        } else {
+            let file = page::serve(path, &self.agents);
+            (file.status, file.kind, file.body.into_owned())
+        };
+        let head = format!("HTTP/1.1 {status} X\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", bytes.len());
+        let _ = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(&bytes));
+    }
+}
+
+/// The page's server, on a loopback port; stops when dropped.
+struct Server {
+    port: u16,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Server {
+    fn start(tray: Arc<Tray>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = stop.clone();
+        let thread = std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                if stopping.load(Ordering::SeqCst) {
+                    return;
+                }
+                let Ok(stream) = stream else { continue };
+                let tray = tray.clone();
+                std::thread::spawn(move || tray.respond(stream));
+            }
+        });
+        Self { port, stop, thread: Some(thread) }
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(("127.0.0.1", self.port));
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// The window's `window.ipc`: each message goes to the tray, and the state
+/// it answers with goes to the page, as the tray's `evaluate_script` does.
+const IPC: &str = r"
+window.ipc = {
+  postMessage(body) {
+    fetch('/ipc', { method: 'POST', body })
+      .then((r) => r.json())
+      .then((state) => { if (Object.keys(state).length) window.portosSetup(state); });
+  },
+};
+";
+
+/// Waits until `expression` is true in the page, or fails after `within`.
+fn until(page: &mut Cdp, expression: &str, within: Duration) {
+    let deadline = Instant::now() + within;
+    loop {
+        if page.eval(expression).unwrap_or(Value::Null) == Value::Bool(true) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "the page never had {expression}");
+        std::thread::sleep(POLL);
+    }
+}
+
+fn text(page: &mut Cdp, expression: &str) -> Value {
+    page.eval(expression).unwrap()
+}
+
+/// `GET path` from the droid's page server (its `avatar-url`).
+fn droid_get(home: &TestHome, path: &str) -> (u16, Vec<u8>) {
+    let url = std::fs::read_to_string(home.home.instance_data_dir("agent").join("avatar-url")).unwrap();
+    let rest = url.trim().strip_prefix("http://").unwrap();
+    let (host, query) = rest.split_once('/').unwrap();
+    let token = query.split_once("t=").unwrap().1;
+    let mut stream = TcpStream::connect(host).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    write!(stream, "GET {path}?t={token} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").unwrap();
+    let mut reply = Vec::new();
+    stream.read_to_end(&mut reply).unwrap();
+    let split = reply.windows(4).position(|w| w == b"\r\n\r\n").expect("an HTTP reply");
+    let head = String::from_utf8_lossy(&reply[..split]).into_owned();
+    let status = head.split_whitespace().nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+    (status, reply[split + 4..].to_vec())
+}
+
+#[test]
+fn the_carousel_lists_the_agents_plays_a_sample_and_chooses_one() {
+    let Some(exe) = browser::find_or_skip("the_carousel_lists_the_agents_plays_a_sample_and_chooses_one") else { return };
+    let th = home_with_droid();
+    let _stop = StopDaemon(&th);
+    let cli = Cli { exe: workspace_bin("portos"), home_arg: Some(th.path().to_owned()), home: th.path().to_owned() };
+
+    // The tray's start, as the window shows it: each step, then ready.
+    let mut stages = vec![];
+    let report = tray::ensure_with(&cli, POLL, &mut |stage| stages.push(stage.as_str()));
+    assert_eq!(stages, ["daemon", "droid"]);
+    let boot = page::started(&report);
+    assert_eq!(boot, json!({"boot": {"stage": "ready"}}), "{report:?}");
+
+    // An installation with one agent's model: Shibu's, a tiny VRM.
+    let install = th.path().join("install").join("agents");
+    std::fs::create_dir_all(install.join("shibu")).unwrap();
+    let model = install.join("shibu").join("model.vrm");
+    let fixture = portos_agent::vrm::sample("VRM");
+    std::fs::write(&model, &fixture).unwrap();
+    let tray =
+        Arc::new(Tray { cli: cli.clone(), home: th.home.clone(), agents: Agents::new(Some(install)), boot, commands: Mutex::new(vec![]) });
+    let server = Server::start(tray.clone());
+
+    let dir = th.path().join("browser");
+    let browser = Browser::launch(&exe, &dir.join("profile"), &dir.join("browser.log"), &[]);
+    let mut page = browser.page();
+    page.open_with(IPC, &format!("http://127.0.0.1:{}/setup.html?view=agents", server.port)).unwrap();
+
+    // The carousel lists every agent, and starts at the droid's face: the
+    // droid has no model yet.
+    until(&mut page, "document.querySelectorAll('#dots button').length === 4", Duration::from_secs(30));
+    let names = text(&mut page, "[...document.querySelectorAll('#dots button')].map((b) => b.getAttribute('aria-label'))");
+    assert_eq!(names, json!(["Vita", "Shibu", "Shino", "Droid"]));
+    assert_eq!(text(&mut page, "document.getElementById('agent-name').textContent"), "Droid");
+    assert_eq!(text(&mut page, "document.getElementById('agent-current').hidden"), false, "the droid is the agent now");
+    assert_eq!(text(&mut page, "document.getElementById('carousel').getAttribute('aria-roledescription')"), "carousel");
+
+    // The arrow keys move through it. Vita's model is not installed here,
+    // so she cannot be chosen.
+    let key = "document.getElementById('carousel').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))";
+    text(&mut page, key);
+    assert_eq!(text(&mut page, "document.getElementById('agent-name').textContent"), "Vita");
+    assert_eq!(text(&mut page, "document.getElementById('next').disabled"), true);
+    text(&mut page, key);
+    assert_eq!(text(&mut page, "document.getElementById('agent-name').textContent"), "Shibu");
+    assert_eq!(text(&mut page, "document.getElementById('agents-live').textContent.startsWith('Shibu, 2 of 4.')"), true);
+
+    // Each of Shibu's lines has a labelled play button, and one plays.
+    let lines = text(&mut page, "[...document.querySelectorAll('#lines button')].map((b) => b.getAttribute('aria-label'))");
+    assert_eq!(lines.as_array().map(Vec::len), Some(3), "{lines}");
+    assert!(lines[0].as_str().unwrap().starts_with("Play Shibu saying: "), "{lines}");
+    text(&mut page, "document.querySelector('#lines button').click()");
+    until(&mut page, "document.querySelector('#lines button').dataset.played === 'true'", Duration::from_secs(20));
+    assert_eq!(text(&mut page, "document.getElementById('agents-error').textContent"), "");
+
+    // Choose Shibu: her model and voice are saved in the droid's settings.
+    assert_eq!(text(&mut page, "document.getElementById('next').textContent"), "Choose Shibu");
+    text(&mut page, "document.getElementById('next').click()");
+    let chosen = "document.getElementById('agents-live').textContent === 'Shibu is your agent now.'";
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while page.eval(chosen).unwrap_or(Value::Null) != Value::Bool(true) {
+        let error = text(&mut page, "document.getElementById('agents-error').textContent");
+        assert_eq!(error, "", "choosing Shibu failed");
+        assert!(Instant::now() < deadline, "Shibu was never chosen");
+        std::thread::sleep(POLL);
+    }
+    let config = first_run::droid_config(&th.home).unwrap();
+    assert_eq!(config["vrm"], json!(model.display().to_string()));
+    assert_eq!(config["voice_name"], "juniper");
+    assert_eq!(config["avatar"], "none", "the rest of the droid's settings are kept");
+    // The page closes once the droid has come forward.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !tray.commands.lock().unwrap().contains(&PageCommand::Done) {
+        assert!(Instant::now() < deadline, "the page did not close: {:?}", tray.commands.lock().unwrap());
+        std::thread::sleep(POLL);
+    }
+
+    // The droid restarted with Shibu's model, and serves it to its window.
+    let (status, body) = droid_get(&th, "/v1/model.vrm");
+    assert_eq!(status, 200);
+    assert_eq!(body, fixture);
+    // Chosen again, the page says she is the agent now.
+    let state = tray.command(r#"{"cmd":"refresh"}"#);
+    assert_eq!(state["agents"]["current"], "shibu");
+
+    drop(page);
+    drop(browser);
+    drop(server);
+}
+
+#[test]
+fn the_boot_screen_says_why_port_os_did_not_start_and_retries() {
+    let Some(exe) = browser::find_or_skip("the_boot_screen_says_why_port_os_did_not_start_and_retries") else { return };
+    let th = TestHome::new();
+    // A `portos` that is not there: the start fails at its first step.
+    let missing = th.path().join("bin").join(format!("portos{}", std::env::consts::EXE_SUFFIX));
+    let cli = Cli { exe: missing, home_arg: Some(th.path().to_owned()), home: th.path().to_owned() };
+    let mut stages = vec![];
+    let report = tray::ensure_with(&cli, POLL, &mut |stage| stages.push(stage.as_str()));
+    assert_eq!(stages, ["daemon"]);
+    let boot = page::started(&report);
+    assert_eq!(boot["boot"]["stage"], "failed");
+    assert_eq!(boot["boot"]["reason"], "PORTOS_FAILED");
+
+    let tray = Arc::new(Tray { cli, home: th.home.clone(), agents: Agents::new(None), boot, commands: Mutex::new(vec![]) });
+    let server = Server::start(tray.clone());
+    let dir = th.path().join("browser");
+    let browser = Browser::launch(&exe, &dir.join("profile"), &dir.join("browser.log"), &[]);
+    let mut page = browser.page();
+    page.open_with(IPC, &format!("http://127.0.0.1:{}/setup.html?view=boot", server.port)).unwrap();
+
+    // The first step failed, plainly, with its code and a retry.
+    until(&mut page, "!document.getElementById('boot-error').hidden", Duration::from_secs(30));
+    assert_eq!(text(&mut page, "document.getElementById('h-boot').textContent"), "Port OS did not start");
+    assert_eq!(text(&mut page, "document.getElementById('boot-reason').textContent"), "PORTOS_FAILED");
+    let message = text(&mut page, "document.getElementById('boot-message').textContent");
+    assert!(message.as_str().unwrap().contains("cannot run"), "{message}");
+    let steps = text(&mut page, "[...document.querySelectorAll('#boot-steps li')].map((li) => li.className)");
+    assert_eq!(steps, json!(["failed", "", ""]));
+    assert_eq!(text(&mut page, "document.getElementById('boot-error').getAttribute('role')"), "alert");
+
+    // Try again: the page goes back to the first step and asks the tray.
+    text(&mut page, "document.getElementById('boot-retry').click()");
+    assert_eq!(text(&mut page, "document.getElementById('boot-error').hidden"), true);
+    let steps = text(&mut page, "[...document.querySelectorAll('#boot-steps li')].map((li) => li.className)");
+    assert_eq!(steps, json!(["active", "", ""]));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !tray.commands.lock().unwrap().contains(&PageCommand::Retry) {
+        assert!(Instant::now() < deadline, "the page did not ask to retry");
+        std::thread::sleep(POLL);
+    }
+
+    // The tray pushes each step, then ready.
+    for (state, classes) in [
+        (page::starting(tray::Stage::Droid), json!(["done", "active", ""])),
+        (json!({"boot": {"stage": "ready"}}), json!(["done", "done", "done"])),
+    ] {
+        text(&mut page, &format!("window.portosSetup({state})"));
+        let steps = text(&mut page, "[...document.querySelectorAll('#boot-steps li')].map((li) => li.className)");
+        assert_eq!(steps, classes, "{state}");
+    }
+    assert_eq!(text(&mut page, "document.getElementById('h-boot').textContent"), "Port OS is ready");
+
+    drop(page);
+    drop(browser);
+    drop(server);
+}

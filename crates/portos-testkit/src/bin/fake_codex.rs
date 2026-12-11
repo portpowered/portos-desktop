@@ -20,6 +20,8 @@
 //!   `dynamicTools`, or `none`) to `CODEX_HOME/threads.log`. On a thread with
 //!   a `camera` tool, a realtime start also calls it once, as the agent
 //!   would when asked what it sees.
+//! - `thread/realtime/start` appends `<version> voice: <voice>` (`none`
+//!   when it names none) to `CODEX_HOME/calls.log`.
 //! - Each `camera` answer is appended to `CODEX_HOME/camera.jsonl` as
 //!   `{"success", "image": {"mime", "bytes", "jpeg"} | null, "reason"}`
 //!   (the failure's `data.reason`), never the picture itself.
@@ -300,6 +302,8 @@ fn main() {
                 }
             }
             "thread/realtime/start" => {
+                let voice = params["voice"].as_str().unwrap_or("none");
+                append(&home, "calls.log", &format!("{} voice: {voice}", params["version"].as_str().unwrap_or("?")));
                 send(&mut out, &json!({"id": id, "result": {}}));
                 // One call at a time: a new one hangs the last up.
                 _peer = None;

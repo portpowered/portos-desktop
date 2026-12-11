@@ -163,7 +163,8 @@ pub struct Problem {
 }
 
 impl Problem {
-    fn new(kind: &'static str, reason: &'static str, message: impl Into<String>) -> Self {
+    #[must_use]
+    pub fn new(kind: &'static str, reason: &'static str, message: impl Into<String>) -> Self {
         Self { kind, reason, message: message.into() }
     }
 
@@ -236,18 +237,43 @@ fn droid_instance(portos: &dyn Portos) -> Result<Option<Value>, Problem> {
     Ok(o.json()["instances"].as_array().and_then(|list| list.iter().find(|i| i["id"] == INSTANCE).cloned()))
 }
 
+/// The step of the start that [`ensure_with`] is on, for the boot screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    /// Starting Port OS: the daemon.
+    Daemon,
+    /// Setting up the agent: the droid's instance.
+    Droid,
+}
+
+impl Stage {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Daemon => "daemon",
+            Self::Droid => "droid",
+        }
+    }
+}
+
 /// The tray's start: the daemon runs and the droid's instance exists.
 /// `poll` is how often it checks while it waits.
 pub fn ensure(portos: &dyn Portos, poll: Duration) -> Report {
+    ensure_with(portos, poll, &mut |_| {})
+}
+
+/// [`ensure`], telling `stage` each step as it begins.
+pub fn ensure_with(portos: &dyn Portos, poll: Duration, stage: &mut dyn FnMut(Stage)) -> Report {
     let mut report = Report::default();
-    if let Err(p) = ensure_steps(portos, poll, &mut report) {
+    if let Err(p) = ensure_steps(portos, poll, &mut report, stage) {
         report.problem = Some(p);
     }
     report
 }
 
-fn ensure_steps(portos: &dyn Portos, poll: Duration, report: &mut Report) -> Result<(), Problem> {
+fn ensure_steps(portos: &dyn Portos, poll: Duration, report: &mut Report, stage: &mut dyn FnMut(Stage)) -> Result<(), Problem> {
     // The daemon.
+    stage(Stage::Daemon);
     let starting = if let Some(starting) = daemon_status(portos)? {
         report.daemon = Some("running");
         starting
@@ -279,6 +305,7 @@ fn ensure_steps(portos: &dyn Portos, poll: Duration, report: &mut Report) -> Res
     }
 
     // The droid.
+    stage(Stage::Droid);
     if droid_instance(portos)?.is_some() {
         report.droid = Some("existing");
     } else {
@@ -298,6 +325,13 @@ fn ensure_steps(portos: &dyn Portos, poll: Duration, report: &mut Report) -> Res
     report.droid_status = last.as_ref().and_then(|i| i["status"].as_str()).map(str::to_owned);
     report.droid_error = last.as_ref().and_then(|i| i["error"].as_str()).map(str::to_owned);
     Ok(())
+}
+
+/// Shows the droid once its instance has settled: after a config change,
+/// which restarts it, the new one answers. `poll` as in [`ensure`].
+pub fn show_droid_when_up(portos: &dyn Portos, poll: Duration) -> Result<(), Problem> {
+    let _ = wait(DROID_WAIT, poll, || Ok(droid_instance(portos).ok().flatten().filter(|i| i["status"] != "starting").map(|_| ())));
+    droid_message(portos, "show-avatar")
 }
 
 /// Sends one of the droid's Port OS Desktop messages (`show-avatar`,
@@ -398,6 +432,25 @@ mod tests {
         assert_eq!(r.problem, None, "{r:?}");
         assert_eq!(r.droid, Some("created"));
         assert_eq!(fake.called("--json agent setup"), 1);
+    }
+
+    #[test]
+    fn the_start_reports_each_stage() {
+        let fake = Fake::default()
+            .on("status", vec![out(4, ""), out(0, READY)])
+            .on("instances list", vec![out(0, r#"{"instances": []}"#), out(0, WITH_DROID)])
+            .on("agent setup", vec![out(0, "{}")]);
+        let mut stages = vec![];
+        let r = ensure_with(&fake, Duration::ZERO, &mut |s| stages.push(s));
+        assert_eq!(r.problem, None, "{r:?}");
+        assert_eq!(stages, [Stage::Daemon, Stage::Droid]);
+
+        // A failed start stops at the stage that failed.
+        let fake = Fake { start_fails: true, ..Fake::default() }.on("status", vec![out(4, "")]);
+        let mut stages = vec![];
+        let r = ensure_with(&fake, Duration::ZERO, &mut |s| stages.push(s));
+        assert_eq!(r.problem.map(|p| p.reason), Some("DAEMON_START_FAILED"));
+        assert_eq!(stages, [Stage::Daemon]);
     }
 
     #[test]

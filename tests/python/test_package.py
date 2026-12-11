@@ -12,6 +12,7 @@ Needs a cargo build (`cargo build --workspace`); skipped without one.
 import contextlib
 import hashlib
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -32,6 +33,22 @@ WORKERS = [name for _, _, binaries in package.bundled_plugins(package.host_platf
 BUILT = all((TARGET / PROFILE / f"{name}{package.EXE}").is_file() for name in ["portos", *WORKERS])
 
 
+def fake_agents(into: Path) -> Path:
+    """assets/agents with small stand-ins for the models (CI checks out
+    without Git LFS), and a catalog that names them."""
+    catalog = json.loads((package.AGENTS / "agents.json").read_text(encoding="utf-8"))
+    into.mkdir(parents=True)
+    for agent in catalog["agents"]:
+        if agent.get("model"):
+            data = f"glTF stand-in for {agent['id']}".encode()
+            (into / agent["id"]).mkdir()
+            (into / agent["id"] / agent["model"]["file"]).write_bytes(data)
+            agent["model"].update(bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+    (into / "agents.json").write_text(json.dumps(catalog), encoding="utf-8")
+    shutil.copy(package.AGENTS / "NOTICE.md", into / "NOTICE.md")
+    return into
+
+
 def run_package(*args):
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -44,9 +61,10 @@ class PackageTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.agents = fake_agents(self.tmp / "agents")
 
     def build(self, out):
-        code, stdout, err = run_package("--profile", PROFILE, "--target-dir", str(TARGET), "--out", str(out))
+        code, stdout, err = run_package("--profile", PROFILE, "--target-dir", str(TARGET), "--out", str(out), "--agents", str(self.agents))
         self.assertEqual(code, 0, err)
         archive = Path(stdout.strip())
         self.assertTrue(archive.is_file(), stdout)
@@ -88,16 +106,31 @@ class PackageTests(unittest.TestCase):
             # So does the agent, with its avatar window beside its worker.
             expected += ["plugins/agent/config.schema.json", "plugins/agent/plugin.toml"]
             expected += [f"plugins/agent/bin/portos-agent-worker{exe}", f"plugins/agent/bin/portos-avatar{exe}"]
-            # And the tray launcher, beside `portos`.
+            # And the tray launcher, beside `portos`, with the agents' models.
             expected.append(f"portos-tray{exe}")
+            expected += ["agents/NOTICE.md", "agents/shibu/model.vrm", "agents/shino/model.vrm", "agents/vita/model.vrm"]
         expected += [p.name for p in REPO.glob("LICENSE*") if p.is_file()]
         if exe:
             expected.append("portosw.exe")
         self.assertEqual(names, sorted(expected))
+        for agent in ("vita", "shibu", "shino"):
+            model = root / "agents" / agent / "model.vrm"
+            if model.exists():
+                self.assertEqual(model.read_bytes(), (self.agents / agent / "model.vrm").read_bytes())
         if os.name != "nt":
             self.assertTrue(os.access(root / "portos", os.X_OK))
             for name in WORKERS:
                 self.assertTrue(any(os.access(p, os.X_OK) for p in root.glob(f"plugins/*/bin/{name}")), name)
+
+    @unittest.skipIf(package.host_platform().startswith("linux-"), "Linux archives have no agents")
+    def test_the_models_must_be_the_real_files(self):
+        model = self.agents / "vita" / "model.vrm"
+        model.write_bytes(b"version https://git-lfs.github.com/spec/v1\noid sha256:0\nsize 1\n")
+        code, _, err = run_package("--profile", PROFILE, "--target-dir", str(TARGET), "--out", str(self.tmp / "d"), "--agents", str(self.agents))
+        self.assertEqual((code, "git lfs pull" in err), (1, True), err)
+        model.write_bytes(b"glTF something else")
+        code, _, err = run_package("--profile", PROFILE, "--target-dir", str(TARGET), "--out", str(self.tmp / "d"), "--agents", str(self.agents))
+        self.assertEqual((code, "SHA-256" in err), (1, True), err)
 
     def test_rebuilding_replaces_the_checksum_line(self):
         out = self.tmp / "dist"
