@@ -49,6 +49,7 @@ With an empty `[config]` the plugin finds devices itself. To list devices from t
 | `discovery_timeout_ms` | `3000` | How long to wait for devices to answer the mDNS query. |
 | `request_timeout_ms` | `5000` | How long to wait for a device. |
 | `poll_interval_ms` | `15000` | How often to look for devices and read their state, to pick up changes made elsewhere, such as with a remote or a phone. `0` turns polling off. |
+| `close_when_done` | `false` | When a clip started with `play-uri` plays to its end, stop the Default Media Receiver, so a TV goes back to its home screen. See [Going back to the home screen](#going-back-to-the-home-screen). |
 
 ## 3. Control your devices
 
@@ -69,10 +70,37 @@ Without a daemon, each command starts the plugin, finds the devices, runs and st
 | `media-player` | `play`, `pause`, `stop`, `play-uri` (`{"uri": "https://...", "title"?, "sourceType"?: "FILE" or "LIVE_STREAM", "offsetInMilliseconds"?}`) | `playback-state` (`PLAYING`, `PAUSED`, `STOPPED`, `LOADING`), `now-playing` (`active`, and the app, title and position when something plays) |
 
 - `play`, `pause` and `stop` act on whatever is playing, also when it was started from a phone. `play` and `pause` with nothing playing fail with `CONFLICT` and send nothing; `stop` with nothing playing succeeds. `stop` on an app that plays nothing, such as a game, closes the app.
-- `play-uri` starts Google's Default Media Receiver on the device and plays the URL in it. The URL must be `https://` and must not carry a user name or password. The device fetches it itself, so it must be reachable from the device. It plays until it ends or you `stop` it, which closes the Default Media Receiver; once it has ended, the device reports `STOPPED` and nothing playing.
+- `play-uri` starts Google's Default Media Receiver on the device and plays the URL in it. The URL must be `https://` and must not carry a user name or password. The device fetches it itself, so it must be reachable from the device. It plays until it ends or you `stop` it, which closes the Default Media Receiver. Once it has ended, the device reports `STOPPED`, and the Default Media Receiver stays on its idle screen until you `stop` it, unless `close_when_done` is set.
 - A device with a fixed volume, such as one connected to an amplifier over optical, has no `speaker` interface.
 
-Each device says what kind of device it is: a Chromecast or Google TV Streamer is a `STREAMING_DEVICE`, a device with video out (a TV with Chromecast built in) a `TELEVISION`, and anything else a `SPEAKER`. Port OS Cloud uses it when you share the instance. A device given in `hosts` is always a `SPEAKER`, because only mDNS says what it is.
+### Going back to the home screen
+
+When a clip started with `play-uri` ends, the Default Media Receiver stays on its idle screen, and a TV shows that until you `stop` it. With `close_when_done = true` in the instance's `[config]`, the plugin does that for you: when the clip plays to its end, it stops the Default Media Receiver, as `stop` does, and the TV goes back to its home screen a moment later. The device then reports `STOPPED` and nothing playing. In `config/instances.d/cast.toml`:
+
+```toml
+schema_version = 1
+
+[instance]
+id = "cast"
+plugin = "google-cast"
+version = "0.1.0"
+
+[config]
+close_when_done = true
+```
+
+While the clip plays, the plugin keeps a connection to the device open and watches the clip, one clip at a time on each device. It stops only a Default Media Receiver that it launched itself, and only when the clip it loaded plays to its end. It stops watching, without stopping anything, when:
+
+- the clip is cancelled, interrupted or fails instead of playing to its end;
+- another app, or someone else's cast, takes over the device;
+- you `pause`, `stop` or `play-uri` again through the plugin (a new `play-uri` watches the new clip);
+- the device goes off the network;
+- the clip's length plus ten minutes has passed, or an hour for a clip of unknown length, such as a live stream;
+- the plugin stops.
+
+The connection exists only while the plugin runs, so use it with `portos daemon`: a one-off `portos devices control` stops the plugin when it returns.
+
+ a Chromecast or Google TV Streamer is a `STREAMING_DEVICE`, a device with video out (a TV with Chromecast built in) a `TELEVISION`, and anything else a `SPEAKER`. Port OS Cloud uses it when you share the instance. A device given in `hosts` is always a `SPEAKER`, because only mDNS says what it is.
 
 A device's ID comes from its Cast ID, for example `cast/5fbcb5064e9bb44467f9b9657e048126`. It stays the same when the device gets a new IP address. A device that stops answering is listed as `unavailable`; a device that answered once stays listed until the daemon restarts, because mDNS answers are easily lost on Wi-Fi.
 

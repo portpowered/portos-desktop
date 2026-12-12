@@ -5,7 +5,9 @@ device with the canonical speaker and media-player interfaces.
 Local only: devices are found with mDNS and controlled over the Cast
 protocol on the LAN; nothing goes to Google. Config: ``hosts`` (optional
 addresses; when absent, devices are discovered), ``discovery_timeout_ms``,
-``request_timeout_ms``, ``poll_interval_ms`` (0 turns polling off).
+``request_timeout_ms``, ``poll_interval_ms`` (0 turns polling off),
+``close_when_done`` (stop the Default Media Receiver when a ``play-uri``
+clip plays to its end, so the TV goes back to its home screen).
 
 A device's native ID is its Cast ID, so it survives the device changing its
 IP address or name.
@@ -16,6 +18,7 @@ import json
 import mimetypes
 import re
 import sys
+import threading
 import urllib.parse
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
@@ -46,6 +49,10 @@ PLAYBACK = {"PLAYING": "PLAYING", "PAUSED": "PAUSED", "BUFFERING": "LOADING", "L
 
 # Cast capability bits (the mDNS ``ca`` field): the device has video out.
 VIDEO_OUT = 0x1
+# close_when_done: how long past the media's own length to keep watching,
+# and how long to watch media of unknown length (a live stream).
+WATCH_MARGIN_S = 600.0
+WATCH_UNKNOWN_S = 3600.0
 
 
 class Device:
@@ -208,6 +215,23 @@ def media_for(body: Dict[str, Any]) -> Tuple[Dict[str, Any], float]:
     return media, offset / 1000
 
 
+def watch_limit(loaded: castv2.Loaded, offset: float) -> float:
+    """How long to watch a clip for its end: its remaining length plus a
+    margin (for buffering and pauses), or an hour when its length is unknown."""
+    if loaded.duration is None:
+        return WATCH_UNKNOWN_S
+    return max(loaded.duration - offset, 0.0) + WATCH_MARGIN_S
+
+
+class Watch:
+    """A thread watching one device's ``play-uri`` clip, to stop the Default
+    Media Receiver when the clip ends (``close_when_done``)."""
+
+    def __init__(self, thread: threading.Thread, cancel: threading.Event) -> None:
+        self.thread = thread
+        self.cancel = cancel
+
+
 class Cast(Instance):
     def __init__(self) -> None:
         self.ctx: Any = None
@@ -218,11 +242,17 @@ class Cast(Instance):
         self.revision = 1
         self.poller: Optional["asyncio.Task[None]"] = None
         self.problem: Optional[str] = None  # why the last look for devices failed
+        self.close_when_done = False
+        self.watches: Dict[str, Watch] = {}  # native ID -> the watch on its clip; at most one each
+        self.launched: Dict[str, str] = {}  # native ID -> the media receiver session this plugin last launched there
+        self.retired: List[Watch] = []  # watches replaced without waiting for them, joined on stop
 
     async def validate_config(self, config):
         hosts = config.get("hosts")
         if hosts is not None and (not isinstance(hosts, list) or not all(isinstance(h, str) and h.strip() for h in hosts)):
             raise RpcError(INVALID_CONFIG, "hosts must be a list of addresses, such as [\"192.168.1.30\"]")
+        if not isinstance(config.get("close_when_done", False), bool):
+            raise RpcError(INVALID_CONFIG, "close_when_done must be true or false")
 
     async def start(self, ctx, config):
         self.ctx = ctx
@@ -231,6 +261,7 @@ class Cast(Instance):
             self.hosts = [split_host(h) for h in config["hosts"]]
         self.discovery_timeout = config.get("discovery_timeout_ms", 3000) / 1000
         self.timeout = config.get("request_timeout_ms", 5000) / 1000
+        self.close_when_done = config.get("close_when_done", False)
         await self.refresh()
         interval = config.get("poll_interval_ms", 15000) / 1000
         if interval > 0:
@@ -240,6 +271,14 @@ class Cast(Instance):
         if self.poller is not None:
             self.poller.cancel()
             self.poller = None
+        # Every watch ends, sending nothing, and its thread is joined, so
+        # none outlives the worker. A watch wakes every quarter second; one
+        # busy stopping a receiver finishes within the request timeout.
+        watches, self.watches, self.retired = list(self.watches.values()) + self.retired, {}, []
+        for watch in watches:
+            watch.cancel.set()
+        for watch in watches:
+            await asyncio.to_thread(watch.thread.join)
 
     async def health(self):
         if self.problem is not None:
@@ -334,13 +373,72 @@ class Cast(Instance):
             result = await self.call(fn, device.host, device.port, self.timeout, *args, **kwargs)
         except CastError as e:
             raise command_error(device, e) from None
+        await self.report(native)
+        return result
+
+    async def report(self, native: str) -> None:
+        """Reads the device and publishes its attributes. A device that
+        cannot be read now is left to the next poll or query."""
         try:
-            await self.read(native)
+            device = await self.read(native)
         except RpcError:
-            return result  # The command succeeded; the next poll or query reports it.
+            return
         self.revision += 1
         await self.ctx.publish_attributes(native, self.revision, attributes(device))
-        return result
+
+    async def end_watch(self, native: str) -> None:
+        """Ends the device's watch, if it has one, sending nothing."""
+        watch = self.watches.pop(native, None)
+        if watch is not None:
+            watch.cancel.set()
+            # Kept until it is joined, so stop() still joins it if this
+            # request is cancelled meanwhile.
+            self.retired = [w for w in self.retired if w.thread.is_alive()] + [watch]
+            await asyncio.to_thread(watch.thread.join)
+
+    def start_watch(self, native: str, device: Device, loaded: castv2.Loaded, offset: float) -> None:
+        """Watches the clip ``loaded`` started, on its connection, when this
+        plugin launched the media receiver it plays in; otherwise closes the
+        connection. Replaces the device's earlier watch. Runs without
+        awaiting, so the connection always ends up watched or closed."""
+        connection = loaded.connection
+        assert connection is not None
+        if loaded.launched and loaded.session:
+            self.launched[native] = loaded.session
+        ours = bool(loaded.session) and self.launched.get(native) == loaded.session
+        if not ours or loaded.media_session is None:
+            connection.close()
+            return
+        earlier = self.watches.pop(native, None)
+        if earlier is not None:
+            # Another play-uri's, made meanwhile: it ends on its own and is
+            # joined when the worker stops.
+            earlier.cancel.set()
+            self.retired = [w for w in self.retired if w.thread.is_alive()] + [earlier]
+        loop = asyncio.get_running_loop()
+        cancel = threading.Event()
+        limit = watch_limit(loaded, offset)
+        thread = threading.Thread(target=self.watch, args=(loop, native, device.name, loaded, cancel, limit), name=f"google-cast-watch-{native}")
+        self.watches[native] = Watch(thread, cancel)
+        thread.start()
+
+    def watch(self, loop: asyncio.AbstractEventLoop, native: str, name: str, loaded: castv2.Loaded, cancel: threading.Event, limit: float) -> None:
+        """A watch's thread: waits for the clip to end, stops the receiver
+        if it played to its end, and reports the device's new state."""
+        try:
+            outcome = castv2.watch(loaded, cancel, limit)
+        except CastError as e:
+            print(f"google-cast: {name}: stopping the media receiver after its clip ended failed: {e.message}", file=sys.stderr)
+            return
+        finally:
+            if loaded.connection is not None:
+                loaded.connection.close()
+        if outcome == "stopped" and not cancel.is_set():
+            report = self.report(native)
+            try:
+                asyncio.run_coroutine_threadsafe(report, loop)
+            except RuntimeError:
+                report.close()  # The worker is stopping.
 
     async def speaker(self, native: str) -> Device:
         device = await self.read(native)
@@ -370,6 +468,10 @@ class Cast(Instance):
         await self.command(native, castv2.set_volume, muted=mute)
 
     async def transport(self, native: str, kind: str) -> None:
+        if kind in ("PAUSE", "STOP"):
+            # An explicit pause or stop ends close_when_done's watch: the
+            # clip is the caller's to resume or end now.
+            await self.end_watch(native)
         if not await self.command(native, castv2.media_command, kind) and kind != "STOP":
             name = self.devices[native].name if native in self.devices else native
             raise RpcError(CONFLICT, f"nothing is playing on {name} that can be {'resumed' if kind == 'PLAY' else 'paused'}", reason="NO_MEDIA_SESSION")
@@ -389,7 +491,17 @@ class Cast(Instance):
     @message("media-player/play-uri")
     async def play_uri(self, native, msg):
         media, offset = media_for(body_of(msg))
-        await self.command(native, castv2.load, media, offset)
+        await self.end_watch(native)
+        if not self.close_when_done:
+            await self.command(native, castv2.load, media, offset)
+            return
+        device = await self.find(native)
+        try:
+            loaded = await self.call(castv2.load, device.host, device.port, self.timeout, media, offset, keep=True)
+        except CastError as e:
+            raise command_error(device, e) from None
+        self.start_watch(native, device, loaded, offset)
+        await self.report(native)
 
 
 def command_error(device: Device, e: CastError) -> RpcError:
