@@ -36,6 +36,9 @@ use crate::portos::Problem;
 
 /// Every line's recording, by its path under `agents/`.
 const CLIPS: &[(&str, &[u8])] = &[
+    ("claudia/line-1.webm", include_bytes!("../../../assets/agents/claudia/line-1.webm")),
+    ("claudia/line-2.webm", include_bytes!("../../../assets/agents/claudia/line-2.webm")),
+    ("claudia/line-3.webm", include_bytes!("../../../assets/agents/claudia/line-3.webm")),
     ("vita/line-1.webm", include_bytes!("../../../assets/agents/vita/line-1.webm")),
     ("vita/line-2.webm", include_bytes!("../../../assets/agents/vita/line-2.webm")),
     ("vita/line-3.webm", include_bytes!("../../../assets/agents/vita/line-3.webm")),
@@ -53,9 +56,7 @@ const CLIPS: &[(&str, &[u8])] = &[
 /// Agents whose lines have no recording yet: `scripts/voice_samples.mjs`
 /// records them through a Codex signed in to `ChatGPT`, which a build cannot
 /// do. The page shows their lines without a play button.
-// TODO: record Claudia's lines (`node scripts/voice_samples.mjs --only claudia`),
-// add them to CLIPS and empty this.
-pub const UNRECORDED: &[&str] = &["claudia"];
+pub const UNRECORDED: &[&str] = &[];
 
 /// The recording of `path` (`<id>/line-<n>.webm`).
 #[must_use]

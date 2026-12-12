@@ -264,8 +264,8 @@ fn the_carousel_lists_the_agents_plays_a_sample_and_chooses_one() {
     assert_eq!(text(&mut page, "document.getElementById('carousel').getAttribute('aria-roledescription')"), "carousel");
 
     // The arrow keys move through it, round to the start: Claudia, her
-    // character pack drawn as the droid draws it (through its loader). Her
-    // lines have no recordings yet: shown, not playable.
+    // character pack drawn as the droid draws it (through its loader), with
+    // her three lines to play.
     let key = "document.getElementById('carousel').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))";
     text(&mut page, key);
     assert_eq!(text(&mut page, "document.getElementById('agent-name').textContent"), "Claudia");
@@ -274,7 +274,7 @@ fn the_carousel_lists_the_agents_plays_a_sample_and_chooses_one() {
     assert_eq!(text(&mut page, "document.querySelectorAll('#stage .fake-character').length"), 1);
     let lines = text(&mut page, "[...document.querySelectorAll('#lines button')].map((b) => [b.disabled, b.getAttribute('aria-label')])");
     assert_eq!(lines.as_array().map(Vec::len), Some(3), "{lines}");
-    assert!(lines.as_array().unwrap().iter().all(|l| l[0] == true && l[1].as_str().unwrap().ends_with("(no recording yet)")), "{lines}");
+    assert!(lines.as_array().unwrap().iter().all(|l| l[0] == false && !l[1].as_str().unwrap().ends_with("(no recording yet)")), "{lines}");
     assert_eq!(text(&mut page, "document.getElementById('next').disabled"), false, "she can be chosen");
 
     // Vita's model is not installed here, so she cannot be chosen.
