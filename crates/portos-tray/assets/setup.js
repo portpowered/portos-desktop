@@ -86,7 +86,7 @@
   // ---- The agents carousel ------------------------------------------------
   //
   // One full-width slide per agent, moved by a swipe or drag, the arrow keys
-  // (Home and End), the dots under it, or a hover chevron. Each slide's
+  // (Home and End), the dots under it, or the chevrons at its sides. Each slide's
   // character is drawn live, as the droid will draw it: a VRM model, a
   // character pack, the droid's face, or the agent's initial when it cannot
   // be. A character stays drawn out of sight once shown (the last few), so

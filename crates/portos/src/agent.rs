@@ -426,7 +426,7 @@ mod tests {
         assert!(default_agent(&portos).is_none(), "her character is not installed");
         std::fs::write(claudia.join("character.json"), "{}").unwrap();
         let (agent, key, path) = default_agent(&portos).unwrap();
-        assert_eq!((agent.id.as_str(), agent.voice.as_str(), key), ("claudia", "ember", "character"));
+        assert_eq!((agent.id.as_str(), agent.voice.as_str(), key), ("claudia", "vale", "character"));
         assert_eq!(path, claudia);
     }
 }

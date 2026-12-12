@@ -328,8 +328,8 @@
 
   // The pill under the window strip says where the call is: connecting from
   // the click until the call is up, then listening, thinking or speaking;
-  // briefly that the call ended, or why it failed. Idle, the droid sleeps:
-  // "Sleeping · click to talk", or "Waiting" when a wake word listens.
+  // briefly that the call ended, or why it failed. Idle, it is hidden: the
+  // droid looks asleep and the call button says Talk.
   const status = document.getElementById("status");
   const CONNECT_WAIT_MS = 10000; // a click with no session after this is over
   // Codex answers a call in a second or two; one that has not after this is
@@ -339,7 +339,6 @@
   const FAILED_MS = 8000;
   let current = null; // the worker's session, from its last frame
   let voiceOn = false; // the worker makes a call for each session
-  let wakeWord = false; // a wake word listens
   let starting = false; // Codex is starting: a click waits for it
   let connecting = 0; // a click is waiting for its session (a timer)
   let hold = null; // {text, kind, session, timer}: an ended or failed call
@@ -373,14 +372,9 @@
     holdStatus(why, "failed", session, FAILED_MS);
   }
 
-  function idleStatus() {
-    if (state !== "idle") return null;
-    return wakeWord ? ["Waiting · say the wake word or click", "idle"] : ["Sleeping · click to talk", "idle"];
-  }
-
   function liveStatus() {
     if (current && current === hungUp) return ["Call ended", "ended"];
-    if (!current) return connecting ? [starting ? "Connecting… (Codex is starting)" : "Connecting…", "busy"] : idleStatus();
+    if (!current) return connecting ? [starting ? "Connecting… (Codex is starting)" : "Connecting…", "busy"] : null;
     if (state === "thinking") return ["Thinking", "live"];
     if (state === "speaking") return ["Speaking", "live"];
     if (state !== "listening") return null;
@@ -1201,7 +1195,6 @@
     if (session) stopConnecting();
     current = session;
     voiceOn = frame.voice === true;
-    wakeWord = frame.wake_word === true;
     starting = frame.starting === true;
     if (!session) refused = hungUp = null;
     maybeCall();

@@ -4,7 +4,7 @@
       "id": "claudia",
       "name": "Claudia",
       "about": "Sharp and a little mischievous. Watches your work so you don't have to.",
-      "voice": "ember",
+      "voice": "vale",
       "lines": [
         "Hi, I'm Claudia. Tell me what you're building and I'll keep an eye on it.",
         "Your tests are green. Want me to turn the lights back on?",
@@ -13,8 +13,8 @@
       "model": {
         "format": "character",
         "file": "character.json",
-        "bytes": 1341,
-        "sha256": "d9220a55d16c51ea7ebf3b369cec7d2e85cd4ed6f5ee72b69196e8414d7757e9",
+        "bytes": 1340,
+        "sha256": "b2732cc033dcfdbae242edca8e99c7d6a3c108dd6423e938e0e078ee745796bb",
         "title": "Claudia",
         "source": "https://claudia.gallery",
         "licence": "Included with the rights holder's permission; not covered by the Port OS code licence (agents/NOTICE.md)"

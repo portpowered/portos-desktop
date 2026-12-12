@@ -77,12 +77,10 @@ The **⋯** menu has the tray's actions: **Choose agent…** and **Setup…** op
 
 **Sounds.** The window plays short tones, like Echo's, so that you can hear when a call starts and ends: a rising two-note tone (750 Hz, then 1000 Hz) when you click or say the wake word, a short chime when the call connects, and a falling tone (1000 Hz, then 750 Hz) when the call ends for any reason. A call that fails plays a lower falling tone (500 Hz, then 375 Hz). The chime fades out as soon as the droid starts talking, so it never covers the droid's first words. The tones are quiet, are made in the page (there are no sound files), and play only on this computer: they are not sent into the call. To turn them off, set `sounds = false` ([settings](#5-settings)).
 
-A small pill under the window strip says what the droid is doing:
+A small pill under the window strip says where a call is. While the droid sleeps or waits for the wake word there is no pill: the droid looks asleep and the call button says **Talk**.
 
 | The pill | When |
 |---|---|
-| **Sleeping · click to talk** | Idle, with no session and no wake word. |
-| **Waiting · say the wake word or click** | Idle, with no session, while the wake word listens. |
 | **Connecting…** | From the click or the wake word until the voice call is up (with `voice = "off"`, until the session opens). **Connecting… (Codex is starting)** while the click waits for Codex to start. |
 | **Connecting… (Codex is slow)** | When Codex has not answered the call after 5 seconds; it usually answers in one or two. The droid may be restarting a Codex that stopped answering (see [Troubleshooting](#troubleshooting)). |
 | **Listening** | In a session, while you can talk. |

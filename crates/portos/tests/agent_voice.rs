@@ -1509,12 +1509,11 @@ fn live_a_call_codex_drops_then_a_click_calls_again() {
     });
     wait_for(Duration::from_secs(10), "the session to end", || (state(h) == "idle").then_some(()));
 
-    // Idle again: once the failure has shown, the droid sleeps, its eyes
-    // half closed and breathing.
-    let sleeping = "Sleeping · click to talk";
-    wait_for(Duration::from_secs(15), "the droid to sleep", || {
+    // Idle again: once the failure has shown, the pill goes away and the
+    // droid sleeps, its eyes half closed and breathing.
+    wait_for(Duration::from_secs(15), "the pill to hide", || {
         let s = page.eval("window.__status").ok()?;
-        (s["shown"].as_array()?.last()?["text"] == sleeping).then_some(())
+        (s["shown"].as_array()?.last()?["text"] == "").then_some(())
     });
     // (A runner that asks for reduced motion gets still eyes.)
     let eyes = page
@@ -1526,7 +1525,8 @@ fn live_a_call_codex_drops_then_a_click_calls_again() {
 
     let status = page.eval("window.__status").unwrap();
     let shown: Vec<&str> = status["shown"].as_array().unwrap().iter().filter_map(|s| s["text"].as_str()).collect();
-    assert_eq!(shown.first(), Some(&sleeping), "{shown:?}");
+    // Idle, the pill shows nothing: no "Sleeping" or "Waiting".
+    assert!(shown.iter().all(|s| !s.starts_with("Sleeping") && !s.starts_with("Waiting")), "{shown:?}");
     assert_eq!(status["calls"], 3, "{status}");
     assert_eq!(calls(&codex).iter().filter(|l| l.starts_with("v3")).count(), 2);
     assert_eq!(shown.iter().filter(|s| **s == "Connecting…").count(), 3, "{shown:?}");
