@@ -11,7 +11,9 @@
 //! dismissed; a click on the character says a line with a gesture;
 //! choosing an agent saves its model and voice in the droid's settings, and
 //! the droid restarts with that model and comes forward. A tiny VRM stands in for
-//! the agent's model; the droid has no window and a fake Codex. Needs
+//! the agent's model; the droid has no window and a fake Codex. The setup
+//! steps after the agent are a line each: Codex signed in, the camera and
+//! done. Needs
 //! `cargo build --workspace` first, and Chrome or Edge (skipped without
 //! one, except in CI).
 
@@ -457,6 +459,132 @@ fn the_boot_screen_says_why_port_os_did_not_start_and_retries() {
         assert_eq!(steps, classes, "{state}");
     }
     assert_eq!(text(&mut page, "document.getElementById('h-boot').textContent"), "Port OS is ready");
+
+    drop(page);
+    drop(browser);
+    drop(server);
+}
+
+/// The text `id` shows: each visible element's own text, in order, leaving
+/// out what only a screen reader reads (`.sr-only`).
+fn shown(page: &mut Cdp, id: &str) -> Value {
+    text(
+        page,
+        &format!(
+            "[...document.getElementById('{id}').querySelectorAll('*')]\
+             .filter((e) => !e.closest('.sr-only') && e.getClientRects().length)\
+             .map((e) => [...e.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent.trim()).join(''))\
+             .filter(Boolean)"
+        ),
+    )
+}
+
+/// The buttons `id` shows, by name.
+fn buttons(page: &mut Cdp, id: &str) -> Value {
+    text(
+        page,
+        &format!("[...document.querySelectorAll('#{id} button')].filter((b) => b.getClientRects().length).map((b) => b.textContent)"),
+    )
+}
+
+#[test]
+fn the_setup_steps_after_the_agent_are_a_line_each() {
+    let Some(exe) = browser::find_or_skip("the_setup_steps_after_the_agent_are_a_line_each") else { return };
+    let th = TestHome::new();
+    let agents = Agents::new(None);
+    // Codex installed and signed in, as `portos agent doctor` and the droid
+    // say it.
+    let doctor = json!({"codex": {"path": "codex", "version": "0.171.0"}});
+    let signed_in = first_run::codex_step(&doctor, Some(&json!({"state": "idle", "login": null})));
+    assert_eq!(signed_in["state"], "signed-in");
+    let state = json!({
+        "boot": {"stage": "ready"}, "agents": agents.page_state(&th.home), "codex": signed_in, "camera": false, "droid": true,
+    });
+    let cli = Cli { exe: workspace_bin("portos"), home_arg: Some(th.path().to_owned()), home: th.path().to_owned() };
+    let tray = Arc::new(Tray {
+        cli,
+        home: th.home.clone(),
+        agents,
+        boot: json!({}),
+        commands: Mutex::new(vec![]),
+        files: vec![],
+        state: Some(state.clone()),
+    });
+    let server = Server::start(tray.clone());
+    let dir = th.path().join("browser");
+    let browser = Browser::launch(&exe, &dir.join("profile"), &dir.join("browser.log"), &[]);
+    let mut page = browser.page();
+    page.open_with(IPC, &format!("http://127.0.0.1:{}/setup.html", server.port)).unwrap();
+    let subtitle = "document.getElementById('subtitle').getClientRects().length";
+
+    // The agent, chosen: the tray says so, and the page goes on to Codex.
+    until(&mut page, "document.getElementById('view-agents').classList.contains('on')", Duration::from_secs(30));
+    assert_eq!(text(&mut page, subtitle), 0, "no subtitle on the agent step");
+    let mut chosen = state["agents"].clone();
+    chosen["chosen"] = json!("droid");
+    text(&mut page, &format!("window.portosSetup({})", json!({"agents": chosen})));
+    until(&mut page, "document.getElementById('view-codex').classList.contains('on')", Duration::from_secs(5));
+
+    // Signed in: one line, with no status light, version or buttons, and the
+    // step's own Back and Next.
+    assert_eq!(text(&mut page, subtitle), 0, "no subtitle on the Codex step");
+    assert_eq!(text(&mut page, "document.getElementById('title').textContent"), "Set up Port OS");
+    assert_eq!(text(&mut page, "document.querySelectorAll('#progress li.on').length"), 2, "the progress bar");
+    assert_eq!(shown(&mut page, "view-codex"), json!(["You've already logged in! Using Codex."]));
+    assert_eq!(text(&mut page, "document.getElementById('h-codex').tagName"), "H2", "the line is the step's heading");
+    assert_eq!(buttons(&mut page, "view-codex"), json!([]), "no Check again or Open the droid");
+    assert_eq!(text(&mut page, "document.getElementById('codex-dot').getClientRects().length"), 0, "no status light");
+    assert_eq!(buttons(&mut page, "footer"), json!(["Back", "Next"]));
+
+    // Not signed in: the code, the sign-in page and Check again.
+    let login = json!({"state": "setup", "login": {"url": "https://auth.openai.com/codex/device", "code": "ABCD-1234"}});
+    let signing_in = first_run::codex_step(&doctor, Some(&login));
+    text(&mut page, &format!("window.portosSetup({})", json!({"codex": signing_in})));
+    assert_eq!(text(&mut page, "document.getElementById('h-codex').textContent"), "Codex");
+    let fix = shown(&mut page, "view-codex");
+    assert!(fix.as_array().unwrap().contains(&json!("ABCD-1234")), "{fix}");
+    assert_eq!(buttons(&mut page, "view-codex"), json!(["Open the sign-in page", "Check again", "Open the droid"]));
+    assert_eq!(text(&mut page, "document.getElementById('codex-dot').className"), "dot wait");
+    // Codex missing: how to install it, and Check again.
+    let missing = first_run::codex_step(&json!({"codex": {"path": null}, "advice": "Install Codex: npm install -g @openai/codex"}), None);
+    text(&mut page, &format!("window.portosSetup({})", json!({"codex": missing})));
+    let fix = shown(&mut page, "view-codex");
+    assert!(fix.as_array().unwrap().contains(&json!("Install Codex: npm install -g @openai/codex")), "{fix}");
+    assert!(buttons(&mut page, "view-codex").as_array().unwrap().contains(&json!("Check again")));
+    // Signed in again, it is one line again.
+    text(&mut page, &format!("window.portosSetup({})", json!({"codex": signed_in})));
+    assert_eq!(shown(&mut page, "view-codex"), json!(["You've already logged in! Using Codex."]));
+
+    // The camera: one switch, "Grant permissions to camera", by that name.
+    text(&mut page, "document.getElementById('next').click()");
+    until(&mut page, "document.getElementById('view-devices').classList.contains('on')", Duration::from_secs(5));
+    assert_eq!(text(&mut page, subtitle), 0, "no subtitle on the camera step");
+    assert_eq!(shown(&mut page, "view-devices"), json!(["Grant permissions to camera"]));
+    assert_eq!(text(&mut page, "document.getElementById('camera').labels[0].textContent.trim()"), "Grant permissions to camera");
+    assert_eq!(text(&mut page, "document.getElementById('camera').getAttribute('role')"), "switch");
+    assert_eq!(text(&mut page, "document.getElementById('h-devices').textContent"), "Camera", "a heading for screen readers");
+    text(&mut page, "document.getElementById('camera').click()");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !tray.commands.lock().unwrap().contains(&PageCommand::Camera(true)) {
+        assert!(Instant::now() < deadline, "the switch did not ask for the camera");
+        std::thread::sleep(POLL);
+    }
+
+    // Done: "Done!", large, and Finish, which closes the window.
+    text(&mut page, "document.getElementById('next').click()");
+    until(&mut page, "document.getElementById('view-done').classList.contains('on')", Duration::from_secs(5));
+    assert_eq!(text(&mut page, subtitle), 0, "no subtitle on the done step");
+    assert_eq!(shown(&mut page, "view-done"), json!(["Done!"]));
+    let size = text(&mut page, "parseFloat(getComputedStyle(document.getElementById('h-done')).fontSize)");
+    assert!(size.as_f64().unwrap() >= 40.0, "Done! is {size}px");
+    assert_eq!(buttons(&mut page, "footer"), json!(["Finish"]));
+    assert_eq!(text(&mut page, "document.querySelectorAll('#progress li.on').length"), 4);
+    text(&mut page, "document.getElementById('next').click()");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !tray.commands.lock().unwrap().contains(&PageCommand::Done) {
+        assert!(Instant::now() < deadline, "Finish did not close the window");
+        std::thread::sleep(POLL);
+    }
 
     drop(page);
     drop(browser);
