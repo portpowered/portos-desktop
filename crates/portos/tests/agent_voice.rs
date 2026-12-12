@@ -969,16 +969,25 @@ fn realtime_a_cut_read_late() {
 /// page time to ask; the answer comes 17 s after it does):
 /// setting the call up is not the user being quiet, so the session stays
 /// open and the call goes ahead. Before, the session closed while the page
-/// waited for the answer, and the page hung up.
+/// waited for the answer, and the page hung up. While the page waits, its
+/// pill says Codex is slow, until the call is up.
 #[test]
 fn realtime_a_call_slow_to_answer() {
     let test = "realtime_a_call_slow_to_answer";
     let config = "session_idle_seconds = 15\n";
-    let Some(seen) = voice_call_with(test, Voice::Realtime, false, false, "", config, &[("fake-call-delay-ms", "17000")]) else { return };
+    // The status pill's changes, kept in the probe the test reads.
+    let status = format!("{STATUS_PROBE}\nwindow.__probe.status = window.__status;");
+    let Some(seen) = voice_call_with(test, Voice::Realtime, false, false, &status, config, &[("fake-call-delay-ms", "17000")]) else {
+        return;
+    };
     let states: Vec<&str> = seen.probe["frames"].as_array().unwrap().iter().filter_map(|f| f["state"].as_str()).collect();
     let up = states.iter().position(|s| *s == "listening").expect("the session never listened");
     assert!(!states[up..].contains(&"idle"), "the session closed during the call: {states:?}");
     check_subtitles_and_barge_in(&seen.probe, Voice::Realtime);
+    let shown: Vec<&str> = seen.probe["status"]["shown"].as_array().unwrap().iter().filter_map(|s| s["text"].as_str()).collect();
+    let slow = shown.iter().position(|s| *s == "Connecting… (Codex is slow)").unwrap_or_else(|| panic!("never slow: {shown:?}"));
+    assert_eq!(shown[slow - 1], "Connecting…", "{shown:?}");
+    assert!(shown[slow + 1..].iter().any(|s| ["Listening", "Thinking", "Speaking"].contains(s)), "{shown:?}");
 }
 
 #[test]

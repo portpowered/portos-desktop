@@ -287,6 +287,9 @@
   // "Sleeping · click to talk", or "Waiting" when a wake word listens.
   const status = document.getElementById("status");
   const CONNECT_WAIT_MS = 10000; // a click with no session after this is over
+  // Codex answers a call in a second or two; one that has not after this is
+  // slow (busy, or being restarted by the worker), and the pill says so.
+  const SLOW_CALL_MS = 5000;
   const ENDED_MS = 2500;
   const FAILED_MS = 8000;
   let current = null; // the worker's session, from its last frame
@@ -333,7 +336,9 @@
     if (state === "thinking") return ["Thinking", "live"];
     if (state === "speaking") return ["Speaking", "live"];
     if (state !== "listening") return null;
-    if (voiceOn && refused !== current && !(call && call.up)) return ["Connecting…", "busy"];
+    if (voiceOn && refused !== current && !(call && call.up)) {
+      return [call && call.slow ? "Connecting… (Codex is slow)" : "Connecting…", "busy"];
+    }
     return ["Listening", "live"];
   }
 
@@ -517,6 +522,8 @@
       events: false, // the channel reports the droid's audio: it, not the level, sets the speaking flag
       hush: false, // cut off: the mouth stays closed until the next reply
       captioned: false, // the channel carries the droid's words
+      slow: false, // the worker has not answered the call for SLOW_CALL_MS
+      slowTimer: 0,
     };
     call = c;
     captions.reset();
@@ -556,6 +563,10 @@
       await pc.setLocalDescription(await pc.createOffer());
       await iceGathered(pc, 2000);
       if (c.closed) return;
+      c.slowTimer = setTimeout(() => {
+        c.slow = !c.closed;
+        renderStatus();
+      }, SLOW_CALL_MS);
       const res = await fetch(url("/v1/call"), {
         method: "POST",
         headers: { "Content-Type": "application/sdp" },
@@ -563,6 +574,7 @@
         cache: "no-store",
       });
       const text = await res.text();
+      clearTimeout(c.slowTimer);
       if (!res.ok) {
         const err = new Error(`call ${res.status}: ${text}`);
         err.why = text || `the droid answered ${res.status}`;
@@ -594,6 +606,7 @@
     if (!c || c.closed) return;
     c.closed = true;
     if (call === c) call = null;
+    clearTimeout(c.slowTimer);
     cancelAnimationFrame(c.raf);
     clearInterval(c.again);
     try {

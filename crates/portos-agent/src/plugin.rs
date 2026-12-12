@@ -23,7 +23,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::avatar::{AvatarRequest, AvatarServer, Frame, Say};
-use crate::codex::{BrainEvent, CodexBrain, Login, TURN_CANCELLED, home};
+use crate::codex::{BrainEvent, CodexBrain, Deadlines, Login, TURN_CANCELLED, home};
 use crate::machine::{Effect, Event, Machine, MachineError, Origin, State};
 use crate::said::{Role, Said};
 use crate::settings::{AvatarMode, Settings, Voice, typed};
@@ -172,6 +172,16 @@ impl Droid {
     /// wake loop. Only the avatar server must start: anything else that
     /// fails leaves the droid degraded, with the reason in its status.
     pub async fn start(settings: Settings, paths: Paths, detector: Option<Box<dyn wake::Detector>>) -> Result<Droid, RpcError> {
+        Self::start_with(settings, paths, detector, Deadlines::default()).await
+    }
+
+    /// [`Droid::start`] with these deadlines for Codex.
+    pub(crate) async fn start_with(
+        settings: Settings,
+        paths: Paths,
+        detector: Option<Box<dyn wake::Detector>>,
+        deadlines: Deadlines,
+    ) -> Result<Droid, RpcError> {
         let (requests_tx, requests) = mpsc::channel(32);
         let emotes = settings.vrm.as_ref().and_then(|v| v.parent()).map(|d| d.join("emotes"));
         let mut problems = Vec::new();
@@ -241,7 +251,7 @@ impl Droid {
             tray: None,
         };
         actor.handle(Event::SetupNeeded("Starting Codex".into()));
-        let task = tokio::spawn(actor.run(paths, cmds, requests, wakes));
+        let task = tokio::spawn(actor.run(paths, deadlines, cmds, requests, wakes));
         Ok(Droid { cmds: cmds_tx, surfaces, status, url: Some(url), task, window })
     }
 
@@ -351,6 +361,7 @@ impl Actor {
     async fn run(
         mut self,
         paths: Paths,
+        deadlines: Deadlines,
         mut cmds: mpsc::Receiver<Cmd>,
         mut requests: mpsc::Receiver<AvatarRequest>,
         mut wakes: mpsc::Receiver<()>,
@@ -363,7 +374,7 @@ impl Actor {
         let camera = self.settings.sees().then(|| self.avatar.camera());
         let (gestures, surfaces) = (Some(self.avatar.gestures()), Some(self.avatar.surfaces()));
         tokio::spawn(async move {
-            let brain = CodexBrain::start(&paths.codex, &paths.codex_home, events_tx, camera, gestures, surfaces).await;
+            let brain = CodexBrain::start_with(&paths.codex, &paths.codex_home, events_tx, camera, gestures, surfaces, deadlines).await;
             let _ = start.send(Done::Brain(brain.map(Box::new))).await;
         });
         let mut tick = tokio::time::interval(TICK);

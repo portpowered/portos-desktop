@@ -80,6 +80,7 @@ A small pill under the window strip says what the droid is doing:
 | **Sleeping · click to talk** | Idle, with no session and no wake word. |
 | **Waiting · say the wake word or click** | Idle, with no session, while the wake word listens. |
 | **Connecting…** | From the click or the wake word until the voice call is up (with `voice = "off"`, until the session opens). |
+| **Connecting… (Codex is slow)** | When Codex has not answered the call after 5 seconds; it usually answers in one or two. The droid may be restarting a Codex that stopped answering (see [Troubleshooting](#troubleshooting)). |
 | **Listening** | In a session, while you can talk. |
 | **Thinking** | The droid is working on what you said. |
 | **Speaking** | The droid is talking, or showing its reply. |
@@ -286,5 +287,6 @@ Interface 1.0 has no interactive components and no message for a user's action. 
 - A command the droid ran may or may not have finished when Codex stops in the middle of a turn ([`CODEX_LOST`](../reference/errors.md#codex_lost)); check before asking again.
 - Hanging up the voice call, or ending the session, while the droid works on a text request stops that request ([`TURN_CANCELLED`](../reference/errors.md#turn_cancelled)); it may have done part of it.
 - Codex's own messages appear in the daemon's log, prefixed `codex:` (`portos logs`).
+- A Codex that has stopped answering (seen after hours on a busy machine) is restarted by the droid. When Codex does not answer starting a conversation within 10 seconds, or another request (reading the account, starting or ending a call, sending a turn) within 30, the droid kills that `codex app-server`, with any process it started, and starts a fresh one; the log says `agent: codex did not answer <method>; restarting it`, then `agent: codex restarted`. A call waits for this and is started on the fresh Codex, so a click still connects, only later; if the fresh Codex does not answer either, the call fails with [`CODEX_TIMEOUT`](../reference/errors.md#codex_timeout) and the next click tries a third. The conversation so far is lost with the old Codex. A turn that was already sent is never sent again ([`CODEX_LOST`](../reference/errors.md#codex_lost)). If Codex does not start again, the instance shows it as stopped; `portos instances restart agent` starts it.
 
 Every reason the plugin reports is in the [error reference](../reference/errors.md#agent-droid).
