@@ -91,10 +91,8 @@ fn codex_models(cache: &Path) -> Vec<Value> {
         .filter(|m| m["visibility"].as_str().is_none_or(|v| v == "list"))
         .filter_map(|m| {
             let slug = m["slug"].as_str()?;
-            let efforts: Vec<&str> = m["supported_reasoning_levels"]
-                .as_array()
-                .map(|l| l.iter().filter_map(|e| e["effort"].as_str()).collect())
-                .unwrap_or_default();
+            let efforts: Vec<&str> =
+                m["supported_reasoning_levels"].as_array().into_iter().flatten().filter_map(|e| e["effort"].as_str()).collect();
             Some(json!({"slug": slug, "name": m["display_name"].as_str().unwrap_or(slug), "efforts": efforts}))
         })
         .collect()

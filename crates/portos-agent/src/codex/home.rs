@@ -46,7 +46,7 @@ pub fn config_toml(spec: &HomeSpec) -> String {
         )
     });
     if let Some(effort) = &spec.effort {
-        model.push_str(&format!("model_reasoning_effort = {}\n", quoted(effort)));
+        model = format!("{model}model_reasoning_effort = {}\n", quoted(effort));
     }
     format!(
         "# Written by the Port OS agent plugin at every start; edit the instance config instead.
