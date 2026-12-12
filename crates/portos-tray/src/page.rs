@@ -33,8 +33,9 @@ const FILES: &[(&str, &str, &[u8])] = &[
     ("/fonts.css", "text/css", include_bytes!("../../../assets/brand/fonts.css")),
     ("/manrope.woff2", "font/woff2", include_bytes!("../../../assets/brand/manrope.woff2")),
     ("/portos.svg", "image/svg+xml", include_bytes!("../../../assets/brand/portos.svg")),
-    // The droid's VRM runtime and character pack loader, to show each agent as the droid will.
+    // The droid's VRM runtime, its hover outline and character pack loader, to show each agent as the droid will.
     ("/vrm.js", "text/javascript", include_bytes!("../../portos-agent/assets/vrm.js")),
+    ("/outline.js", "text/javascript", include_bytes!("../../portos-agent/assets/outline.js")),
     ("/characters.js", "text/javascript", include_bytes!("../../portos-agent/assets/characters.js")),
 ];
 
@@ -153,9 +154,17 @@ mod tests {
     #[test]
     fn the_page_and_its_files_are_served() {
         let agents = Agents::new(None);
-        for path in
-            ["/", "/setup.html", "/setup.js", "/vrm.js", "/tokens.css", "/agents/droid/line-1.webm", "/settings.html", "/settings.js"]
-        {
+        for path in [
+            "/",
+            "/setup.html",
+            "/setup.js",
+            "/vrm.js",
+            "/outline.js",
+            "/tokens.css",
+            "/agents/droid/line-1.webm",
+            "/settings.html",
+            "/settings.js",
+        ] {
             let file = serve(path, &agents);
             assert_eq!(file.status, 200, "{path}");
             assert!(!file.body.is_empty(), "{path}");

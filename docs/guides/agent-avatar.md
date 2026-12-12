@@ -167,6 +167,8 @@ With no character, the droid is a pair of glowing eyes. On Windows and macOS, Po
 
 Claudia is drawn by her [character pack](../reference/character-pack.md): she idles, sleeps and wakes, listens, thinks and speaks with her mouth following the voice. Gestures play as her own animations: `happy` and `thumbs_up` celebrate, `surprised` looks confused, `thinking` thinks, `sad`, `nod`, `shake_head` and `wave` have animations of their own. She uses WebGL, and a slower 2D canvas where WebGL is not available. If her pack cannot be drawn, the window shows the eyes.
 
+A VRM character is drawn without the thin dark outline and white rim VRoid gives its models (MToon's outline and rim matcap): they fade in, in about 150 ms, while the pointer is over the window's character, and out when it leaves (at once with reduced motion). The model file is not changed.
+
 To use a VRM character of your own (VRM 0.x or 1.0, at most 48 MiB):
 
 ```sh

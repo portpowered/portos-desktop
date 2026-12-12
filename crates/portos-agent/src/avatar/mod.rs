@@ -51,6 +51,7 @@ const CAPTIONS: &[u8] = include_bytes!("../../assets/captions.js");
 const STYLE: &[u8] = include_bytes!("../../assets/avatar.css");
 const SUBTITLES: &[u8] = include_bytes!("../../assets/subtitles.css");
 const VRM_RUNTIME: &[u8] = include_bytes!("../../assets/vrm.js");
+const OUTLINE: &[u8] = include_bytes!("../../assets/outline.js");
 const CHARACTERS: &[u8] = include_bytes!("../../assets/characters.js");
 const A2UI_SCRIPT: &[u8] = include_bytes!("../../assets/a2ui.js");
 const A2UI_STYLE: &[u8] = include_bytes!("../../assets/a2ui.css");
@@ -566,6 +567,7 @@ async fn route(stream: &mut TcpStream, shared: &Shared, mut head: Head) -> Done 
         "/avatar.css" => Some((STYLE, CSS)),
         "/subtitles.css" => Some((SUBTITLES, CSS)),
         "/vrm.js" => Some((VRM_RUNTIME, JAVASCRIPT)),
+        "/outline.js" => Some((OUTLINE, JAVASCRIPT)),
         "/characters.js" => Some((CHARACTERS, JAVASCRIPT)),
         "/a2ui.js" => Some((A2UI_SCRIPT, JAVASCRIPT)),
         "/a2ui.css" => Some((A2UI_STYLE, CSS)),

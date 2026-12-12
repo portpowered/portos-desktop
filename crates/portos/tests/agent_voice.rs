@@ -312,17 +312,35 @@ const VOICE_LEVEL: &str = r#"
 /// a model is configured: it records what the page asks of the character,
 /// and fetches each emote's definition from the URL the page gives it, as
 /// the runtime does. The character shows (`ready`) only on
-/// `window.__vrmReady()`; until then the eyes show.
+/// `window.__vrmReady()`; until then the eyes show. As three.js does, it
+/// announces its scene to `__THREE_DEVTOOLS__` when made; the model's `MToon`
+/// materials (`window.__vrmMaterials`: a surface and its outline pass, with
+/// a rim) are added to it just before the first frame.
 const VRM_STUB: &str = r#"
 (() => {
   const g = () => window.__gestures;
   const now = () => performance.now();
   let ready;
-  window.__vrmReady = () => ready && ready();
+  let scene;
+  const mtoon = (isOutline) => ({ isMToonMaterial: true, isOutline, visible: true, outlineWidthFactor: 0.004,
+    matcapFactor: { r: 1, g: 1, b: 1 }, parametricRimColorFactor: { r: 0.5, g: 0.5, b: 0.5 } });
+  window.__vrmMaterials = [mtoon(false), mtoon(true)];
+  window.__vrmReady = () => {
+    if (!ready) return;
+    const model = { material: window.__vrmMaterials, traverse(f) { f(model); } };
+    const added = new Event("childadded");
+    added.child = model;
+    scene.dispatchEvent(added);
+    ready();
+  };
   Object.defineProperty(window, "echoVrm", { configurable: false, writable: false, value: {
     mount(o) {
       ready = o.ready;
       g().mounted = true;
+      scene = new EventTarget();
+      scene.isScene = true;
+      scene.traverse = (f) => f(scene);
+      window.__THREE_DEVTOOLS__?.dispatchEvent(new CustomEvent("observe", { detail: scene }));
       return {
         state(name) { g().states.push(name); },
         mouth(shape) { g().mouths.push({ at: now(), shape: shape === undefined ? null : shape }); },
@@ -340,6 +358,21 @@ const VRM_STUB: &str = r#"
   }});
 })();
 "#;
+
+/// The stub's materials: the surface's and the outline pass's outline width,
+/// whether the outline pass is drawn, and the matcap's and rim colour's red.
+const VRM_OUTLINE: &str = "(([surface, pass]) => [surface.outlineWidthFactor, pass.outlineWidthFactor, pass.visible,                            surface.matcapFactor.r, surface.parametricRimColorFactor.r])(window.__vrmMaterials)";
+
+/// The VRM character's outline and rim are off until the pointer is over it
+/// (`#stage`), fade in, and fade out when it leaves.
+fn vrm_outline_on_hover(page: &mut browser::Cdp) {
+    let outline = |page: &mut browser::Cdp| page.eval(VRM_OUTLINE).ok().map(|v| v.to_string());
+    assert_eq!(outline(page).as_deref(), Some("[0,0,false,0,0]"), "no outline before the pointer is over it");
+    page.call("Input.dispatchMouseEvent", json!({"type": "mouseMoved", "x": 100, "y": 100})).unwrap();
+    wait_for(Duration::from_secs(5), "the outline", || (outline(page)? == "[0.004,0.004,true,1,0.5]").then_some(()));
+    page.call("Input.dispatchMouseEvent", json!({"type": "mouseMoved", "x": -1, "y": -1})).unwrap();
+    wait_for(Duration::from_secs(5), "no outline", || (outline(page)? == "[0,0,false,0,0]").then_some(()));
+}
 
 /// The droid's caption bubble, when shown.
 const BUBBLE: &str =
@@ -1308,7 +1341,8 @@ fn check_gesture_while_speaking(seen: &Seen, name: &str) {
 
 /// Each built-in gesture plays on the page; the brain's `gesture` tool
 /// gets typed errors for a name that is no gesture and when no page is
-/// open. Text turns, `voice = "off"`, a (synthetic) VRM model.
+/// open. Text turns, `voice = "off"`, a (synthetic) VRM model, whose outline
+/// shows only while the pointer is over it.
 #[test]
 fn each_gesture_plays_on_the_page() {
     let Some(exe) = browser::find_or_skip("each_gesture_plays_on_the_page") else { return };
@@ -1361,6 +1395,7 @@ fn each_gesture_plays_on_the_page() {
     wait_for(Duration::from_secs(10), "the character", || {
         page.eval("document.body.classList.contains('vrm')").ok()?.as_bool()?.then_some(())
     });
+    vrm_outline_on_hover(&mut page);
     start_session(h, &json!({"initialText": "gesture thumbs_up"}));
     answers(builtins.len() + 3);
     let g = wait_for(Duration::from_secs(10), "the last gesture to end", || {

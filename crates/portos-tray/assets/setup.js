@@ -110,14 +110,18 @@
   let packs = Promise.resolve(); // packs load one at a time (characters.js)
   const models = new Map(); // a VRM's URL -> a promise of a blob: URL of it
 
+  // The VRM runtime, and outline.js (the character's outline only while
+  // the pointer or the focus is on it; without it, it always shows).
   function loadVrm() {
-    vrmScript ??= new Promise((resolve) => {
-      const s = document.createElement("script");
-      s.src = "vrm.js";
-      s.onload = () => resolve(!!window.echoVrm);
-      s.onerror = () => resolve(false);
-      document.head.appendChild(s);
-    });
+    const script = (src) =>
+      new Promise((resolve) => {
+        const s = document.createElement("script");
+        s.src = src;
+        s.onload = () => resolve(true);
+        s.onerror = () => resolve(false);
+        document.head.appendChild(s);
+      });
+    vrmScript ??= Promise.all([script("vrm.js"), script("outline.js")]).then(() => !!window.echoVrm);
     return vrmScript;
   }
 
@@ -226,7 +230,7 @@
     pane.className = `pane ${state}`;
     pane.dataset.agent = agent.id;
     stage.append(pane);
-    const slide = { agent, pane, character: null, face: null, ready: false, dead: false, used: 0 };
+    const slide = { agent, pane, character: null, outline: null, face: null, ready: false, dead: false, used: 0 };
     slides.set(agent.id, slide);
     build(slide);
     return slide;
@@ -238,6 +242,7 @@
     slide.pane.classList.add("live");
     slide.pane.querySelector(".loading")?.remove();
     if (slide.pane.classList.contains("warming")) slide.pane.classList.replace("warming", "parked");
+    slide.outline?.ready();
     if (slide === shown) {
       stage.dataset.ready = slide.agent.id;
     } else {
@@ -249,6 +254,8 @@
   function broken(slide, box) {
     if (slide.dead) return;
     slide.character = null;
+    slide.outline?.dispose();
+    slide.outline = null;
     slide.pane.replaceChildren(monogram(slide.agent));
     slide.ready = true;
     if (box) box.remove();
@@ -301,7 +308,7 @@
     sharp.style.setProperty("--ss", (window.devicePixelRatio || 1) >= 2 ? "1" : "2");
     box.append(sharp);
     let failed = false;
-    const handle = window.echoVrm.mount({
+    const options = {
       stage: sharp,
       model: src,
       emote: (name) => `agents/emotes/${encodeURIComponent(name)}`,
@@ -311,9 +318,16 @@
         failed = true;
         broken(slide, box);
       },
-    });
-    if (slide.dead || failed) return handle.dispose();
+    };
+    const mount = () => window.echoVrm.mount(options);
+    const { character: handle, outline } = window.portosOutline ? window.portosOutline.mount(mount) : { character: mount(), outline: null };
+    if (slide.dead || failed) {
+      outline?.dispose();
+      return handle.dispose();
+    }
     slide.character = handle;
+    slide.outline = outline;
+    outline?.show(slide === shown && pointed());
     handle.state(slide === shown && speaking ? "speaking" : "idle");
   }
 
@@ -380,6 +394,7 @@
 
   function dispose(slide) {
     slide.dead = true;
+    slide.outline?.dispose();
     slide.character?.dispose();
     slide.character = null;
     slide.pane.remove();
@@ -419,6 +434,7 @@
     const old = shown;
     shown = next;
     next.used = ++uses;
+    outlined();
     delete stage.dataset.ready;
     next.pane.classList.remove("parked", "warming");
     next.character?.pause?.(false);
@@ -466,6 +482,19 @@
       setTimeout(end, 600); // if the transition never ends (a hidden window)
     });
   }
+
+  // The character's outline shows only while the pointer is over it (the
+  // button over the character) or the keyboard focus is on it.
+  let hovered = false;
+  const pointed = () => hovered || $("hi").matches(":focus-visible");
+  function outlined() {
+    const on = pointed();
+    slides.forEach((s) => s.outline?.show(s === shown && on));
+  }
+  $("hi").addEventListener("pointerenter", () => ((hovered = true), outlined()));
+  $("hi").addEventListener("pointerleave", () => ((hovered = false), outlined()));
+  $("hi").addEventListener("focus", outlined);
+  $("hi").addEventListener("blur", outlined);
 
   // A drag that left the slide where it was: back into place.
   function settle() {
