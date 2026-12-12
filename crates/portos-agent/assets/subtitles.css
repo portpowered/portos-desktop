@@ -38,6 +38,17 @@
   opacity: 1;
 }
 
+/* A narrow window (its grips, resize.js): narrower margins, so the
+   longest line still fits above the call button. */
+@media (max-width: 320px) {
+  #subtitle {
+    left: var(--space-2, 8px);
+    right: var(--space-2, 8px);
+    max-width: calc(100vw - 2 * var(--space-2, 8px));
+    padding-inline: var(--space-3, 12px);
+  }
+}
+
 /* The sign-in card covers the face: no subtitles over it. */
 body.login #subtitle {
   display: none;

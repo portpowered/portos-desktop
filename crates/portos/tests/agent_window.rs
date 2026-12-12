@@ -273,12 +273,12 @@ fn the_page_frames_the_character_at_any_size() {
         .unwrap();
     assert_eq!(sent(&mut page), ["zoom:in"]);
 
-    // A long subtitle, and a surface with more than fits.
-    page.eval(
-        "const s = document.getElementById('subtitle'); s.textContent = 'The kitchen light is off, the hall light is dimmed to \
-         forty percent and the porch light stays on until eleven tonight.'; s.classList.add('shown'); true",
-    )
-    .unwrap();
+    // The longest subtitle captions.js shows (84 characters: two rows of
+    // 42), and a surface with more than fits.
+    let line = "The kitchen light is off, the hall light is at forty percent; the porch is on later.";
+    assert_eq!(line.chars().count(), 84);
+    page.eval(&format!("const s = document.getElementById('subtitle'); s.textContent = {}; s.classList.add('shown'); true", json!(line)))
+        .unwrap();
     let rows: Vec<Value> = (0..14).map(|i| json!({"id": format!("t{i}"), "component": "Text", "text": format!("Line {i}")})).collect();
     let mut components =
         vec![json!({"id": "root", "component": "Column", "children": (0..14).map(|i| format!("t{i}")).collect::<Vec<_>>()})];
