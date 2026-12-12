@@ -65,7 +65,7 @@ def fake_agents(into: Path) -> Path:
             (into / agent["id"]).mkdir()
             if agent["model"].get("format") == "character":
                 assets = []
-                for name in ("character.js", "portrait.png"):
+                for name in ("character.js", "portrait.png", "poster.png"):
                     part = f"{name} stand-in for {agent['id']}".encode()
                     (into / agent["id"] / name).write_bytes(part)
                     assets.append({"path": name, "bytes": len(part), "sha256": hashlib.sha256(part).hexdigest()})
@@ -226,7 +226,7 @@ class StagerTests(unittest.TestCase):
         )
         # The agents' models, beside the tray, with their notices.
         models = sorted(p.relative_to(staged).as_posix() for p in (staged / "agents").rglob("*") if p.is_file())
-        claudia = ["agents/claudia/character.js", "agents/claudia/character.json", "agents/claudia/portrait.png"]
+        claudia = ["agents/claudia/character.js", "agents/claudia/character.json", "agents/claudia/portrait.png", "agents/claudia/poster.png"]
         self.assertEqual(models, ["agents/NOTICE.md", *claudia, "agents/shibu/model.vrm", "agents/shino/model.vrm", "agents/vita/model.vrm"])
         self.assertEqual((staged / "agents" / "vita" / "model.vrm").read_bytes(), (self.agents / "vita" / "model.vrm").read_bytes())
         self.assertEqual((staged / "portos.managed").read_bytes(), b"msi\n")

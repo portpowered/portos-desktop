@@ -6,13 +6,18 @@
   "assets": [
     {
       "path": "character.js",
-      "bytes": 229981,
-      "sha256": "e4d2282e31665c852f24a655e7d1f9e049b0a962cdf13ca791afad4dc584c1e5"
+      "bytes": 230130,
+      "sha256": "811f5cb1cbf444ac9c59d67663a0323badf8f84ef1cc3f46aad9ab0f461717b3"
     },
     {
       "path": "portrait.png",
       "bytes": 2006615,
       "sha256": "e6aa71dfbcf1d3b4c066cb63dc30c067e5fddcd604fb6603d38d0699981ce955"
+    },
+    {
+      "path": "poster.png",
+      "bytes": 3306537,
+      "sha256": "25f151a8c3ffaaac71fb851fccd710d5b65db3d95636c609555555a47c28b955"
     }
   ],
   "frame": {
@@ -26,7 +31,7 @@
     },
     "framing": {
       "chin": 0.48,
-      "bottom": 1.0
+      "bottom": 1
     }
   },
   "states": {

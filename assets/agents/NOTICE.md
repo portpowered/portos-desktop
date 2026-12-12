@@ -6,8 +6,9 @@
 rights holder's permission and not covered by the repository's code licence.
 
 This covers Claudia's character pack (`agents/claudia/`): her portrait
-(`portrait.png`) and the drawing data in her script (`character.js`: the
-shapes, rig and animation tuning that draw her face, hair and expressions).
+(`portrait.png`), her poster (`poster.png`, a frame drawn by her script) and
+the drawing data in her script (`character.js`: the shapes, rig and animation
+tuning that draw her face, hair and expressions).
 You may not reuse, modify or redistribute them apart from Port OS without the
 rights holder's permission. Port OS's own code in `character.js` (the part
 that connects her to the droid) is under the repository's licence. Her name in
@@ -15,9 +16,9 @@ Port OS, her voice and her sample lines are Port OS's.
 
 | Agent | Files | Source | SHA-256 of `character.json` |
 |---|---|---|---|
-| Claudia | `agents/claudia/character.json`, `character.js`, `portrait.png` | <https://claudia.gallery> | `583c8d0c77dcd6577fea871ed344c0e5d95f3cd65f943687d588479acaffed69` |
+| Claudia | `agents/claudia/character.json`, `character.js`, `portrait.png`, `poster.png` | <https://claudia.gallery> | `766420408bad8b1055e782778b5a7a97829812e5c6f13439256f05ed8420fff1` |
 
-`character.json` names the size and SHA-256 of the other two files.
+`character.json` names the size and SHA-256 of the other three files.
 
 ## Vita, Shibu and Shino
 

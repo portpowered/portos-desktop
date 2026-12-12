@@ -233,6 +233,11 @@ fn claudia_s_manifest_and_script() {
         assert!(m.gestures.contains_key(&gesture.name), "{}", gesture.name);
     }
     assert_eq!((m.frame.width, m.frame.height), (1122, 1402));
+    // Her poster (the tray's still of her) is a listed file, after her art:
+    // a Port OS that does not know posters shows a pack's first image.
+    let images: Vec<&str> =
+        m.assets.iter().map(|a| a.path.as_str()).filter(|p| Path::new(p).extension().is_some_and(|e| e == "png")).collect();
+    assert_eq!(images, ["portrait.png", "poster.png"]);
 }
 
 /// The tests' fake pack (`tests/fixtures/character`) checks out, so the

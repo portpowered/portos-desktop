@@ -313,6 +313,7 @@
     slide.outline?.ready();
     if (slide === shown) {
       stage.dataset.ready = slide.agent.id;
+      if (speaking && slide.agent.format === "character") slide.character?.state("speaking");
     } else {
       slide.character?.pause?.(true);
     }
@@ -400,9 +401,10 @@
     strike(slide);
   }
 
-  // A pack's art as a still, placed as the pack places it (the loader's
-  // `fit`; without it, its frame's crop scaled to fit, centred across and
-  // kept to the top).
+  // A pack's still, placed as the pack places its art (the loader's `fit`;
+  // without it, its frame's crop scaled to fit, centred across and kept to
+  // the top): its poster (`poster.png`, a frame of its renderer over the
+  // crop, so the live character takes over where it stands), else its art.
   async function poster(agent, box) {
     const base = agent.model.slice(0, agent.model.lastIndexOf("/") + 1);
     let manifest;
@@ -411,10 +413,14 @@
     } catch {
       return;
     }
-    const art = manifest.assets?.find((a) => /\.(png|webp|jpe?g)$/i.test(a.path));
+    const assets = manifest.assets || [];
+    const still = assets.find((a) => a.path === "poster.png");
+    const art = still || assets.find((a) => /\.(png|webp|jpe?g)$/i.test(a.path));
     const frame = manifest.frame;
     if (!art || !frame?.width || !frame?.height) return;
     const crop = frame.crop || { x: 0, y: 0, width: frame.width, height: frame.height };
+    // The part of the art the image covers, in the art's pixels.
+    const covers = still ? crop : { x: 0, y: 0, width: frame.width, height: frame.height };
     const url = base + art.path.split("/").map(encodeURIComponent).join("/");
     const img = new Image();
     img.src = url;
@@ -432,8 +438,8 @@
       if (!w || !h) return;
       const s = Math.min(w / crop.width, h / crop.height);
       const f = window.portosCharacters?.fit?.(manifest, w, h) || { scale: s, x: w / 2 - (crop.x + crop.width / 2) * s, y: -crop.y * s };
-      layer.style.backgroundSize = `${frame.width * f.scale}px ${frame.height * f.scale}px`;
-      layer.style.backgroundPosition = `${f.x}px ${f.y}px`;
+      layer.style.backgroundSize = `${covers.width * f.scale}px ${covers.height * f.scale}px`;
+      layer.style.backgroundPosition = `${f.x + covers.x * f.scale}px ${f.y + covers.y * f.scale}px`;
     };
     new ResizeObserver(place).observe(box);
     box.append(layer);
@@ -457,7 +463,9 @@
     }
     if (slide.dead) return handle.dispose();
     slide.character = handle;
-    handle.state(slide === shown && speaking ? "speaking" : restState(agent));
+    // Her first frame in her pose, as her poster shows her; a line she is
+    // already saying takes over once it is drawn (drawn()).
+    handle.state(restState(agent));
     if (slide !== shown && slide.ready) handle.pause?.(true);
   }
 
