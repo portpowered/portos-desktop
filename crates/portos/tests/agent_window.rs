@@ -352,13 +352,13 @@ fn the_page_frames_the_character_at_any_size() {
 /// The tests' VRM figure: its head bone is this far above its hips (one
 /// torso, the VRM runtime's unit for framing).
 const TORSO: f64 = 0.55;
-/// Its chin, in torso lengths under the head bone, as on the agents' VRoid
+/// Its chin, in torso lengths under the head bone, as on the agents' `VRoid`
 /// models (Vita's is 0.06).
 const CHIN: f64 = 0.06;
 
 /// A VRM 1.0 figure for the tests: a humanoid's bones in their rest pose, a
 /// red box for the head (from the chin to 0.45 torso lengths over the head
-/// bone, about where a VRoid head's hair ends) and a blue one for the torso
+/// bone, about where a `VRoid` head's hair ends) and a blue one for the torso
 /// (the hips to under the neck), unlit so the colours come out as they are.
 fn figure_vrm() -> Vec<u8> {
     // A unit cube: 8 corners, 12 triangles.
@@ -397,7 +397,7 @@ fn figure_vrm() -> Vec<u8> {
         bone("rightUpperArm", [-0.18, 0.15, 0.0], &[15]),
         bone("rightLowerArm", [-0.25, 0.0, 0.0], &[16]),
         bone("rightHand", [-0.25, 0.0, 0.0], &[]),
-        {"name": "Head", "mesh": 0, "translation": [0.0, (chin + crown) / 2.0 - head, 0.0], "scale": [0.24, crown - chin, 0.2]},
+        {"name": "Head", "mesh": 0, "translation": [0.0, f64::midpoint(chin, crown) - head, 0.0], "scale": [0.24, crown - chin, 0.2]},
         {"name": "Body", "mesh": 1, "translation": [0.0, (shoulders - hips) / 2.0, 0.0], "scale": [0.36, shoulders - hips, 0.2]},
     ]);
     let names = [
@@ -446,7 +446,7 @@ fn figure_vrm() -> Vec<u8> {
         }},
     });
     let mut json = gltf.to_string().into_bytes();
-    while json.len() % 4 != 0 {
+    while !json.len().is_multiple_of(4) {
         json.push(b' ');
     }
     let chunk = |out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]| {
