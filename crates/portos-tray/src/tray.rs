@@ -28,6 +28,7 @@ use portos_tray::agents::Agents;
 use portos_tray::first_run;
 use portos_tray::page::{self, Command};
 use portos_tray::portos::{self, Cli, Report, Stage};
+use portos_tray::settings;
 
 use crate::autostart::{self, Autostart};
 use crate::instance;
@@ -66,6 +67,10 @@ enum User {
     PageState(Value),
     /// Quitting: the droid's window was asked to close (or could not be).
     DroidClosed,
+    /// A message from the Droid settings window.
+    SettingsCommand(String),
+    /// New state for the Droid settings window.
+    SettingsState(Value),
 }
 
 /// How long Quit waits for the droid's window to close before the tray
@@ -208,6 +213,33 @@ fn open_setup(target: &EventLoopWindowTarget<User>, proxy: &Proxy, agents: &Arc<
     Ok(Setup { window, webview, _context: context, view })
 }
 
+/// The Droid settings window ([`settings`]), beside the setup window.
+struct SettingsWindow {
+    window: Window,
+    webview: WebView,
+    _context: WebContext,
+}
+
+fn open_settings(target: &EventLoopWindowTarget<User>, proxy: &Proxy, agents: &Arc<Agents>, home: &Home) -> Result<SettingsWindow, String> {
+    let window = WindowBuilder::new()
+        .with_title("Droid settings")
+        .with_inner_size(LogicalSize::new(600.0, 780.0))
+        .with_min_inner_size(LogicalSize::new(420.0, 480.0))
+        .build(target)
+        .map_err(|e| e.to_string())?;
+    let proxy = proxy.clone();
+    let agents = agents.clone();
+    let mut context = WebContext::new(Some(first_run::webview_data_dir(home)));
+    let webview = WebViewBuilder::new_with_web_context(&mut context)
+        .with_custom_protocol("portos".into(), move |_, request| serve(&agents, &request))
+        .with_url(format!("{ORIGIN}settings.html"))
+        .with_ipc_handler(move |request| proxy.send(User::SettingsCommand(request.body().clone())))
+        .with_navigation_handler(|to| to.starts_with(ORIGIN))
+        .build(&window)
+        .map_err(|e| e.to_string())?;
+    Ok(SettingsWindow { window, webview, _context: context })
+}
+
 struct Tray {
     home: Home,
     cli: Cli,
@@ -218,10 +250,12 @@ struct Tray {
     open: MenuItem,
     choose_item: MenuItem,
     setup_item: MenuItem,
+    settings_item: MenuItem,
     start_at_sign_in: CheckMenuItem,
     quit: MenuItem,
     icon: Option<TrayIcon>,
     setup: Option<Setup>,
+    settings: Option<SettingsWindow>,
     agents: Arc<Agents>,
     /// The page's `boot` state: the start's step, or how it ended.
     boot: Value,
@@ -352,6 +386,46 @@ impl Tray {
         }
     }
 
+    fn open_settings(&mut self, target: &EventLoopWindowTarget<User>) {
+        if let Some(open) = &self.settings {
+            open.window.set_minimized(false);
+            open.window.set_focus();
+            return;
+        }
+        match open_settings(target, &self.proxy, &self.agents, &self.home) {
+            Ok(window) => self.settings = Some(window),
+            Err(e) => log(&self.home, &format!("cannot open the settings window: {e}")),
+        }
+    }
+
+    /// The settings window's state, read again (on a worker thread).
+    fn load_settings(&self) {
+        if self.settings.is_none() {
+            return;
+        }
+        let (cli, home, agents, proxy) = (self.cli.clone(), self.home.clone(), self.agents.clone(), self.proxy.clone());
+        std::thread::spawn(move || proxy.send(User::SettingsState(settings::load(&cli, &home, &agents))));
+    }
+
+    fn settings_command(&mut self, body: &str, target: &EventLoopWindowTarget<User>) {
+        let Some(command) = settings::Command::parse(body) else { return };
+        match command {
+            settings::Command::Load => self.load_settings(),
+            settings::Command::Save(changes) => {
+                let (cli, home, agents, proxy) = (self.cli.clone(), self.home.clone(), self.agents.clone(), self.proxy.clone());
+                std::thread::spawn(move || proxy.send(User::SettingsState(settings::save(&cli, &home, &agents, &changes))));
+            }
+            settings::Command::ChooseAgent => self.open_setup(target, View::Agents),
+            settings::Command::Close => self.settings = None,
+        }
+    }
+
+    fn settings_state(&self, state: &Value) {
+        if let Some(open) = &self.settings {
+            let _ = open.webview.evaluate_script(&format!("window.portosSettings && window.portosSettings({state})"));
+        }
+    }
+
     fn page_state(&self, state: &Value) {
         if let Some(setup) = &self.setup {
             let _ = setup.webview.evaluate_script(&format!("window.portosSetup && window.portosSetup({state})"));
@@ -373,6 +447,7 @@ impl Tray {
     /// the daemon next) exits at once.
     fn quit(&mut self, flow: &mut ControlFlow, close_droid: bool) {
         self.setup = None;
+        self.settings = None;
         self.icon = None;
         self.stop.cancel();
         if !close_droid || !self.ready {
@@ -422,11 +497,13 @@ impl Tray {
             Event::UserEvent(User::Menu(e)) if e.id == *self.open.id() => self.show_droid(target),
             Event::UserEvent(User::Menu(e)) if e.id == *self.choose_item.id() => self.open_setup(target, View::Agents),
             Event::UserEvent(User::Menu(e)) if e.id == *self.setup_item.id() => self.open_setup(target, View::Setup),
+            Event::UserEvent(User::Menu(e)) if e.id == *self.settings_item.id() => self.open_settings(target),
             Event::UserEvent(User::Menu(e)) if e.id == *self.start_at_sign_in.id() => self.toggle_start_at_sign_in(),
             Event::UserEvent(User::Menu(e)) if e.id == *self.quit.id() => self.quit(flow, true),
             Event::UserEvent(User::Launch(instance::Request::Show)) => self.show_droid(target),
             Event::UserEvent(User::Launch(instance::Request::Setup)) => self.open_setup(target, View::Setup),
             Event::UserEvent(User::Launch(instance::Request::Choose)) => self.open_setup(target, View::Agents),
+            Event::UserEvent(User::Launch(instance::Request::Settings)) => self.open_settings(target),
             Event::UserEvent(User::Launch(instance::Request::SignIn)) => {
                 if let Some(autostart) = &self.autostart {
                     self.start_at_sign_in.set_checked(autostart.enabled());
@@ -459,6 +536,8 @@ impl Tray {
             }
             Event::UserEvent(User::Chosen(state)) => {
                 self.page_state(&state);
+                // The settings window names the agent the droid is now.
+                self.load_settings();
                 // The droid came forward: the setup goes on in front of it.
                 if let Some(setup) = self.setup.as_ref().filter(|s| s.view == View::Setup) {
                     setup.window.set_focus();
@@ -470,6 +549,13 @@ impl Tray {
             }
             Event::UserEvent(User::PageCommand(body)) => self.page_command(&body, target),
             Event::UserEvent(User::PageState(state)) => self.page_state(&state),
+            Event::UserEvent(User::SettingsCommand(body)) => self.settings_command(&body, target),
+            Event::UserEvent(User::SettingsState(state)) => self.settings_state(&state),
+            Event::WindowEvent { event: WindowEvent::CloseRequested, window_id, .. }
+                if self.settings.as_ref().is_some_and(|s| s.window.id() == window_id) =>
+            {
+                self.settings = None;
+            }
             Event::WindowEvent { event: WindowEvent::CloseRequested, window_id, .. }
                 if self.setup.as_ref().is_some_and(|s| s.window.id() == window_id) =>
             {
@@ -525,6 +611,7 @@ pub fn run(home: Home, cli: Cli, request: instance::Request) -> Result<(), Strin
     let open = MenuItem::new("Open droid", true, None);
     let choose_item = MenuItem::new("Choose agent...", true, None);
     let setup_item = MenuItem::new("Setup...", true, None);
+    let settings_item = MenuItem::new("Droid settings...", true, None);
     let start_at_sign_in =
         CheckMenuItem::new("Start at sign-in", autostart.is_some(), autostart.as_ref().is_some_and(Autostart::enabled), None);
     let quit = MenuItem::new("Quit", true, None);
@@ -532,6 +619,7 @@ pub fn run(home: Home, cli: Cli, request: instance::Request) -> Result<(), Strin
     menu.append_items(&[
         &open,
         &choose_item,
+        &settings_item,
         &setup_item,
         &PredefinedMenuItem::separator(),
         &start_at_sign_in,
@@ -552,10 +640,12 @@ pub fn run(home: Home, cli: Cli, request: instance::Request) -> Result<(), Strin
         open,
         choose_item,
         setup_item,
+        settings_item,
         start_at_sign_in,
         quit,
         icon: None,
         setup: None,
+        settings: None,
         agents,
         boot: page::starting(Stage::Daemon),
         ready: false,
@@ -563,6 +653,7 @@ pub fn run(home: Home, cli: Cli, request: instance::Request) -> Result<(), Strin
         quitting: None,
     };
     let mut first = open_setup_now;
+    let mut open_settings_now = request == instance::Request::Settings && !open_setup_now;
     event_loop.run(move |event, target, flow| {
         // The runtime serves the endpoint; the owner keeps the tray's lock.
         let _keep = (&rt, &owner);
@@ -571,6 +662,10 @@ pub fn run(home: Home, cli: Cli, request: instance::Request) -> Result<(), Strin
             // A first run's setup comes first; otherwise what was asked.
             let view = if request == instance::Request::Choose && !first_run::needs_setup(&tray.home) { View::Agents } else { View::Setup };
             tray.open_setup(target, view);
+        }
+        if open_settings_now {
+            open_settings_now = false;
+            tray.open_settings(target);
         }
         tray.handle(event, target, flow);
         if *flow != ControlFlow::Exit {

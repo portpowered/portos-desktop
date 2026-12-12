@@ -20,6 +20,9 @@
     "session_idle_seconds": {"type": "integer", "minimum": 5, "maximum": 3600},
     "unattended": {"type": "boolean"},
     "camera": {"type": "boolean"},
-    "sounds": {"type": "boolean"}
+    "sounds": {"type": "boolean"},
+    "live_instructions": {"type": "string", "maxLength": 4000},
+    "codex_instructions": {"type": "string", "maxLength": 8000},
+    "codex_reasoning_effort": {"type": "string", "enum": ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"]}
   }
 }

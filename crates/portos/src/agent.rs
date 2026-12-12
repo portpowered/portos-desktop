@@ -6,10 +6,10 @@ use portos_agent::doctor::{self, DoctorInput, PluginCheck};
 use portos_config::{Home, Trust, TrustState, read_plugin};
 use serde_json::{Map, Value, json};
 
-use crate::AgentCmd;
 use crate::client::{Client, Need};
 use crate::exit::{self, Failure};
 use crate::output::Out;
+use crate::{AgentCmd, AgentSettingsCmd};
 
 /// The droid's instance ID.
 pub const INSTANCE: &str = "agent";
@@ -30,7 +30,119 @@ pub async fn run(home: &Home, ne: bool, cmd: AgentCmd, out: Out) -> Result<(), F
             model.save(&dest).map_err(|e| Failure::new(exit::FAILURE, format!("cannot write {}: {e}", dest.display())))?;
             set_config(home, ne, &[("wake_engine", json!("template")), ("wake_model", json!(dest.display().to_string()))], out).await
         }
+        AgentCmd::Settings { cmd: None | Some(AgentSettingsCmd::Show) } => {
+            let config = current_config(home)?.ok_or_else(no_droid)?;
+            print_settings(&settings_view(home, &config), out);
+            Ok(())
+        }
+        AgentCmd::Settings { cmd: Some(AgentSettingsCmd::Set { pairs }) } => set_settings(home, ne, &pairs, out).await,
     }
+}
+
+fn no_droid() -> Failure {
+    Failure::new(exit::TARGET, "there is no droid yet; run `portos agent setup` first")
+}
+
+/// `portos agent settings`: the settings people change
+/// ([`portos_agent::editable`]), each with its value (`null` when not set)
+/// and default; what the window offers for them; and the `AGENTS.md` the
+/// droid's Codex gets before the person's own instructions.
+fn settings_view(home: &Home, config: &Map<String, Value>) -> Value {
+    use portos_agent::editable::{self, SETTINGS};
+    let settings: Map<String, Value> =
+        SETTINGS.iter().map(|s| (s.key.to_owned(), config.get(s.key).cloned().unwrap_or(Value::Null))).collect();
+    let defaults: Map<String, Value> = SETTINGS.iter().map(|s| (s.key.to_owned(), editable::default(s.key))).collect();
+    let voice = config.get("voice").and_then(Value::as_str).unwrap_or("live");
+    let spec = portos_agent::codex::home::HomeSpec {
+        portos: PathBuf::new(),
+        portos_home: home.root().to_owned(),
+        model: None,
+        unattended: true,
+        name: config.get("name").and_then(Value::as_str).filter(|n| !n.is_empty()).unwrap_or("Droid").to_owned(),
+        camera: config.get("camera") == Some(&Value::Bool(true)) && voice != "off",
+        voice: voice != "off",
+        effort: None,
+        instructions: None,
+    };
+    json!({
+        "settings": settings,
+        "defaults": defaults,
+        "limits": {
+            "live_instructions": editable::LIVE_INSTRUCTIONS_MAX,
+            "codex_instructions": editable::CODEX_INSTRUCTIONS_MAX,
+            "session_idle_seconds": [editable::SESSION_IDLE_MIN, editable::SESSION_IDLE_MAX],
+        },
+        "voice": voice,
+        "voices": {"live": editable::LIVE_VOICES, "realtime": editable::REALTIME_VOICES},
+        "efforts": editable::REASONING_EFFORTS,
+        "models": codex_models(&home.instance_data_dir(INSTANCE).join("codex").join("models_cache.json")),
+        "codexBase": portos_agent::codex::home::base_agents_md(&spec),
+    })
+}
+
+/// The models the droid's Codex lists (its `models_cache.json`, written once
+/// it has signed in), each `{slug, name, efforts}`; none before that.
+fn codex_models(cache: &Path) -> Vec<Value> {
+    let Ok(text) = std::fs::read_to_string(cache) else { return Vec::new() };
+    let Ok(v) = serde_json::from_str::<Value>(&text) else { return Vec::new() };
+    let models = v.get("models").and_then(Value::as_array).cloned().unwrap_or_default();
+    models
+        .iter()
+        .filter(|m| m["visibility"].as_str().is_none_or(|v| v == "list"))
+        .filter_map(|m| {
+            let slug = m["slug"].as_str()?;
+            let efforts: Vec<&str> = m["supported_reasoning_levels"]
+                .as_array()
+                .map(|l| l.iter().filter_map(|e| e["effort"].as_str()).collect())
+                .unwrap_or_default();
+            Some(json!({"slug": slug, "name": m["display_name"].as_str().unwrap_or(slug), "efforts": efforts}))
+        })
+        .collect()
+}
+
+fn print_settings(v: &Value, out: Out) {
+    if out.json {
+        return out.value(v);
+    }
+    for key in portos_agent::editable::SETTINGS.iter().map(|s| s.key) {
+        let shown = match &v["settings"][key] {
+            Value::Null => match &v["defaults"][key] {
+                Value::Null => "(not set: Codex or GPT-Live decides)".to_owned(),
+                d => format!("(not set: {})", if d == "" { "none".to_owned() } else { d.to_string() }),
+            },
+            Value::String(text) => {
+                let first = text.lines().next().unwrap_or_default();
+                let n = text.chars().count();
+                if text.contains('\n') || n > 60 {
+                    format!("{}... ({n} characters)", first.chars().take(60).collect::<String>())
+                } else {
+                    text.clone()
+                }
+            }
+            other => other.to_string(),
+        };
+        println!("{key:<24}{shown}");
+    }
+}
+
+/// `portos agent settings set KEY=VALUE...`: each checked
+/// ([`portos_agent::editable::parse`]) before anything is written, then set
+/// (or, empty, removed) in one `instances/update`.
+async fn set_settings(home: &Home, ne: bool, pairs: &[String], out: Out) -> Result<(), Failure> {
+    let mut set: Vec<(String, Value)> = Vec::new();
+    let mut remove: Vec<String> = Vec::new();
+    for pair in pairs {
+        let (key, text) = pair
+            .split_once('=')
+            .ok_or_else(|| Failure::new(exit::USAGE, format!("{pair:?} is not KEY=VALUE (an empty VALUE puts the default back)")))?;
+        match portos_agent::editable::parse(key.trim(), text).map_err(portos_agent::settings::invalid_setting)? {
+            Some(value) => set.push((key.trim().to_owned(), value)),
+            None => remove.push(key.trim().to_owned()),
+        }
+    }
+    let set: Vec<(&str, Value)> = set.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+    let remove: Vec<&str> = remove.iter().map(String::as_str).collect();
+    edit_config(home, ne, &set, &remove, out).await
 }
 
 fn instance_file(home: &Home) -> PathBuf {

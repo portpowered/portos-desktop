@@ -428,7 +428,7 @@ Type `INVALID_CONFIG`. `voice` is not `live`, `realtime` or `off`.
 
 #### `VOICE_NAME_INVALID`
 
-Type `INVALID_CONFIG`. `voice_name` is not 1 to 32 lowercase ASCII letters.
+Type `INVALID_CONFIG`. `voice_name` is not 1 to 32 lowercase ASCII letters. From `portos agent settings set` it is type `INVALID_PARAMS` (exit code 2), with `data.key`.
 
 #### `WAKE_ENGINE_INVALID`
 
@@ -449,6 +449,30 @@ Type `INVALID_CONFIG`. `wake_threshold` is outside 0 to 1.
 #### `SESSION_IDLE_INVALID`
 
 Type `INVALID_CONFIG`. `session_idle_seconds` is outside 5 to 3600.
+
+#### `LIVE_INSTRUCTIONS_TOO_LONG`
+
+Type `INVALID_CONFIG`. `live_instructions` is over 4,000 characters. From `portos agent settings set` and the Droid settings window it is type `INVALID_PARAMS` (exit code 2), with `data.key`, and nothing is saved.
+
+#### `CODEX_INSTRUCTIONS_TOO_LONG`
+
+Type `INVALID_CONFIG`. `codex_instructions` is over 8,000 characters. From `portos agent settings set` and the Droid settings window it is type `INVALID_PARAMS` (exit code 2), with `data.key`, and nothing is saved.
+
+#### `REASONING_EFFORT_INVALID`
+
+Type `INVALID_CONFIG`. `codex_reasoning_effort` is not `minimal`, `low`, `medium`, `high`, `xhigh`, `max` or `ultra`. From `portos agent settings set` it is type `INVALID_PARAMS` (exit code 2), with `data.key`.
+
+#### `MODEL_INVALID`
+
+Type `INVALID_PARAMS` (exit code 2), with `data.key`. `portos agent settings set model=...` was given a name that is empty, over 64 characters, or has a space in it. Nothing is saved.
+
+#### `SETTING_UNKNOWN`
+
+Type `INVALID_PARAMS` (exit code 2), with `data.key`. `portos agent settings set` was given a key that is not one of its settings: `voice_name`, `live_instructions`, `codex_instructions`, `model`, `codex_reasoning_effort`, `camera`, `sounds` and `session_idle_seconds`. Change other keys with `portos instances update agent --config`.
+
+#### `SETTING_TYPE_INVALID`
+
+Type `INVALID_PARAMS` (exit code 2), with `data.key`. A setting's value is the wrong kind: `camera` and `sounds` take `on` or `off` (`true`, `false`, `yes`, `no`), and `session_idle_seconds` a whole number. Nothing is saved.
 
 #### `AVATAR_PORT_INVALID`
 
@@ -551,6 +575,10 @@ Type `INVALID_PARAMS`. The agents page asked for an agent that is not in the tra
 #### `AGENT_NOT_INSTALLED`
 
 Type `UNAVAILABLE`. The agent's character is not in this installation (its VRM model, `agents/<id>/model.vrm`, or its character pack, `agents/<id>/character.json`, beside `portos-tray`). Builds from source have only the droid's face; reinstall Port OS to get the others.
+
+#### `SETTINGS_NOT_SAVED`
+
+Type `INVALID_CONFIG`. The Droid settings window could not save with `portos agent settings set`. The message has the reason; an agent plugin older than the settings refuses them. The window keeps your changes so you can try again.
 
 #### `AGENT_NOT_SAVED`
 

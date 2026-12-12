@@ -67,6 +67,7 @@ Commands:
   setup        Install the bundled agent plugin and add the droid instance (`agent`), then run the doctor
   avatar       Use a VRM model (.vrm) or a character pack (its folder or character.json) as the droid's character
   wake-enroll  Teach the droid a wake word from recordings of it (WAV files, three or more work best)
+  settings     Show or change the droid's settings: its voice, its instructions, Codex's model and effort, the camera
   help         Print this message or the help of the given subcommand(s)
 
 Options:
@@ -135,6 +136,56 @@ Usage: portos agent wake-enroll [OPTIONS] <WAV>...
 
 Arguments:
   <WAV>...
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos agent settings`
+
+```text
+Show or change the droid's settings: its voice, its instructions, Codex's model and effort, the camera
+
+Usage: portos agent settings [OPTIONS] [COMMAND]
+
+Commands:
+  show  Show the droid's settings and their defaults (the default)
+  set   Change settings, each KEY=VALUE; an empty VALUE puts the default back. The droid restarts with them
+  help  Print this message or the help of the given subcommand(s)
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos agent settings show`
+
+```text
+Show the droid's settings and their defaults (the default)
+
+Usage: portos agent settings show [OPTIONS]
+
+Options:
+      --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
+      --json          Print machine-readable JSON
+  -h, --help          Print help
+```
+
+## `portos agent settings set`
+
+```text
+Change settings, each KEY=VALUE; an empty VALUE puts the default back. The droid restarts with them
+
+Usage: portos agent settings set [OPTIONS] <KEY=VALUE>...
+
+Arguments:
+  <KEY=VALUE>...  For example `live_instructions="You are a pirate."`, `codex_reasoning_effort=high` or `camera=on`
 
 Options:
       --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)

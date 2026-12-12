@@ -464,3 +464,60 @@ fn avatar_packs(th: &TestHome, good: &Path) {
     assert!(o.status.success(), "{}", text(&o));
     assert!(config().get("character").is_none() && config().get("vrm").is_some(), "the VRM replaces the pack");
 }
+
+/// `portos agent settings`: checked before anything is written, saved in
+/// the droid's instance, and given to its Codex (`AGENTS.md` and
+/// `config.toml` in its `CODEX_HOME`) when the droid starts, and again,
+/// with the droid restarted, when they change while it runs.
+#[test]
+fn settings_from_the_cli_reach_the_droids_codex() {
+    let th = home_with_droid("wake_engine = \"off\"\n");
+    let o = run(th.path(), &["agent", "settings", "set", "codex_reasoning_effort=extreme"]);
+    assert_eq!(o.status.code(), Some(2), "{}", text(&o));
+    assert!(text(&o).contains("codex_reasoning_effort \"extreme\" is not one of minimal, low"), "{}", text(&o));
+    let o = run(th.path(), &["agent", "settings", "set", &format!("live_instructions={}", "a".repeat(4001))]);
+    assert_eq!(o.status.code(), Some(2), "{}", text(&o));
+    let o = run(th.path(), &["agent", "settings", "set", "nope=1"]);
+    assert_eq!(o.status.code(), Some(2), "{}", text(&o));
+
+    let o = run(
+        th.path(),
+        &[
+            "agent",
+            "settings",
+            "set",
+            "codex_instructions=Always answer like a pirate: say ahoy.",
+            "codex_reasoning_effort=high",
+            "camera=on",
+        ],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let o = run(th.path(), &["--json", "agent", "settings"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["settings"]["codex_instructions"], "Always answer like a pirate: say ahoy.");
+    assert_eq!(v["settings"]["codex_reasoning_effort"], "high");
+    assert_eq!(v["settings"]["camera"], true);
+    assert_eq!(v["settings"]["live_instructions"], Value::Null);
+    assert_eq!(v["defaults"]["session_idle_seconds"], 30);
+    assert_eq!(v["limits"]["live_instructions"], 4000);
+    assert!(v["codexBase"].as_str().unwrap().starts_with("# You are Droid"), "{v}");
+    assert!(!v["codexBase"].as_str().unwrap().contains("pirate"), "the base is without the person's own");
+
+    let codex = th.home.instance_data_dir("agent").join("codex");
+    let read = |file: &str| std::fs::read_to_string(codex.join(file)).unwrap_or_default();
+    let _d = start_daemon(th.path());
+    let agents = wait_for(Duration::from_secs(30), "AGENTS.md", || Some(read("AGENTS.md")).filter(|t| t.contains("pirate")));
+    let (base, theirs) = agents.split_once("## Your person's own instructions").expect("the heading");
+    assert!(base.starts_with("# You are Droid"));
+    assert!(theirs.trim_end().ends_with("Always answer like a pirate: say ahoy."), "{agents}");
+    assert!(read("config.toml").contains("model_reasoning_effort = \"high\""), "{}", read("config.toml"));
+
+    // Changed while the droid runs: it restarts with them.
+    let o = run(th.path(), &["agent", "settings", "set", "codex_instructions=", "codex_reasoning_effort=low"]);
+    assert!(o.status.success(), "{}", text(&o));
+    wait_for(Duration::from_secs(30), "the new config.toml", || {
+        read("config.toml").contains("model_reasoning_effort = \"low\"").then_some(())
+    });
+    assert!(!read("AGENTS.md").contains("pirate"), "an emptied setting goes back to none");
+}

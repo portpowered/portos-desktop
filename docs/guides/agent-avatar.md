@@ -208,6 +208,21 @@ If the microphone cannot be opened, the droid still starts, without the wake wor
 
 ## 5. Settings
 
+The settings most people change are in the tray's **Droid settings…** window, and in `portos agent settings`:
+
+- **Character & voice:** the character (Choose agent… changes it) and the voice (`voice_name`), with a ▶ sample for the voices the agents use.
+- **Live voice:** your persona and instructions for the voice (`live_instructions`, up to 4,000 characters). GPT-Live hears them first, when each call starts; Port OS's own rules for gestures and the camera still follow them.
+- **Codex subagent:** more instructions for the droid's Codex brain (`codex_instructions`, up to 8,000 characters), added to the end of its `AGENTS.md` under "Your person's own instructions"; its model (`model`) and reasoning effort (`codex_reasoning_effort`). The window shows what Codex is told already, and lists the models the droid's Codex offers once it has signed in.
+- **Behaviour:** the camera (`camera`), the sounds when a call starts and ends (`sounds`), and how long a quiet conversation lasts (`session_idle_seconds`).
+
+```sh
+portos agent settings                       # what they are now
+portos agent settings set live_instructions="You are Captain Droid. Say ahoy when you answer." codex_reasoning_effort=high
+portos agent settings set live_instructions=   # back to none
+```
+
+Each change is checked before anything is saved: a value that is wrong or too long is refused (exit code 2; in the window, the field says why). Saving changes the droid's instance through the local API, so the droid restarts with the new settings: they apply from your next call, and a call in progress ends. Every setting takes effect this way; none needs Port OS restarted.
+
 The droid's instance is `config/instances.d/agent.toml`. Its `[config]` keys:
 
 | Key | Type | Default | Meaning |
@@ -218,6 +233,9 @@ The droid's instance is `config/instances.d/agent.toml`. Its `[config]` keys:
 | `model` | string | Codex's default | The Codex model for agent turns. |
 | `voice` | `"live"`, `"realtime"` or `"off"` | `"live"` | See [talk to it](#2-talk-to-it). |
 | `voice_name` | string | the voice's own | The voice it speaks in, such as `juniper` on `live` or `cedar` on `realtime`. The tray's Choose agent… sets it. Your ChatGPT account's voice is not changed. |
+| `live_instructions` | string, at most 4,000 characters | none | Your persona and instructions for the voice: the first thing GPT-Live is told on each call (`voice = "live"`), before Port OS's own rules, which stay. Not used on `realtime` or `off`. |
+| `codex_instructions` | string, at most 8,000 characters | none | More instructions for the droid's Codex brain, added to the end of its `AGENTS.md`. Where they disagree with how its tools work, the tools' rules win. |
+| `codex_reasoning_effort` | `"minimal"`, `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"` or `"ultra"` | Codex's default | How hard Codex thinks on agent turns (`model_reasoning_effort` in its `config.toml`). Not every model takes every effort; the settings window offers the ones the chosen model lists. |
 | `camera` | bool | `false` | During a voice call, the droid can look through the camera when asked (its `camera` tool); on `realtime` a frame also goes to the realtime model when you start speaking. See [the camera](#the-camera). |
 | `wake_engine` | `"template"`, `"tone"` or `"off"` | `"template"` | See [the wake word](#4-the-wake-word). |
 | `wake_model` | string | none | The enrolled wake word (`wake.json`). Required with `template`. |
@@ -247,7 +265,7 @@ wake_engine = "off"
 voice = "off"
 ```
 
-`portos agent avatar` and `portos agent wake-enroll` change these keys for you; a running daemon applies the change.
+`portos agent settings set`, `portos agent avatar` and `portos agent wake-enroll` change these keys for you; a running daemon applies the change by restarting the droid.
 
 ## 6. The droid and other agents
 

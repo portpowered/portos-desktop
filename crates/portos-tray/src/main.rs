@@ -3,7 +3,7 @@
 //! droid. See `docs/guides/cli.md` ("The tray").
 //!
 //! ```text
-//! portos-tray [--home <dir>] [--setup | --choose-agent]
+//! portos-tray [--home <dir>] [--setup | --choose-agent | --settings]
 //!                                           the tray (one per user and home)
 //! portos-tray [--home <dir>] --check [--show]
 //! portos-tray [--home <dir>] --quit         the running tray quits
@@ -21,7 +21,8 @@
 //! does: the tray is the only one that writes it (the installer runs `on`
 //! after a first install and `off` before an uninstall); a running tray's
 //! menu shows the change. `--setup` and `--choose-agent` open the setup
-//! page or its agents (Choose agent) in the running tray, or start one.
+//! page or its agents (Choose agent) in the running tray, or start one;
+//! `--settings`, the Droid settings window.
 //! `--status` prints `{"running": bool, "startAtSignIn": bool | null}`
 //! (null where there is no start at sign-in) and exits 0: the droid's
 //! window asks it before it offers the tray's actions.
@@ -43,7 +44,7 @@ use std::time::Duration;
 use portos_config::Home;
 use portos_tray::{first_run, portos};
 
-const USAGE: &str = "usage: portos-tray [--home <dir>] [--setup | --choose-agent | --quit | --status | --start-at-sign-in on|off] | [--home <dir>] --check [--show]";
+const USAGE: &str = "usage: portos-tray [--home <dir>] [--setup | --choose-agent | --settings | --quit | --status | --start-at-sign-in on|off] | [--home <dir>] --check [--show]";
 
 /// What this run does.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +56,8 @@ enum Mode {
     Setup,
     /// The tray with Choose agent open (or ask the running one to open it).
     Choose,
+    /// The tray with Droid settings open (or ask the running one to open it).
+    Settings,
     /// Whether a tray runs for the home, and start at sign-in.
     Status,
     /// The tray's start without the tray; `show` also shows the droid.
@@ -82,6 +85,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
             "--show" => show = true,
             "--setup" => modes.push(Mode::Setup),
             "--choose-agent" => modes.push(Mode::Choose),
+            "--settings" => modes.push(Mode::Settings),
             "--status" => modes.push(Mode::Status),
             "--quit" => modes.push(Mode::Quit),
             "--start-at-sign-in" => modes.push(Mode::StartAtSignIn(match args.next().as_deref() {
@@ -98,7 +102,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         ([Mode::Check { .. }], show) => Mode::Check { show },
         ([mode], false) => *mode,
         ([_] | [], true) => return Err("--show goes with --check (a second launch of the tray already shows the droid)".into()),
-        _ => return Err("--check, --setup, --choose-agent, --status, --quit and --start-at-sign-in go alone".into()),
+        _ => return Err("--check, --setup, --choose-agent, --settings, --status, --quit and --start-at-sign-in go alone".into()),
     };
     Ok(out)
 }
@@ -217,7 +221,7 @@ fn main() -> ExitCode {
         Mode::Quit => quit(&home),
         Mode::StartAtSignIn(on) => start_at_sign_in(&args, &home, on),
         Mode::Status => status(&args, &home),
-        Mode::Tray | Mode::Setup | Mode::Choose => run_tray(&args, home),
+        Mode::Tray | Mode::Setup | Mode::Choose | Mode::Settings => run_tray(&args, home),
     }
 }
 
@@ -233,6 +237,7 @@ fn run_tray(args: &Args, home: Home) -> ExitCode {
     let request = match args.mode {
         Mode::Setup => instance::Request::Setup,
         Mode::Choose => instance::Request::Choose,
+        Mode::Settings => instance::Request::Settings,
         _ => instance::Request::Show,
     };
     let home_for_log = home.clone();
@@ -267,6 +272,7 @@ mod tests {
         assert_eq!(args(&["--check"]).unwrap().mode, Mode::Check { show: false });
         assert_eq!(args(&["--setup"]).unwrap().mode, Mode::Setup);
         assert_eq!(args(&["--choose-agent"]).unwrap().mode, Mode::Choose);
+        assert_eq!(args(&["--settings"]).unwrap().mode, Mode::Settings);
         assert_eq!(args(&["--status"]).unwrap().mode, Mode::Status);
         assert!(args(&["--status", "--setup"]).is_err());
         assert_eq!(args(&["--quit"]).unwrap().mode, Mode::Quit);

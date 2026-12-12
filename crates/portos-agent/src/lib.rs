@@ -11,6 +11,7 @@ pub mod avatar;
 pub mod character;
 pub mod codex;
 pub mod doctor;
+pub mod editable;
 pub mod gestures;
 pub mod machine;
 pub mod plugin;

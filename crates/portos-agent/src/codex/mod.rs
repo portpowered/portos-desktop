@@ -348,6 +348,8 @@ enum Cmd {
     EndCall(oneshot::Sender<()>),
     NewThread,
     ForgetThread(String),
+    /// The `live_instructions` setting, for the calls from now on.
+    LiveInstructions(Option<String>),
 }
 
 fn not_found(program: &Path, why: &str) -> RpcError {
@@ -424,6 +426,7 @@ impl CodexBrain {
             cwd: user_home(),
             alive: true,
             late: None,
+            live_instructions: None,
         };
         tokio::spawn(owner.run(cmds_rx, answers_rx));
         Ok(CodexBrain { cmds, cancel, child })
@@ -479,6 +482,13 @@ impl CodexBrain {
     /// `voice = "realtime"`; otherwise Codex's refusal or failure.
     pub async fn call(&self, offer: &str, voice: Voice, speaker: Option<&str>) -> Result<String, RpcError> {
         self.ask(|tx| Cmd::Call(offer.to_owned(), voice, speaker.map(str::to_owned), tx)).await
+    }
+
+    /// The persona and instructions GPT-Live gets first in every call from
+    /// now on (the `live_instructions` setting), before the droid's own
+    /// rules; `None` for none.
+    pub async fn set_live_instructions(&self, text: Option<String>) {
+        let _ = self.cmds.send(Cmd::LiveInstructions(text)).await;
     }
 
     /// Ends the voice call, if one is up. A turn still running is
@@ -698,6 +708,8 @@ struct Owner {
     /// The request Codex did not answer in time during this command, if
     /// any: Codex is restarted once the command has its answer.
     late: Option<&'static str>,
+    /// The `live_instructions` setting ([`CodexBrain::set_live_instructions`]).
+    live_instructions: Option<String>,
 }
 
 impl Owner {
@@ -794,6 +806,7 @@ impl Owner {
                 let _ = reply.send(());
             }
             Cmd::NewThread => self.thread = None,
+            Cmd::LiveInstructions(text) => self.live_instructions = text,
             Cmd::ForgetThread(thread) => {
                 if self.thread.as_deref() == Some(thread.as_str()) {
                     self.thread = None;
@@ -918,7 +931,8 @@ impl Owner {
             RealtimeStart::new(thread, offer)
         };
         let tools = (self.tools.camera.is_some(), self.tools.gestures.is_some(), self.tools.hang_up);
-        let params = call_params(&start, voice, speaker, tools);
+        let mut params = call_params(&start, voice, speaker, tools);
+        with_live_instructions(&mut params, voice, self.live_instructions.as_deref());
         let forward = self.forward.clone();
         let tools = &self.tools;
         let within = self.launch.deadlines.request;
@@ -987,6 +1001,19 @@ fn call_params(start: &RealtimeStart<'_>, voice: Voice, speaker: Option<&str>, t
         params["codexResponseHandoffMode"] = json!("commentary");
     }
     params
+}
+
+/// Puts the `live_instructions` setting first in a GPT-Live call's
+/// `initialItems`, as a developer item before the droid's rules
+/// ([`call_params`]), which it cannot take away. Other voices take none.
+fn with_live_instructions(params: &mut Value, voice: Voice, text: Option<&str>) {
+    let Some(text) = text.filter(|t| voice == Voice::Live && !t.trim().is_empty()) else { return };
+    let mut items = match params.get_mut("initialItems").map(Value::take) {
+        Some(Value::Array(items)) => items,
+        _ => Vec::new(),
+    };
+    items.insert(0, json!({"role": "developer", "text": text}));
+    params["initialItems"] = Value::Array(items);
 }
 
 /// `thread/realtime/start` with [`call_params`], which `RealtimeStart`
@@ -1207,7 +1234,7 @@ fn turn_error(e: TurnError, elapsed: Duration) -> RpcError {
 
 /// The Realtime API's (`v2`) voices, from Codex's `RealtimeVoice` list.
 /// GPT-Live (`v3`) has others; `marin` is in both.
-pub const REALTIME_VOICES: &[&str] = &["alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse", "marin", "cedar"];
+pub use crate::editable::REALTIME_VOICES;
 
 #[cfg(test)]
 pub(crate) mod tests;

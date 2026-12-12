@@ -1,0 +1,228 @@
+// The Droid settings window. The tray pushes state with
+// `window.portosSettings(state)`; the page asks with `window.ipc.postMessage`:
+// `settings-load`, `settings-save` (with `changes`, each key's new value or
+// null for its default), `choose-agent` and `settings-close`.
+"use strict";
+
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const KEYS = ["voice_name", "live_instructions", "codex_instructions", "model", "codex_reasoning_effort", "camera", "sounds", "session_idle_seconds"];
+  const TEXTS = ["live_instructions", "codex_instructions"];
+  const post = (msg) => window.ipc && window.ipc.postMessage(JSON.stringify(msg));
+
+  let loaded = null;
+  let samples = {};
+  // The saved values, as the form shows them.
+  let saved = {};
+  let saving = false;
+
+  function option(select, value, label) {
+    const o = document.createElement("option");
+    o.value = value;
+    o.textContent = label;
+    select.append(o);
+  }
+
+  function fillVoices(current) {
+    const select = $("voice_name");
+    select.replaceChildren();
+    const mode = loaded.voice || "live";
+    const voices = (loaded.voices && loaded.voices[mode === "realtime" ? "realtime" : "live"]) || [];
+    option(select, "", mode === "realtime" ? "Default (marin)" : "Your ChatGPT account's voice");
+    for (const v of voices) option(select, v, v[0].toUpperCase() + v.slice(1));
+    if (current && !voices.includes(current)) option(select, current, current);
+    select.value = current || "";
+    select.disabled = mode === "off";
+    $("voice-note").textContent =
+      mode === "off"
+        ? "The droid has no voice now (voice = \"off\"): it answers in text."
+        : mode === "realtime"
+          ? "Realtime API voices. Choosing an agent sets its voice too."
+          : "GPT-Live voices. Choosing an agent sets its voice too; your ChatGPT account's own voice is not changed.";
+  }
+
+  function fillModels(current) {
+    const select = $("model");
+    select.replaceChildren();
+    option(select, "", "Codex's default");
+    const models = loaded.models || [];
+    for (const m of models) option(select, m.slug, m.name && m.name !== m.slug ? `${m.name} (${m.slug})` : m.slug);
+    if (current && !models.some((m) => m.slug === current)) option(select, current, current);
+    select.value = current || "";
+    $("model-note").textContent = models.length
+      ? "The models your Codex account offers."
+      : "Codex lists its models here once the droid has signed in. `portos agent settings set model=<name>` sets any model.";
+  }
+
+  // The efforts the chosen model takes (all of them when it is not known).
+  function fillEfforts(current) {
+    const select = $("codex_reasoning_effort");
+    select.replaceChildren();
+    option(select, "", "Codex's default");
+    const model = (loaded.models || []).find((m) => m.slug === $("model").value);
+    const efforts = (model && model.efforts.length ? model.efforts : loaded.efforts || []).filter((e) => (loaded.efforts || []).includes(e));
+    for (const e of efforts) option(select, e, e[0].toUpperCase() + e.slice(1));
+    if (current && !efforts.includes(current)) option(select, current, current);
+    select.value = current || "";
+  }
+
+  function count(key) {
+    const max = loaded.limits[key];
+    const n = [...$(key).value].length;
+    const el = $(`${key}-count`);
+    el.textContent = `${n.toLocaleString("en")} / ${max.toLocaleString("en")} characters`;
+    el.classList.toggle("over", n > max);
+  }
+
+  // What the form shows now, each key as it would be saved (null: default).
+  function current() {
+    const text = (key) => ($(key).value.trim() ? $(key).value : null);
+    const idle = $("session_idle_seconds").value.trim();
+    return {
+      voice_name: $("voice_name").value || null,
+      live_instructions: text("live_instructions"),
+      codex_instructions: text("codex_instructions"),
+      model: $("model").value || null,
+      codex_reasoning_effort: $("codex_reasoning_effort").value || null,
+      camera: $("camera").checked,
+      sounds: $("sounds").checked,
+      session_idle_seconds: idle === "" ? null : /^\d+$/.test(idle) ? Number(idle) : idle,
+    };
+  }
+
+  function changes() {
+    const now = current();
+    const out = {};
+    for (const key of KEYS) {
+      const was = saved[key] === undefined ? null : saved[key];
+      if (JSON.stringify(now[key]) !== JSON.stringify(was)) out[key] = now[key];
+    }
+    return out;
+  }
+
+  function status(text, kind) {
+    const el = $("status");
+    el.textContent = text;
+    el.className = `status${kind ? ` ${kind}` : ""}`;
+  }
+
+  function update() {
+    if (!loaded) return;
+    const dirty = Object.keys(changes()).length > 0;
+    $("save").disabled = saving || !dirty;
+    if (dirty && !saving && $("status").classList.contains("ok")) status("");
+    const sample = samples[$("voice_name").value];
+    $("voice-play").disabled = !sample;
+    $("voice-play").setAttribute(
+      "aria-label",
+      sample ? `Play a sample of ${$("voice_name").selectedOptions[0].textContent}` : "No sample of this voice",
+    );
+  }
+
+  function showErrors(errors) {
+    let first = null;
+    for (const key of KEYS) {
+      const message = (errors && errors[key]) || "";
+      $(`${key}-error`).textContent = message;
+      if (message) $(key).setAttribute("aria-invalid", "true");
+      else $(key).removeAttribute("aria-invalid");
+      if (message && !first) first = $(key);
+    }
+    if (first) first.focus();
+  }
+
+  function fill(state) {
+    loaded = state.loaded;
+    samples = state.samples || {};
+    const s = loaded.settings;
+    const name = state.character ? state.character.name : "Your own character";
+    $("character-name").textContent = name;
+    fillVoices(s.voice_name);
+    for (const key of TEXTS) {
+      $(key).value = s[key] || "";
+      count(key);
+    }
+    fillModels(s.model);
+    fillEfforts(s.codex_reasoning_effort);
+    $("camera").checked = s.camera === true;
+    $("sounds").checked = s.sounds !== false;
+    const [min, max] = loaded.limits.session_idle_seconds;
+    const idle = $("session_idle_seconds");
+    idle.min = min;
+    idle.max = max;
+    idle.value = s.session_idle_seconds === null ? "" : s.session_idle_seconds;
+    idle.placeholder = String(loaded.defaults.session_idle_seconds);
+    $("idle-note").textContent = `From ${min} to ${max} seconds; ${loaded.defaults.session_idle_seconds} when empty.`;
+    $("codex-base").textContent = loaded.codexBase || "";
+    saved = current();
+    $("form").setAttribute("aria-busy", "false");
+    showErrors(null);
+  }
+
+  window.portosSettings = (state) => {
+    saving = false;
+    if (state.errors) {
+      showErrors(state.errors);
+      status("Not saved: fix the fields marked in red.", "bad");
+    } else if (state.error) {
+      status(state.error.message, "bad");
+    } else if (state.loaded) {
+      fill(state);
+      status(state.saved ? "Saved — applies to your next call" : "", state.saved ? "ok" : "");
+    }
+    update();
+  };
+
+  for (const key of TEXTS) {
+    $(key).addEventListener("input", () => {
+      count(key);
+      update();
+    });
+  }
+  $("model").addEventListener("change", () => {
+    fillEfforts($("codex_reasoning_effort").value);
+    update();
+  });
+  for (const id of ["voice_name", "codex_reasoning_effort", "camera", "sounds", "session_idle_seconds"]) {
+    $(id).addEventListener("input", update);
+    $(id).addEventListener("change", update);
+  }
+  for (const button of document.querySelectorAll("[data-reset]")) {
+    button.addEventListener("click", () => {
+      const key = button.dataset.reset;
+      $(key).value = "";
+      count(key);
+      update();
+      $(key).focus();
+    });
+  }
+  $("voice-play").addEventListener("click", () => {
+    const sample = samples[$("voice_name").value];
+    if (!sample) return;
+    const player = $("player");
+    player.src = sample;
+    player.currentTime = 0;
+    player.play().then(
+      () => ($("voice-play").dataset.played = "true"),
+      () => status("The sample did not play.", "bad"),
+    );
+  });
+  $("choose-agent").addEventListener("click", () => post({ cmd: "choose-agent" }));
+  $("cancel").addEventListener("click", () => post({ cmd: "settings-close" }));
+  $("save").addEventListener("click", () => {
+    const out = changes();
+    if (!Object.keys(out).length) return;
+    saving = true;
+    status("Saving…");
+    update();
+    post({ cmd: "settings-save", changes: out });
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "s" && (e.ctrlKey || e.metaKey) && !$("save").disabled) {
+      e.preventDefault();
+      $("save").click();
+    }
+  });
+
+  post({ cmd: "settings-load" });
+})();
