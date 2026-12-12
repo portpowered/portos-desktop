@@ -31,6 +31,13 @@ mod catalog;
 use catalog::config_value;
 pub use catalog::{Agent, CATALOG, DIR, Format, Model, catalog, installed_dir};
 
+// The droid's built-in gestures, which the page's VRM runtime fetches by
+// name to play an agent's emote: the same source file as
+// `portos_agent::gestures`, for the same reason.
+#[path = "../../portos-agent/src/gestures.rs"]
+#[allow(dead_code)]
+mod gestures;
+
 use crate::first_run::{droid_config, update_droid};
 use crate::portos::Problem;
 
@@ -180,12 +187,18 @@ impl Agents {
     }
 
     /// A file under `agents/` for the page: a line's recording (built in),
-    /// an installed model, or a file an installed pack lists (read from
-    /// disk). `None` for anything else.
+    /// a built-in gesture's emote definition (`emotes/<name>`, for a VRM
+    /// agent's emote when its character is clicked), an installed model, or
+    /// a file an installed pack lists (read from disk). `None` for anything
+    /// else.
     #[must_use]
     pub fn serve(&self, path: &str) -> Option<(&'static str, Cow<'static, [u8]>)> {
         if let Some(bytes) = clip(path) {
             return Some(("audio/webm", Cow::Borrowed(bytes)));
+        }
+        if let Some(name) = path.strip_prefix("emotes/") {
+            let gesture = gestures::find(None, name)?;
+            return Some(("application/json", Cow::Owned(gesture.definition.into_bytes())));
         }
         let (id, file) = path.split_once('/')?;
         let agent = self.get(id)?;
@@ -423,5 +436,13 @@ mod tests {
         assert!(agents.serve("vita/../../secret").is_none());
         assert!(agents.serve("droid/model.vrm").is_none());
         assert!(agents.serve("nobody/line-1.webm").is_none());
+        // The emotes the page plays when a VRM agent is clicked.
+        for name in ["wave", "happy", "nod"] {
+            let (kind, body) = agents.serve(&format!("emotes/{name}")).unwrap();
+            assert_eq!(kind, "application/json");
+            assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["name"], name);
+        }
+        assert!(agents.serve("emotes/nope").is_none());
+        assert!(agents.serve("emotes/../wave").is_none());
     }
 }

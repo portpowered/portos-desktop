@@ -6,9 +6,11 @@
 //! script in the page posts to `/ipc`, answering with the state the tray
 //! would push.
 //!
-//! The agents list in the carousel, a voice sample plays, choosing an agent
-//! saves its model and voice in the droid's settings, and the droid
-//! restarts with that model and comes forward. A tiny VRM stands in for
+//! The agents list in the carousel, which moves with its dots and the arrow
+//! keys; each agent's first line pops up as a toast and plays, and can be
+//! dismissed; a click on the character says a line with a gesture;
+//! choosing an agent saves its model and voice in the droid's settings, and
+//! the droid restarts with that model and comes forward. A tiny VRM stands in for
 //! the agent's model; the droid has no window and a fake Codex. Needs
 //! `cargo build --workspace` first, and Chrome or Edge (skipped without
 //! one, except in CI).
@@ -222,6 +224,48 @@ fn droid_get(home: &TestHome, path: &str) -> (u16, Vec<u8>) {
     (status, reply[split + 4..].to_vec())
 }
 
+/// A dot moves the carousel to Claudia; her first line pops up and plays,
+/// its × dismisses it, and a click on her says her next line with a wave.
+fn claudia_says_her_lines(page: &mut Cdp) {
+    let toast = "document.querySelector('#toasts .toast')";
+    // A dot changes the slide: Claudia, her character pack drawn as the
+    // droid draws it (through its loader). Her first line
+    // replaces the droid's and plays.
+    text(page, "document.querySelectorAll('#dots button')[0].click()");
+    assert_eq!(text(page, "document.getElementById('agent-name').textContent"), "Claudia");
+    assert_eq!(text(page, "document.querySelector('#dots [aria-selected=true]').getAttribute('aria-label')"), "Claudia");
+    until(page, "document.getElementById('stage').dataset.ready === 'claudia'", Duration::from_secs(30));
+    let states = "window.fakeCharacter.states.every((s) => s.animation === 'Rest' || s.animation === 'Talk')";
+    assert_eq!(text(page, states), true, "idle, or speaking her line");
+    assert_eq!(text(page, "document.querySelectorAll('#stage .fake-character').length"), 1);
+    assert_eq!(text(page, "document.getElementById('next').disabled"), false, "she can be chosen");
+    // The first slide does not wait for the other characters: no model was
+    // fetched before she was drawn.
+    let models = "performance.getEntriesByType('resource').filter((r) => r.name.endsWith('/model.vrm')).length";
+    assert_eq!(text(page, models), 0);
+    until(page, &format!("{toast}?.dataset.agent === 'claudia' && {toast}.dataset.played === 'true'"), Duration::from_secs(20));
+    assert_eq!(text(page, "document.querySelectorAll('#toasts .toast').length"), 1, "one line at a time");
+    until(page, "window.fakeCharacter.states.some((s) => s.animation === 'Talk')", Duration::from_secs(10));
+
+    // Its × dismisses it and stops the line.
+    text(page, &format!("{toast}.querySelector('.dismiss').click()"));
+    until(page, "!document.querySelector('#toasts .toast')", Duration::from_secs(5));
+    assert_eq!(text(page, "document.getElementById('player').paused"), true);
+    assert_eq!(text(page, "document.getElementById('toast-live').textContent"), "");
+
+    // A click on her says her next line, with a gesture (a wave: her pack's
+    // `Hello`), her mouth moving with it. A second click straight after is
+    // the same click.
+    assert_eq!(text(page, "document.getElementById('hi').getAttribute('aria-label')"), "Say hi to Claudia");
+    text(page, "document.getElementById('hi').click(); document.getElementById('hi').click()");
+    assert_eq!(text(page, "document.getElementById('carousel').dataset.says"), "1");
+    assert_eq!(text(page, "document.getElementById('carousel').dataset.emote"), "wave");
+    assert_eq!(text(page, "window.fakeCharacter.gestures"), json!(["Hello"]));
+    assert_eq!(text(page, &format!("{toast}.dataset.line")), "1");
+    until(page, &format!("{toast}.dataset.played === 'true'"), Duration::from_secs(20));
+    until(page, "window.fakeCharacter.loudest > 0", Duration::from_secs(10));
+}
+
 #[test]
 fn the_carousel_lists_the_agents_plays_a_sample_and_chooses_one() {
     let Some(exe) = browser::find_or_skip("the_carousel_lists_the_agents_plays_a_sample_and_chooses_one") else { return };
@@ -254,45 +298,53 @@ fn the_carousel_lists_the_agents_plays_a_sample_and_chooses_one() {
     let mut page = browser.page();
     page.open_with(IPC, &format!("http://127.0.0.1:{}/setup.html?view=agents", server.port)).unwrap();
 
-    // The carousel lists every agent, and starts at the droid's face: the
-    // droid has no model yet.
+    // The carousel lists every agent, one dot each under the character,
+    // and starts at the droid's face: the droid has no model yet. The
+    // header has no subtitle, and there is no list of lines.
     until(&mut page, "document.querySelectorAll('#dots button').length === 5", Duration::from_secs(30));
     let names = text(&mut page, "[...document.querySelectorAll('#dots button')].map((b) => b.getAttribute('aria-label'))");
     assert_eq!(names, json!(["Claudia", "Vita", "Shibu", "Shino", "Droid"]));
+    assert_eq!(text(&mut page, "document.querySelectorAll('.dots, [role=tablist]').length"), 1, "one dot indicator");
     assert_eq!(text(&mut page, "document.getElementById('agent-name').textContent"), "Droid");
     assert_eq!(text(&mut page, "document.getElementById('agent-current').hidden"), false, "the droid is the agent now");
     assert_eq!(text(&mut page, "document.getElementById('carousel').getAttribute('aria-roledescription')"), "carousel");
+    assert_eq!(text(&mut page, "document.getElementById('subtitle').hidden"), true, "no subtitle under the header");
+    assert_eq!(text(&mut page, "document.getElementById('subtitle').getClientRects().length"), 0);
+    assert_eq!(text(&mut page, "!!document.querySelector('#lines, #agent-voice, ul.lines')"), false, "no list of lines");
 
-    // The arrow keys move through it, round to the start: Claudia, her
-    // character pack drawn as the droid draws it (through its loader), with
-    // her three lines to play.
-    let key = "document.getElementById('carousel').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))";
-    text(&mut page, key);
-    assert_eq!(text(&mut page, "document.getElementById('agent-name').textContent"), "Claudia");
-    until(&mut page, "document.getElementById('stage').dataset.ready === 'claudia'", Duration::from_secs(30));
-    assert_eq!(text(&mut page, "window.fakeCharacter.states.map((s) => s.animation)"), json!(["Rest"]));
-    assert_eq!(text(&mut page, "document.querySelectorAll('#stage .fake-character').length"), 1);
-    let lines = text(&mut page, "[...document.querySelectorAll('#lines button')].map((b) => [b.disabled, b.getAttribute('aria-label')])");
-    assert_eq!(lines.as_array().map(Vec::len), Some(3), "{lines}");
-    assert!(lines.as_array().unwrap().iter().all(|l| l[0] == false && !l[1].as_str().unwrap().ends_with("(no recording yet)")), "{lines}");
-    assert_eq!(text(&mut page, "document.getElementById('next').disabled"), false, "she can be chosen");
+    // The droid's first line pops up under its face, is said in its voice,
+    // and is told to a screen reader (politely).
+    let toast = "document.querySelector('#toasts .toast')";
+    until(&mut page, &format!("{toast}?.dataset.agent === 'droid'"), Duration::from_secs(10));
+    assert_eq!(text(&mut page, &format!("{toast}.dataset.line")), "0");
+    until(&mut page, &format!("{toast}?.dataset.played === 'true'"), Duration::from_secs(20));
+    assert_eq!(text(&mut page, "document.getElementById('toast-live').getAttribute('aria-live')"), "polite");
+    assert!(text(&mut page, "document.getElementById('toast-live').textContent").as_str().unwrap().starts_with("Droid: "));
 
-    // Vita's model is not installed here, so she cannot be chosen.
-    text(&mut page, key);
-    assert_eq!(text(&mut page, "window.fakeCharacter.destroyed"), true, "Claudia's pack was taken down");
+    claudia_says_her_lines(&mut page);
+    let models = "performance.getEntriesByType('resource').filter((r) => r.name.endsWith('/model.vrm')).length";
+
+    // The arrow keys change the slide. Claudia stays drawn out of sight, so
+    // coming back to her is instant.
+    let key = |k: &str| {
+        format!("document.getElementById('carousel').dispatchEvent(new KeyboardEvent('keydown', {{ key: '{k}', bubbles: true }}))")
+    };
+    text(&mut page, &key("ArrowRight"));
     assert_eq!(text(&mut page, "document.getElementById('agent-name').textContent"), "Vita");
+    until(&mut page, "document.querySelector('#stage .pane[data-agent=claudia]').classList.contains('parked')", Duration::from_secs(5));
+    assert_eq!(text(&mut page, "window.fakeCharacter.destroyed"), false, "Claudia is kept");
+    assert_eq!(text(&mut page, "document.getElementById('player').src.endsWith('vita/line-1.webm')"), true, "Vita's first line");
+    // Vita's model is not installed here, so she cannot be chosen.
     assert_eq!(text(&mut page, "document.getElementById('next').disabled"), true);
-    text(&mut page, key);
+    // Shibu, next, is made ready while Vita shows: her model is fetched once.
+    until(&mut page, "!!document.querySelector('#stage .pane[data-agent=shibu]')", Duration::from_secs(10));
+    text(&mut page, &key("ArrowLeft"));
+    assert_eq!(text(&mut page, "document.getElementById('stage').dataset.ready"), "claudia", "Claudia at once");
+    text(&mut page, &key("ArrowRight"));
+    text(&mut page, &key("ArrowRight"));
     assert_eq!(text(&mut page, "document.getElementById('agent-name').textContent"), "Shibu");
     assert_eq!(text(&mut page, "document.getElementById('agents-live').textContent.startsWith('Shibu, 3 of 5.')"), true);
-
-    // Each of Shibu's lines has a labelled play button, and one plays.
-    let lines = text(&mut page, "[...document.querySelectorAll('#lines button')].map((b) => b.getAttribute('aria-label'))");
-    assert_eq!(lines.as_array().map(Vec::len), Some(3), "{lines}");
-    assert!(lines[0].as_str().unwrap().starts_with("Play Shibu saying: "), "{lines}");
-    text(&mut page, "document.querySelector('#lines button').click()");
-    until(&mut page, "document.querySelector('#lines button').dataset.played === 'true'", Duration::from_secs(20));
-    assert_eq!(text(&mut page, "document.getElementById('agents-error').textContent"), "");
+    assert_eq!(text(&mut page, models), 1, "Shibu's model, once");
 
     // Choose Shibu: her model and voice are saved in the droid's settings.
     assert_eq!(text(&mut page, "document.getElementById('next').textContent"), "Choose Shibu");
