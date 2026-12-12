@@ -820,6 +820,9 @@ fn each_vrm_agent_rests_in_its_own_pose() {
     let mut page = browser.page();
     let size = json!({"width": 520, "height": 720, "deviceScaleFactor": 1, "mobile": false});
     page.call("Emulation.setDeviceMetricsOverride", size).unwrap();
+    // Motion, whatever the machine prefers (CI's runners ask for less).
+    let motion = json!({"features": [{"name": "prefers-reduced-motion", "value": "no-preference"}]});
+    page.call("Emulation.setEmulatedMedia", motion).unwrap();
     page.open_with(IPC, &format!("http://127.0.0.1:{}/setup.html?view=agents", server.port)).unwrap();
     until(&mut page, "document.querySelectorAll('#dots button').length === 5", Duration::from_secs(30));
 
