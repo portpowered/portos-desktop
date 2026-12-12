@@ -392,3 +392,50 @@ impl Cdp {
         Ok(())
     }
 }
+
+/// What breaks the Port OS desktop's type scale (`assets/brand/type.css`)
+/// in the page: each visible piece of text whose size is not one of the
+/// scale's levels (`--type-<level>-size`), is below 12px, or is not in the
+/// UI or code face. Text inside `skip` (a selector), text that only a screen
+/// reader reads or that is hidden from it, and icon glyphs (no letter or
+/// digit) are left out. Empty when the page keeps to the scale.
+///
+/// # Panics
+/// When the page cannot be read.
+pub fn type_scale_problems(page: &mut Cdp, skip: &str) -> Vec<String> {
+    let script = r##"((skip) => {
+  const root = getComputedStyle(document.documentElement);
+  const levels = {};
+  for (const level of ["display", "title", "heading", "body", "label", "caption"]) {
+    const size = parseFloat(root.getPropertyValue(`--type-${level}-size`));
+    if (Number.isFinite(size)) levels[size] = level;
+  }
+  const faces = [root.getPropertyValue("--type-family"), root.getPropertyValue("--font-mono")]
+    .map((f) => f.split(",")[0].trim().replace(/['"]/g, "").toLowerCase())
+    .filter(Boolean);
+  const problems = [];
+  if (!Object.keys(levels).length) problems.push("the page has no type scale (type.css)");
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  const seen = new Set();
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const text = node.textContent.trim();
+    const el = node.parentElement;
+    if (!text || !/[\p{L}\p{N}]/u.test(text) || !el || seen.has(el)) continue;
+    if (el.closest("script, style, [aria-hidden='true']") || (skip && el.closest(skip))) continue;
+    const rects = [...el.getClientRects()];
+    if (!rects.length || rects.every((r) => r.width <= 1 || r.height <= 1)) continue;
+    const cs = getComputedStyle(el);
+    if (cs.visibility !== "visible" || el.closest("[hidden]")) continue;
+    seen.add(el);
+    const size = parseFloat(cs.fontSize);
+    const face = cs.fontFamily.split(",")[0].trim().replace(/['"]/g, "").toLowerCase();
+    const what = `${el.tagName.toLowerCase()}${el.id ? "#" + el.id : ""}${el.className && typeof el.className === "string" ? "." + el.className.trim().split(/\s+/).join(".") : ""} "${text.slice(0, 40)}"`;
+    if (!(size in levels)) problems.push(`${what} is ${size}px, not a level of the scale (${Object.keys(levels).join(", ")})`);
+    if (size < 12) problems.push(`${what} is ${size}px, below 12px`);
+    if (!faces.includes(face)) problems.push(`${what} is in ${cs.fontFamily}, not ${faces.join(" or ")}`);
+  }
+  return problems;
+})"##;
+    let value = page.eval(&format!("{script}({})", json!(skip))).unwrap_or_else(|e| panic!("the type scale: {e}"));
+    value.as_array().unwrap_or_else(|| panic!("the type scale: {value}")).iter().filter_map(|p| p.as_str().map(str::to_owned)).collect()
+}

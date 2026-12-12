@@ -42,7 +42,7 @@
   position: absolute; top: 22px; right: 3px; min-width: 190px; max-width: calc(100vw - 6px); box-sizing: border-box;
   padding: 4px; border: 1px solid #2e2e33; border-radius: 8px; background: rgb(9 9 11 / 0.94); color: #fafafa;
   display: flex; flex-direction: column; gap: 1px; cursor: default; -webkit-app-region: no-drag;
-  font: 13px/1.3 system-ui, sans-serif; box-shadow: 0 6px 20px rgb(0 0 0 / 0.4);
+  font: var(--type-body, 400 14px/22px Manrope, system-ui, sans-serif); box-shadow: 0 6px 20px rgb(0 0 0 / 0.4);
 }
 #droid-menu[hidden] { display: none; }
 #droid-frame #droid-menu button {
@@ -52,7 +52,7 @@
 #droid-frame #droid-menu button[aria-disabled="true"] { color: #71717a; }
 #droid-frame #droid-menu button[aria-disabled="true"]:hover { background: transparent; }
 #droid-menu button[aria-checked="true"]::before { content: "✓"; position: absolute; left: 8px; }
-#droid-menu .why { padding: 4px 8px 2px; color: #a1a1aa; font-size: 12px; white-space: normal; }
+#droid-menu .why { padding: 4px 8px 2px; color: #a1a1aa; font: var(--type-caption, 500 12px/18px Manrope, system-ui, sans-serif); white-space: normal; }
 #droid-menu .why:empty { display: none; }
 `;
 

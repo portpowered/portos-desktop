@@ -1,6 +1,7 @@
 /* The droid's window is transparent and frameless: only the character, its
-   speech bubble and the sign-in card are drawn. Colours, type, spacing and
-   radii come from the Port OS tokens (/tokens.css, loaded first). */
+   speech bubble and the sign-in card are drawn. Colours, spacing and radii
+   come from the Port OS tokens (/tokens.css, loaded first), and type from
+   the desktop's type scale (/type.css, after it). */
 
 /* tokens.css switches color-scheme with the OS; a dark scheme would paint the
    transparent window's canvas, so the page keeps the default. */
@@ -15,7 +16,8 @@ body {
   width: 100vw;
   height: 100vh;
   overflow: hidden;
-  font-family: var(--font-ui, Manrope, system-ui, sans-serif);
+  font: var(--type-body);
+  font-family: var(--type-family, Manrope, system-ui, sans-serif);
   user-select: none;
   -webkit-user-select: none;
   /* The droid's panels float over any desktop, so they always use the
@@ -306,9 +308,7 @@ body[data-gesture="thinking"] .eyes {
   border-radius: var(--radius-2xl, 16px);
   background: var(--droid-surface);
   color: var(--droid-text);
-  font-size: 15px;
-  font-weight: 600;
-  line-height: 1.35;
+  font: var(--type-heading);
   text-align: center;
   box-shadow: var(--shadow-floating);
   opacity: 0;
@@ -337,9 +337,7 @@ body[data-gesture="thinking"] .eyes {
   border-radius: 999px;
   background: var(--droid-surface);
   color: var(--droid-text);
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 1.4;
+  font: var(--type-caption);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -496,16 +494,12 @@ body.login #bubble {
 }
 
 .login-title {
-  font-size: var(--text-subsection-heading-size, 16px);
-  font-weight: var(--text-subsection-heading-weight, 600);
-  line-height: var(--text-subsection-heading-leading, 24px);
+  font: var(--type-heading);
   margin-bottom: var(--space-2, 8px);
 }
 
 .login-label {
-  font-size: var(--text-label-size, 12px);
-  font-weight: var(--text-label-weight, 500);
-  letter-spacing: var(--text-label-tracking, 0.2px);
+  font: var(--type-caption);
   color: var(--droid-muted);
   margin-top: var(--space-1, 4px);
 }
@@ -518,8 +512,7 @@ body.login #bubble {
 }
 
 .login-url {
-  font-size: 13px;
-  font-weight: 600;
+  font: var(--type-label);
   color: var(--droid-accent);
 }
 
@@ -531,9 +524,7 @@ body.login #bubble {
   border: 1px solid var(--droid-accent);
   border-radius: var(--radius-pill, 999px);
   color: var(--droid-accent);
-  font-family: var(--font-ui, Manrope, system-ui, sans-serif);
-  font-size: 30px;
-  font-weight: 800;
+  font: var(--type-title);
   letter-spacing: 0.12em;
   font-variant-numeric: tabular-nums;
 }

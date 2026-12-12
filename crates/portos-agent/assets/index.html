@@ -42,7 +42,7 @@
   font.textContent = '@font-face { font-family: Manrope; font-style: normal; font-display: swap; font-weight: 200 800; src: url("' +
     "/manrope.woff2" + q + '") format("woff2"); }';
   document.head.appendChild(font);
-  ["/tokens.css" + q, "/avatar.css" + q, "/subtitles.css" + q, "/a2ui.css" + q].forEach(function (href) {
+  ["/tokens.css" + q, "/type.css" + q, "/avatar.css" + q, "/subtitles.css" + q, "/a2ui.css" + q].forEach(function (href) {
     var css = document.createElement("link");
     css.rel = "stylesheet";
     css.href = href;

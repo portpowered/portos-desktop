@@ -89,6 +89,7 @@ async fn serves_page_with_token() {
         ("/a2ui.js", "text/javascript; charset=utf-8", A2UI_SCRIPT),
         ("/a2ui.css", "text/css; charset=utf-8", A2UI_STYLE),
         ("/tokens.css", "text/css; charset=utf-8", TOKENS),
+        ("/type.css", "text/css; charset=utf-8", TYPE_SCALE),
         ("/manrope.woff2", "font/woff2", FONT),
         ("/favicon.ico", "image/x-icon", ICON),
     ] {
@@ -146,13 +147,18 @@ async fn favicon_needs_the_token() {
 #[test]
 fn page_links_the_brand_assets_with_its_token() {
     let page = std::str::from_utf8(PAGE).unwrap();
-    for path in ["/tokens.css", "/manrope.woff2", "/favicon.ico", "/avatar.css", "/avatar.js", "/a2ui.css", "/a2ui.js"] {
+    for path in ["/tokens.css", "/type.css", "/manrope.woff2", "/favicon.ico", "/avatar.css", "/avatar.js", "/a2ui.css", "/a2ui.js"] {
         assert!(page.contains(&format!("\"{path}\" + q")), "{path}");
     }
     // The real Port OS tokens and font, not stand-ins.
     let tokens = std::str::from_utf8(TOKENS).unwrap();
     assert!(tokens.contains("--portos-brand-gold: #ffda36;"));
     assert!(tokens.contains("prefers-color-scheme: dark"));
+    // The desktop's type scale, built on them.
+    let scale = std::str::from_utf8(TYPE_SCALE).unwrap();
+    for level in ["display", "title", "heading", "body", "label", "caption"] {
+        assert!(scale.contains(&format!("--type-{level}-size:")), "{level}");
+    }
     assert_eq!(&FONT[..4], b"wOF2");
     assert_eq!(ICON[..4], [0, 0, 1, 0]);
 }

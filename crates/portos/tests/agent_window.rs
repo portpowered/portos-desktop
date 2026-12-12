@@ -176,6 +176,15 @@ fn check_layout(page: &mut Cdp, w: u32, h: u32) {
     assert!(problems.is_empty(), "at {w} x {h}:\n{}", problems.join("\n"));
 }
 
+/// Fails unless every piece of text the page shows is at a level of the
+/// desktop's type scale (`assets/brand/type.css`), 12px or more, in the UI
+/// face. The subtitle fits its own size between the title's and 1.5 times
+/// it (`LAYOUT` checks it).
+fn keeps_to_the_type_scale(page: &mut Cdp, at: &str) {
+    let problems = browser::type_scale_problems(page, "#subtitle");
+    assert!(problems.is_empty(), "{at}:\n{}", problems.join("\n"));
+}
+
 fn num(v: &Value, key: &str) -> f64 {
     v[key].as_f64().unwrap_or_else(|| panic!("{key} in {v}"))
 }
@@ -310,6 +319,7 @@ fn the_page_frames_the_character_at_any_size() {
     for (w, h) in [(240, 240), (360, 480), (900, 450), (900, 1600), (240, 600)] {
         resize(&mut page, w, h);
         check_layout(&mut page, w, h);
+        keeps_to_the_type_scale(&mut page, &format!("at {w} x {h}"));
         let panel = page
             .eval(
                 "(() => { const p = document.getElementById('a2ui').getBoundingClientRect(); const b = document.querySelector('.a2ui-body'); \
@@ -325,4 +335,10 @@ fn the_page_frames_the_character_at_any_size() {
             );
         }
     }
+    // The window's ⋯ menu, open, keeps to it too.
+    page.eval("document.querySelector('#droid-frame button.menu').click()").unwrap();
+    wait_for(Duration::from_secs(5), "the menu", || {
+        page.eval("!document.getElementById('droid-menu').hidden").ok()?.as_bool()?.then_some(())
+    });
+    keeps_to_the_type_scale(&mut page, "with the menu open");
 }
