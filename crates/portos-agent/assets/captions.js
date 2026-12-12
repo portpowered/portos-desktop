@@ -10,6 +10,16 @@
 // - A line shows when its words are heard: its reply's audio start plus the
 //   time its earlier words take to say. It stays at least its reading time,
 //   chars / 17 s, from 0.833 to 7 s. The next line replaces it whole.
+// - GPT-Live's words arrive as they are said, a word or two at a time,
+//   0.1 to 1 s before the voice says them (more as the reply goes on). A
+//   new line starts at a sentence, at a clause mark past 24 characters, or
+//   where the next word would not fit. A line that starts a sentence or
+//   clause shows when the voice is audible again after the pause before it
+//   (`audible`), or a second after its words if no pause is heard. Then it
+//   grows word by word, each word its arrival plus the lead just measured;
+//   before any is, the last reply's, at first 250 ms. The line before it
+//   then stays 0.833 s at least, not its reading time: it was on screen
+//   while it was said.
 // - The last line stays until the droid talks again. When the call ends,
 //   lines due within 2.5 s still show, then the strip empties.
 // - A barge-in cuts the reply that was playing: its later lines, and any of
@@ -27,6 +37,10 @@
   // reply's audio (Echo's default for Latin script).
   const SAY_MS_PER_CHAR = 67;
   const LINGER_MS = 2500;
+  // GPT-Live: the lead of its words over its voice until one is measured,
+  // and the most a measured one can be.
+  const LEAD_MS = 250;
+  const MAX_LEAD_MS = 1000;
   // Replies kept at once; older ones are over.
   const MAX_REPLIES = 8;
 
@@ -78,17 +92,20 @@
     return LINE_CHARS;
   }
 
-  // Where a streamed reply's unfinished sentence (`chars`) can be cut
-  // before its end: after a clause mark and a space, with at least
-  // MIN_CLAUSE characters before it; or, past a full line, where a long
-  // sentence would be cut. 0: not yet.
+  // A clause long enough to be a streamed line of its own.
   const MIN_CLAUSE = 24;
-  function streamedCut(chars) {
-    if (chars.length > LINE_CHARS) return cutAt(chars);
-    for (let i = MIN_CLAUSE; i < chars.length; i++) {
-      if (/[,;:，；：、]/.test(chars[i - 1]) && /\s/.test(chars[i])) return i;
-    }
-    return 0;
+  // Whether the next word of a streamed line (`gap`: with a space between,
+  // `br`: a line break) starts a sentence.
+  function sentenceEnds(line, gap, br) {
+    return br || /[。！？]["'”’」』)\]]*$/.test(line) || (gap && /[.!?…]["'”’)\]]*$/.test(line));
+  }
+
+  // Whether a streamed line ends before the next word: after a sentence,
+  // or after a clause of MIN_CLAUSE characters.
+  function lineEnds(line, gap, br) {
+    if (sentenceEnds(line, gap, br)) return true;
+    if (length(line) < MIN_CLAUSE) return false;
+    return /[，；：、]$/.test(line) || (gap && /[,;:]$/.test(line));
   }
 
   // One sentence as lines of at most LINE_CHARS characters.
@@ -114,6 +131,8 @@
     let due = null; // when the next line is due, if one is waiting
     let endedAt = null; // the call ended: lines due after this never show
     let anon = 0; // replies with no id: a cut, a done or a new start begins the next one
+    let lead = LEAD_MS; // GPT-Live: the last measured lead of its words over its voice
+    let audibleAt = null; // when the droid's voice last became audible
 
     function keyOf(id) {
       return id ? String(id) : `anon-${anon}`;
@@ -139,6 +158,12 @@
           cut: false,
           done: false,
           streamed: false,
+          lead: null, // streamed: its words' lead over its voice, once heard
+          flushed: null, // streamed: its voice ended; what is left shows now
+          line: null, // streamed: the line its words go on
+          gap: false, // streamed: the next word comes after a space
+          br: false, // streamed: ... or a line break
+          onScreen: null, // streamed: the start of its line on screen
         };
         replies.push(r);
         if (replies.length > MAX_REPLIES) replies = replies.slice(-MAX_REPLIES);
@@ -146,17 +171,14 @@
       return r;
     }
 
-    // A streamed reply's line is heard as it arrives; another's, its
-    // earlier words' speaking time after the reply's audio starts.
+    // A line placed by its earlier words' speaking time after the reply's
+    // audio starts.
     function addLine(r, line) {
-      r.lines.push({ text: line, offset: r.said, at: r.streamed ? now() : null });
+      r.lines.push({ text: line, offset: r.said, at: null });
       r.said += length(line) + 1;
     }
 
-    // Adds text to a reply and cuts what is whole into lines. A streamed
-    // reply's words arrive as they are said, so its unfinished sentence is
-    // also cut at a clause mark, or at a full line, rather than waiting for
-    // the sentence's end: a line then shows at most a clause late.
+    // Adds text to a reply and cuts what is whole into lines.
     function take(r, text, final) {
       if (r.cut || r.done) return;
       r.received += text;
@@ -165,19 +187,93 @@
       for (const sentence of done) {
         for (const line of chunk(sentence)) addLine(r, line);
       }
-      if (r.streamed && !final) {
-        for (;;) {
-          const chars = Array.from(r.rest.replace(/^\s+/, ""));
-          const at = streamedCut(chars);
-          if (at <= 0) break;
-          addLine(r, chars.slice(0, at).join("").trim());
-          r.rest = chars.slice(at).join("");
+      if (final) finish(r);
+    }
+
+    function finish(r) {
+      r.done = true;
+      if (r.key === keyOf(null)) anon += 1;
+    }
+
+    // A streamed reply's line as it is now, its words arrived at `t`.
+    // `grow`: the line on screen, longer (or a word moved off it); else a
+    // new line, which may start after a pause. Words that came together
+    // show together; a word moved off a line before it showed never shows
+    // there.
+    function snap(r, text, grow, t, pause) {
+      r.line = text;
+      const last = r.lines[r.lines.length - 1];
+      // Not shown yet: words that came together, or a word moved off it.
+      const waiting = grow && last && last.live && r.lines.length - 1 >= r.next;
+      if (waiting && (last.at === t || last.text.startsWith(text))) last.text = text;
+      else r.lines.push({ text, at: t, live: true, grow, pause: !grow && !!pause, onset: null });
+    }
+
+    // One word (or a piece of one: `gap` false) of a streamed reply.
+    function word(r, w, gap, br, t) {
+      const line = r.line;
+      let head = ""; // a word begun on the full line, moved to the next
+      // A line that starts a sentence or clause: the voice may pause before it.
+      const pause = line === null || lineEnds(line, gap, br);
+      if (!pause) {
+        const joined = line + (gap ? " " : "") + w;
+        // Room is kept for a mark that may follow a word (a lone "." comes
+        // as a piece of its own), so the word need not move on for it.
+        const room = /[\p{L}\p{N}]$/u.test(w) ? LINE_CHARS - 1 : LINE_CHARS;
+        if (length(joined) <= room) return snap(r, joined, true, t);
+        const space = gap ? -1 : line.lastIndexOf(" ");
+        if (space > 0) {
+          head = line.slice(space + 1);
+          snap(r, line.slice(0, space), true, t);
         }
       }
-      if (final) {
-        r.done = true;
-        if (r.key === keyOf(null)) anon += 1;
+      let chars = Array.from(head + w);
+      while (chars.length > LINE_CHARS) {
+        snap(r, chars.slice(0, LINE_CHARS).join(""), false, t);
+        chars = chars.slice(LINE_CHARS);
       }
+      snap(r, chars.join(""), false, t, pause);
+    }
+
+    // Words of a streamed reply, heard as they arrive (plus its lead).
+    function hear(r, text) {
+      if (r.cut || r.done) return;
+      r.received += text;
+      const t = now();
+      for (const token of text.match(/\s+|\S+/g) || []) {
+        if (/^\s/.test(token)) {
+          r.gap = true;
+          if (/\n/.test(token) && r.line !== null) r.br = true;
+          continue;
+        }
+        // A sentence the words run on into with no space ("behind.The"):
+        // it starts all the same.
+        if (r.line !== null && /[.!?]$/.test(r.line) && /^[A-Z][a-z]/.test(token)) r.gap = true;
+        // CJK runs have no spaces: a sentence or clause mark ends a word.
+        for (const w of token.split(/(?<=[。！？，；：、]["'”’」』)\]]*)(?=[^"'”’」』)\]])/)) {
+          word(r, w, r.gap, !!r.br, t);
+          r.gap = false;
+          r.br = false;
+        }
+      }
+    }
+
+    // When a reply's line is heard. A streamed line: its words' arrival
+    // plus the lead. A line that starts a sentence or clause, while the
+    // words run ahead: when the voice is audible again after the pause
+    // before it (once the voice was heard at all), or MAX_LEAD_MS after its
+    // words (a pause too short to hear). The lead grows within a reply (0.1
+    // to 1 s on a real call): the pause is the surer sign. Shown by the
+    // lead and 250 ms more instead, such a line was up to 0.4 s early on
+    // recorded calls.
+    function heardAt(r, line) {
+      if (!line.live) return line.at !== null ? line.at : r.started + line.offset * SAY_MS_PER_CHAR;
+      const ahead = r.lead !== null ? r.lead : lead;
+      let at = line.at + ahead;
+      if (line.pause && audibleAt !== null && ahead > 0) {
+        at = line.onset !== null ? line.onset : line.at + MAX_LEAD_MS;
+      }
+      return r.flushed !== null ? Math.min(at, r.flushed) : at;
     }
 
     // Shows every line that is due by `t`. After the call ended, lines due
@@ -195,10 +291,16 @@
         const r = replies.find((x) => !x.cut && x.next < x.lines.length);
         if (!r || r.started === null) return;
         const line = r.lines[r.next];
-        let at = line.at !== null ? line.at : r.started + line.offset * SAY_MS_PER_CHAR;
+        let at = heardAt(r, line);
         // A line stays its reading time before the next replaces it, unless
-        // its reply was cut: the voice that follows is already speaking.
-        if (shown && !shown.r.cut) at = Math.max(at, shown.at + hold(shown.text));
+        // its reply was cut: the voice that follows is already speaking. A
+        // streamed line grows as its words are heard. A line heard start
+        // after a pause, the voice is on to it: the line before stays the
+        // least time only (it was on screen as long as it was said; with
+        // the reading time, 0.5 s late on a real call).
+        if (shown && !shown.r.cut && !line.grow) {
+          at = Math.max(at, shown.at + (line.live && line.onset !== null ? MIN_HOLD_MS : hold(shown.text)));
+        }
         if (endedAt !== null && at > endedAt) {
           replies = [];
           return;
@@ -208,8 +310,12 @@
           return;
         }
         // Shown now: a line whose time passed (its words came late) still
-        // stays its whole reading time.
-        shown = { text: line.text, at: t, r };
+        // stays its whole reading time, counted from its first words.
+        shown = { text: line.text, at: line.grow && shown ? shown.at : t, r };
+        if (line.live && !line.grow) {
+          r.onScreen = line;
+          line.shown = t;
+        }
         if (clearAt !== null) clearAt = Math.max(clearAt, t + hold(line.text));
         r.next += 1;
       }
@@ -256,17 +362,51 @@
         const known = find(id);
         if (known && (known.cut || known.done)) return;
         const r = start(id);
+        const fresh = !r.streamed;
         r.streamed = true;
-        take(r, text, false);
+        hear(r, text);
+        // Its voice was heard first: its words come late, and show as they come.
+        if (fresh && audibleAt !== null && r.started - audibleAt <= MAX_LEAD_MS && r.lines.length) {
+          r.lead = 0;
+          r.lines[0].onset = r.started;
+        }
       },
-      // The reply's whole transcript (`...transcript.done`): finishes its last sentence.
+      // The droid's voice became audible after a pause: the sentence or
+      // clause of the newest streamed reply that is next to show (or that
+      // showed within 250 ms, by its lead), its words arrived within
+      // MAX_LEAD_MS, is heard from now. That measures the lead.
+      audible() {
+        const t = now();
+        advance(t);
+        audibleAt = t;
+        for (let i = replies.length - 1; i >= 0; i--) {
+          const r = replies[i];
+          if (!r.streamed || r.cut || r.started === null) continue;
+          let line = r.lines[r.next];
+          // Shown by its lead just before: the voice came a little later.
+          if (!line || !line.pause) line = r.onScreen && t - r.onScreen.shown <= LEAD_MS ? r.onScreen : null;
+          if (line && line.pause && line.onset === null && t - line.at <= MAX_LEAD_MS) {
+            line.onset = t;
+            r.lead = t - line.at;
+            lead = r.lead;
+          }
+          return;
+        }
+      },
+      // The reply's whole transcript (`...transcript.done`): finishes its
+      // last sentence. A streamed reply's voice has ended: its words still
+      // waiting show now.
       done(id, text) {
         const r = reply(id);
         if (r.cut || r.done) return;
         const whole = typeof text === "string" ? text : "";
         // The deltas may have missed some: the whole text wins where it extends them.
         const more = whole.startsWith(r.received) ? whole.slice(r.received.length) : r.received ? "" : whole;
-        take(r, more, true);
+        if (r.streamed) {
+          hear(r, more);
+          r.flushed = now();
+          finish(r);
+        } else take(r, more, true);
       },
       // `output_audio_buffer.started`: this reply's audio is heard from now.
       started(id) {
@@ -329,5 +469,5 @@
     return Object.prototype.hasOwnProperty.call(MIC_NOTICES, name) ? MIC_NOTICES[name] : "Microphone unavailable";
   }
 
-  root.DroidCaptions = { create, chunk, sentences, hold, micNotice, LINE_CHARS, SAY_MS_PER_CHAR, LINGER_MS };
+  root.DroidCaptions = { create, chunk, sentences, hold, micNotice, LINE_CHARS, SAY_MS_PER_CHAR, LINGER_MS, LEAD_MS, MAX_LEAD_MS };
 })(typeof globalThis !== "undefined" ? globalThis : window);
