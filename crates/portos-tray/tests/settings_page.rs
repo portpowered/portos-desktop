@@ -170,6 +170,14 @@ fn until(page: &mut Cdp, expression: &str, within: Duration) {
     }
 }
 
+/// Fails unless every piece of text the page shows is at a level of the
+/// desktop's type scale (`assets/brand/type.css`), 12px or more, in the UI
+/// or code face.
+fn keeps_to_the_type_scale(page: &mut Cdp, at: &str) {
+    let problems = browser::type_scale_problems(page, "");
+    assert!(problems.is_empty(), "{at}:\n{}", problems.join("\n"));
+}
+
 fn eval(page: &mut Cdp, expression: &str) -> Value {
     page.eval(expression).unwrap()
 }
@@ -218,6 +226,8 @@ fn the_settings_window_shows_refuses_and_saves_the_droids_settings() {
     assert_eq!(eval(&mut page, "document.getElementById('voice-play').disabled"), false);
     eval(&mut page, "document.getElementById('voice-play').click()");
     until(&mut page, "document.getElementById('voice-play').dataset.played === 'true'", Duration::from_secs(20));
+    eval(&mut page, "document.getElementById('base').open = true");
+    keeps_to_the_type_scale(&mut page, "the settings");
 
     // Too long, and too short a wait: each field says so, and nothing is saved.
     set(&mut page, "live_instructions", &json!("a".repeat(4001)));
@@ -232,6 +242,7 @@ fn the_settings_window_shows_refuses_and_saves_the_droids_settings() {
     assert!(eval(&mut page, "document.getElementById('session_idle_seconds-error').textContent").as_str().unwrap().contains("3600"));
     assert_eq!(eval(&mut page, "document.getElementById('voice_name-error').textContent"), "", "only the wrong fields");
     assert_eq!(eval(&mut page, "document.activeElement.id"), "live_instructions", "the first wrong field has the focus");
+    keeps_to_the_type_scale(&mut page, "the settings, with errors");
     let config = first_run::droid_config(&th.home).unwrap();
     assert!(config.get("live_instructions").is_none() && config.get("voice_name").is_none(), "nothing saved: {config:?}");
 

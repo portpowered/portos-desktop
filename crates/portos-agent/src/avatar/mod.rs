@@ -57,6 +57,7 @@ const A2UI_SCRIPT: &[u8] = include_bytes!("../../assets/a2ui.js");
 const A2UI_STYLE: &[u8] = include_bytes!("../../assets/a2ui.css");
 // The shared Port OS brand assets (repository `assets/brand`).
 const TOKENS: &[u8] = include_bytes!("../../../../assets/brand/tokens.css");
+const TYPE_SCALE: &[u8] = include_bytes!("../../../../assets/brand/type.css");
 const FONT: &[u8] = include_bytes!("../../../../assets/brand/manrope.woff2");
 const ICON: &[u8] = include_bytes!("../../../../assets/brand/portos.ico");
 
@@ -572,6 +573,7 @@ async fn route(stream: &mut TcpStream, shared: &Shared, mut head: Head) -> Done 
         "/a2ui.js" => Some((A2UI_SCRIPT, JAVASCRIPT)),
         "/a2ui.css" => Some((A2UI_STYLE, CSS)),
         "/tokens.css" => Some((TOKENS, CSS)),
+        "/type.css" => Some((TYPE_SCALE, CSS)),
         "/manrope.woff2" => Some((FONT, WOFF2)),
         "/favicon.ico" => Some((ICON, ICO)),
         _ => None,

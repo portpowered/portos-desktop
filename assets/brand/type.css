@@ -1,0 +1,62 @@
+/* The Port OS desktop's type scale: six levels, shared by the tray's setup
+   and Choose agent window, the Droid settings window and the droid's own
+   window. Load it after tokens.css: it is built on the Port OS tokens
+   (tokens.css is a byte-for-byte copy of the generated portos-tokens CSS, so
+   the desktop's own levels live here rather than in it).
+
+   Each level has a size, weight, line height and tracking, and `--type-<level>`
+   is the `font` shorthand for it (letter-spacing is not part of `font`; set
+   `--type-<level>-tracking` with it where it is not 0).
+
+   display  48 / 800 / 52  the one big word of a screen: "Done!", a timer
+   title    20 / 700 / 28  a window's header: "Set up Port OS", "Droid
+                           settings", "Choose your agent"; a sign-in code
+   heading  16 / 700 / 24  a section or step: "Character & voice", "You've
+                           already logged in! Using Codex.", an agent's name,
+                           the sign-in card's title, the droid's speech bubble
+   body     14 / 400 / 22  text, switches, menus and fields
+   label    14 / 600 / 20  button text and the label that names a field
+   caption  12 / 500 / 18  hints, character counts, badges, errors under a
+                           field, the droid's status pill
+
+   No level is below 12px. The droid's subtitles fit between the title's
+   size and 1.5 times it (avatar.js). */
+:root {
+  --type-display-size: 48px;
+  --type-display-weight: var(--font-weight-extrabold, 800);
+  --type-display-leading: 52px;
+  --type-display-tracking: -0.02em;
+
+  --type-title-size: var(--text-section-heading-size, 20px);
+  --type-title-weight: var(--font-weight-bold, 700);
+  --type-title-leading: var(--text-section-heading-leading, 28px);
+  --type-title-tracking: -0.01em;
+
+  --type-heading-size: var(--text-subsection-heading-size, 16px);
+  --type-heading-weight: var(--font-weight-bold, 700);
+  --type-heading-leading: var(--text-subsection-heading-leading, 24px);
+  --type-heading-tracking: 0px;
+
+  --type-body-size: var(--text-body-size, 14px);
+  --type-body-weight: var(--text-body-weight, 400);
+  --type-body-leading: var(--text-body-leading, 22px);
+  --type-body-tracking: 0px;
+
+  --type-label-size: var(--text-body-size, 14px);
+  --type-label-weight: var(--font-weight-semibold, 600);
+  --type-label-leading: 20px;
+  --type-label-tracking: 0px;
+
+  --type-caption-size: var(--text-label-size, 12px);
+  --type-caption-weight: var(--text-label-weight, 500);
+  --type-caption-leading: 18px;
+  --type-caption-tracking: 0px;
+
+  --type-family: var(--font-ui, Manrope, system-ui, sans-serif);
+  --type-display: var(--type-display-weight) var(--type-display-size) / var(--type-display-leading) var(--type-family);
+  --type-title: var(--type-title-weight) var(--type-title-size) / var(--type-title-leading) var(--type-family);
+  --type-heading: var(--type-heading-weight) var(--type-heading-size) / var(--type-heading-leading) var(--type-family);
+  --type-body: var(--type-body-weight) var(--type-body-size) / var(--type-body-leading) var(--type-family);
+  --type-label: var(--type-label-weight) var(--type-label-size) / var(--type-label-leading) var(--type-family);
+  --type-caption: var(--type-caption-weight) var(--type-caption-size) / var(--type-caption-leading) var(--type-family);
+}

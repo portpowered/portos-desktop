@@ -1,7 +1,8 @@
 /* The droid's A2UI surface (a2ui.js): a dark Port OS panel over the face in
-   the default narrow window, beside it in a wide one. Colours, type, spacing
-   and radii come from the Port OS tokens (/tokens.css) and the droid's own
-   panel colours (avatar.css). */
+   the default narrow window, beside it in a wide one. Colours, spacing and
+   radii come from the Port OS tokens (/tokens.css) and the droid's own
+   panel colours (avatar.css), type from the desktop's type scale
+   (/type.css): h1 and h2 are titles, h3 to h5 headings, a timer display. */
 
 #a2ui {
   position: fixed;
@@ -17,9 +18,7 @@
   background: var(--droid-surface, rgb(9 9 11 / 0.8));
   color: var(--droid-text, #fafafa);
   box-shadow: var(--shadow-modal);
-  font-family: var(--font-ui, Manrope, system-ui, sans-serif);
-  font-size: var(--text-body-size, 14px);
-  line-height: var(--text-body-leading, 22px);
+  font: var(--type-body);
   -webkit-backdrop-filter: blur(12px);
   backdrop-filter: blur(12px);
   cursor: auto;
@@ -155,34 +154,20 @@
 }
 
 .a2ui-caption {
-  font-size: var(--text-label-size, 12px);
-  line-height: var(--text-label-leading, 16px);
+  font: var(--type-caption);
   color: var(--droid-muted, #a1a1aa);
 }
 
-.a2ui-h1 {
-  font-size: min(var(--text-headline-size, 28px), 30px);
-  line-height: var(--text-headline-leading, 1.2);
-  font-weight: var(--text-headline-weight, 800);
-}
-
+.a2ui-h1,
 .a2ui-h2 {
-  font-size: 24px;
-  line-height: 30px;
-  font-weight: var(--text-page-title-weight, 700);
+  font: var(--type-title);
+  letter-spacing: var(--type-title-tracking);
 }
 
-.a2ui-h3 {
-  font-size: var(--text-section-heading-size, 20px);
-  line-height: var(--text-section-heading-leading, 28px);
-  font-weight: var(--text-section-heading-weight, 600);
-}
-
+.a2ui-h3,
 .a2ui-h4,
 .a2ui-h5 {
-  font-size: var(--text-subsection-heading-size, 16px);
-  line-height: var(--text-subsection-heading-leading, 24px);
-  font-weight: var(--text-subsection-heading-weight, 600);
+  font: var(--type-heading);
 }
 
 .a2ui-text strong {
@@ -236,9 +221,8 @@
 }
 
 .a2ui-timer-time {
-  font-size: min(var(--text-headline-size, 28px), 34px);
-  line-height: 1.1;
-  font-weight: var(--text-headline-weight, 800);
+  font: var(--type-display);
+  letter-spacing: var(--type-display-tracking);
   font-variant-numeric: tabular-nums;
 }
 
@@ -248,7 +232,7 @@
 
 .a2ui-timer-label,
 .a2ui-timer-end {
-  font-size: var(--text-label-size, 12px);
+  font: var(--type-caption);
   color: var(--droid-muted, #a1a1aa);
 }
 
@@ -265,8 +249,7 @@
   border: 1px solid var(--droid-hairline, #2e2e33);
   background: transparent;
   color: var(--droid-text, #fafafa);
-  font: inherit;
-  font-weight: 600;
+  font: var(--type-label);
   cursor: pointer;
   transition: filter 120ms ease, opacity 120ms ease;
 }

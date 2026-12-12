@@ -216,6 +216,14 @@ fn text(page: &mut Cdp, expression: &str) -> Value {
     page.eval(expression).unwrap()
 }
 
+/// Fails unless every piece of text the page shows is at a level of the
+/// desktop's type scale (`assets/brand/type.css`), 12px or more, in the UI
+/// or code face.
+fn keeps_to_the_type_scale(page: &mut Cdp, at: &str) {
+    let problems = browser::type_scale_problems(page, "");
+    assert!(problems.is_empty(), "{at}:\n{}", problems.join("\n"));
+}
+
 /// `GET path` from the droid's page server (its `avatar-url`).
 fn droid_get(home: &TestHome, path: &str) -> (u16, Vec<u8>) {
     let url = std::fs::read_to_string(home.home.instance_data_dir("agent").join("avatar-url")).unwrap();
@@ -329,6 +337,7 @@ fn the_carousel_lists_the_agents_plays_a_sample_and_chooses_one() {
     assert_eq!(text(&mut page, "document.getElementById('subtitle').hidden"), true, "no subtitle under the header");
     assert_eq!(text(&mut page, "document.getElementById('subtitle').getClientRects().length"), 0);
     assert_eq!(text(&mut page, "!!document.querySelector('#lines, #agent-voice, ul.lines')"), false, "no list of lines");
+    keeps_to_the_type_scale(&mut page, "Choose your agent");
 
     // The droid's first line pops up under its face, is said in its voice,
     // and is told to a screen reader (politely).
@@ -439,6 +448,7 @@ fn the_boot_screen_says_why_port_os_did_not_start_and_retries() {
     let steps = text(&mut page, "[...document.querySelectorAll('#boot-steps li')].map((li) => li.className)");
     assert_eq!(steps, json!(["failed", "", ""]));
     assert_eq!(text(&mut page, "document.getElementById('boot-error').getAttribute('role')"), "alert");
+    keeps_to_the_type_scale(&mut page, "the boot screen, failed");
 
     // Try again: the page goes back to the first step and asks the tray.
     text(&mut page, "document.getElementById('boot-retry').click()");
@@ -461,6 +471,7 @@ fn the_boot_screen_says_why_port_os_did_not_start_and_retries() {
         assert_eq!(steps, classes, "{state}");
     }
     assert_eq!(text(&mut page, "document.getElementById('h-boot').textContent"), "Port OS is ready");
+    keeps_to_the_type_scale(&mut page, "the boot screen, ready");
 
     drop(page);
     drop(browser);
@@ -537,6 +548,7 @@ fn the_setup_steps_after_the_agent_are_a_line_each() {
     assert_eq!(buttons(&mut page, "view-codex"), json!([]), "no Check again or Open the droid");
     assert_eq!(text(&mut page, "document.getElementById('codex-dot').getClientRects().length"), 0, "no status light");
     assert_eq!(buttons(&mut page, "footer"), json!(["Back", "Next"]));
+    keeps_to_the_type_scale(&mut page, "the Codex step, signed in");
 
     // Not signed in: the code, the sign-in page and Check again.
     let login = json!({"state": "setup", "login": {"url": "https://auth.openai.com/codex/device", "code": "ABCD-1234"}});
@@ -547,6 +559,7 @@ fn the_setup_steps_after_the_agent_are_a_line_each() {
     assert!(fix.as_array().unwrap().contains(&json!("ABCD-1234")), "{fix}");
     assert_eq!(buttons(&mut page, "view-codex"), json!(["Open the sign-in page", "Check again", "Open the droid"]));
     assert_eq!(text(&mut page, "document.getElementById('codex-dot').className"), "dot wait");
+    keeps_to_the_type_scale(&mut page, "the Codex step, signing in");
     // Codex missing: how to install it, and Check again.
     let missing = first_run::codex_step(&json!({"codex": {"path": null}, "advice": "Install Codex: npm install -g @openai/codex"}), None);
     text(&mut page, &format!("window.portosSetup({})", json!({"codex": missing})));
@@ -565,6 +578,7 @@ fn the_setup_steps_after_the_agent_are_a_line_each() {
     assert_eq!(text(&mut page, "document.getElementById('camera').labels[0].textContent.trim()"), "Grant permissions to camera");
     assert_eq!(text(&mut page, "document.getElementById('camera').getAttribute('role')"), "switch");
     assert_eq!(text(&mut page, "document.getElementById('h-devices').textContent"), "Camera", "a heading for screen readers");
+    keeps_to_the_type_scale(&mut page, "the camera step");
     text(&mut page, "document.getElementById('camera').click()");
     let deadline = Instant::now() + Duration::from_secs(10);
     while !tray.commands.lock().unwrap().contains(&PageCommand::Camera(true)) {
@@ -580,6 +594,7 @@ fn the_setup_steps_after_the_agent_are_a_line_each() {
     let size = text(&mut page, "parseFloat(getComputedStyle(document.getElementById('h-done')).fontSize)");
     assert!(size.as_f64().unwrap() >= 40.0, "Done! is {size}px");
     assert_eq!(buttons(&mut page, "footer"), json!(["Finish"]));
+    keeps_to_the_type_scale(&mut page, "the done step");
     assert_eq!(text(&mut page, "document.querySelectorAll('#progress li.on').length"), 4);
     text(&mut page, "document.getElementById('next').click()");
     let deadline = Instant::now() + Duration::from_secs(10);

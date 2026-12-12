@@ -512,17 +512,22 @@
   // ---- Subtitles ---------------------------------------------------------------
 
   // The strip's type: as large as fits two rows, down to the smallest, past
-  // which the strip grows. No word is ever clipped.
-  const SUBTITLE_PX = 30;
-  const SUBTITLE_MIN_PX = 20;
+  // which the strip grows. No word is ever clipped. The smallest is the type
+  // scale's title (/type.css), the largest 1.5 times it: 20 and 30 px.
+  function subtitleSizes() {
+    const title = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--type-title-size"));
+    const min = title > 0 ? title : 20;
+    return [Math.round(min * 1.5), min];
+  }
 
   function fitSubtitle() {
-    let size = SUBTITLE_PX;
+    const [largest, smallest] = subtitleSizes();
+    let size = largest;
     subtitle.style.fontSize = `${size}px`;
     // The strip's height less its 8px top and bottom padding, in rows.
     const rows = () => (subtitle.clientHeight - 16) / (size * 1.3);
-    while (rows() > 2.2 && size > SUBTITLE_MIN_PX) {
-      size -= 2;
+    while (rows() > 2.2 && size > smallest) {
+      size = Math.max(smallest, size - 2);
       subtitle.style.fontSize = `${size}px`;
     }
   }

@@ -8,15 +8,14 @@
 <title>Port OS</title>
 <link rel="stylesheet" href="fonts.css">
 <link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="type.css">
 <style>
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; }
   body {
-    font-family: var(--font-ui);
+    font: var(--type-body);
     background: var(--color-background);
     color: var(--color-foreground);
-    font-size: 14px;
-    line-height: 1.5;
     display: flex;
     flex-direction: column;
     padding: var(--space-6);
@@ -25,8 +24,9 @@
   }
   header { display: flex; align-items: center; gap: var(--space-3); }
   .mark { width: 40px; height: 40px; flex: none; }
-  h1 { font-size: 20px; font-weight: 700; margin: 0; letter-spacing: -0.01em; }
-  .sub { color: var(--color-muted-foreground); margin: 0; font-size: 13px; }
+  /* Type: the levels of type.css (display, title, heading, body, label, caption). */
+  h1 { font: var(--type-title); letter-spacing: var(--type-title-tracking); margin: 0; }
+  .sub { color: var(--color-muted-foreground); margin: 0; }
   ol.steps { list-style: none; margin: 0; padding: 0; display: flex; gap: var(--space-2); }
   ol.steps li { flex: 1; height: 4px; border-radius: var(--radius-pill); background: var(--color-muted); }
   ol.steps li.on { background: var(--portos-brand-gold); }
@@ -36,20 +36,20 @@
     border-radius: var(--radius-2xl); padding: var(--space-6);
   }
   section.on { display: flex; }
-  h2 { font-size: 16px; font-weight: 700; margin: 0; }
+  h2 { font: var(--type-heading); margin: 0; }
   .status { display: flex; gap: var(--space-3); align-items: flex-start; }
   .dot { flex: none; width: 10px; height: 10px; margin-top: 6px; border-radius: var(--radius-pill); background: var(--color-muted-foreground); }
   .dot.ok { background: var(--color-success); }
   .dot.wait { background: var(--color-warning); }
   .dot.bad { background: var(--color-destructive); }
   .code {
-    font-size: 26px; font-weight: 800; letter-spacing: 0.12em; text-align: center;
+    font: var(--type-title); letter-spacing: 0.12em; font-variant-numeric: tabular-nums; text-align: center;
     padding: var(--space-4); border-radius: var(--radius); background: var(--color-muted);
     user-select: text;
   }
   .row { display: flex; gap: var(--space-2); flex-wrap: wrap; }
   button {
-    font: inherit; font-weight: 600; cursor: pointer; border-radius: var(--radius-pill);
+    font: var(--type-label); cursor: pointer; border-radius: var(--radius-pill);
     padding: var(--space-2) var(--space-4); border: 1px solid var(--color-border);
     background: var(--color-background); color: var(--color-foreground);
   }
@@ -70,14 +70,15 @@
   }
   input:checked + .track { background: var(--portos-brand-gold); }
   input:checked + .track::after { transform: translateX(16px); background: var(--portos-brand-ink); }
-  .note { color: var(--color-muted-foreground); font-size: 13px; margin: 0; }
-  .error { color: var(--color-destructive); font-size: 13px; margin: 0; min-height: 1em; }
-  /* Signed in, the Codex step is its heading alone. */
-  #view-codex.ready h2 { font-size: 18px; }
+  .note { color: var(--color-muted-foreground); font: var(--type-caption); margin: 0; }
+  .error { color: var(--color-destructive); font: var(--type-caption); margin: 0; min-height: 1em; }
+  /* Signed in, the Codex step is its heading alone; the camera step's one
+     line is its switch, as prominent. */
+  #view-devices .toggle > span:first-child { font: var(--type-heading); }
   .codex-fix { display: flex; flex-direction: column; gap: var(--space-4); }
   #view-codex.ready .codex-fix { display: none; }
   #view-done { align-items: center; justify-content: center; }
-  #view-done h2 { font-size: 48px; font-weight: 800; letter-spacing: -0.02em; }
+  #view-done h2 { font: var(--type-display); letter-spacing: var(--type-display-tracking); }
   footer { display: flex; justify-content: space-between; align-items: center; }
   footer #next { margin-left: auto; }
   .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
@@ -98,14 +99,14 @@
   ol.boot-steps li { display: flex; align-items: center; gap: var(--space-3); color: var(--color-muted-foreground); }
   ol.boot-steps li .mark-step {
     flex: none; width: 18px; height: 18px; border-radius: 50%; border: 2px solid var(--color-border);
-    display: grid; place-items: center; font-size: 11px; font-weight: 800; line-height: 1;
+    display: grid; place-items: center; font-size: var(--type-caption-size); font-weight: 800; line-height: 1;
   }
-  ol.boot-steps li.active { color: var(--color-foreground); font-weight: 600; }
+  ol.boot-steps li.active { color: var(--color-foreground); font-weight: var(--type-label-weight); }
   ol.boot-steps li.active .mark-step { border-color: var(--portos-brand-gold); border-right-color: transparent; animation: spin 1s linear infinite; }
   ol.boot-steps li.done { color: var(--color-foreground); }
   ol.boot-steps li.done .mark-step { border-color: var(--color-success); background: var(--color-success); color: var(--color-background); }
   ol.boot-steps li.done .mark-step::after { content: "\2713"; }
-  ol.boot-steps li.failed { color: var(--color-destructive); font-weight: 600; }
+  ol.boot-steps li.failed { color: var(--color-destructive); font-weight: var(--type-label-weight); }
   ol.boot-steps li.failed .mark-step { border-color: var(--color-destructive); background: var(--color-destructive); color: var(--color-background); }
   ol.boot-steps li.failed .mark-step::after { content: "!"; }
   @keyframes spin { to { transform: rotate(360deg); } }
@@ -114,7 +115,7 @@
     border: 1px solid var(--color-destructive); border-radius: var(--radius); padding: var(--space-4);
   }
   .boot-error p { margin: 0; user-select: text; }
-  .boot-error code { font-family: var(--font-mono); font-size: 12px; }
+  .boot-error code { font-family: var(--font-mono); font-size: var(--type-caption-size); }
 
   /* ---- Agents: the carousel ------------------------------------------ */
   /* One full-width slide per agent, as an Instagram carousel: the character
@@ -165,7 +166,7 @@
   .poster { position: absolute; inset: 0; background-repeat: no-repeat; transition: opacity 250ms ease-out; pointer-events: none; }
   .pane.live .poster { opacity: 0; }
   .loading, .monogram, .face { position: absolute; inset: 0; display: grid; place-items: center; }
-  .loading { color: var(--color-muted-foreground); font-size: 13px; }
+  .loading { color: var(--color-muted-foreground); font: var(--type-caption); }
   .monogram { align-content: center; gap: var(--space-2); }
   .monogram span {
     width: 120px; height: 120px; border-radius: 50%; display: grid; place-items: center; justify-self: center;
@@ -211,9 +212,9 @@
   .dots button[aria-selected="true"]::before { background: var(--color-foreground); transform: scale(1.2); }
   .info { text-align: center; }
   .agent-head { display: flex; align-items: center; justify-content: center; gap: var(--space-2); }
-  .agent-head h3 { margin: 0; font-size: 18px; font-weight: 800; }
-  .badge { font-size: 10px; font-weight: 700; padding: 0 6px; border-radius: var(--radius-pill); background: var(--color-muted); color: var(--color-muted-foreground); }
-  .about { margin: 2px 0 0; color: var(--color-muted-foreground); font-size: 13px; }
+  .agent-head h3 { margin: 0; font: var(--type-heading); }
+  .badge { font: var(--type-caption); padding: 0 var(--space-2); border-radius: var(--radius-pill); background: var(--color-muted); color: var(--color-muted-foreground); }
+  .about { margin: 2px 0 0; color: var(--color-muted-foreground); }
   /* A line: a small speech bubble over the bottom of the character, below
      its face. */
   .toasts {
@@ -224,7 +225,7 @@
     pointer-events: auto; position: relative; display: flex; align-items: center; gap: var(--space-2); max-width: 100%;
     padding: 6px 6px 6px 8px; border: 1px solid var(--color-hairline); border-radius: 16px;
     background: var(--color-card); color: var(--color-card-foreground); box-shadow: 0 6px 20px rgb(23 25 29 / 0.14);
-    font-size: 13px; line-height: 1.4; animation: toast-in 180ms ease-out;
+    font: var(--type-body); animation: toast-in 180ms ease-out;
   }
   .toast::before {
     content: ""; position: absolute; top: -6px; left: 50%; width: 10px; height: 10px; margin-left: -5px; transform: rotate(45deg);
