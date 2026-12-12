@@ -1,0 +1,47 @@
+{
+  "format": 1,
+  "name": "Fake",
+  "kind": "script",
+  "entry": "character.js",
+  "assets": [
+    {
+      "path": "character.js",
+      "bytes": 1808,
+      "sha256": "a510b2776664233d96f89eb34b9f35e062f5ed92ece58daab907480fb9627d9e"
+    },
+    {
+      "path": "look.json",
+      "bytes": 22,
+      "sha256": "f5c245b56adac44d0213d80628ad1a128e79560dc071579a204f32c4a62814e8"
+    }
+  ],
+  "frame": {
+    "width": 300,
+    "height": 400,
+    "crop": {
+      "x": 0,
+      "y": 0,
+      "width": 300,
+      "height": 400
+    }
+  },
+  "states": {
+    "idle": "Rest",
+    "asleep": "Doze",
+    "waking": "Stretch",
+    "listening": "Ear",
+    "thinking": "Ponder",
+    "speaking": "Talk",
+    "error": "Oops"
+  },
+  "gestures": {
+    "wave": "Hello",
+    "nod": "Yes",
+    "happy": "Joy",
+    "thumbs_up": "Joy"
+  },
+  "voice": "ember",
+  "lines": [
+    "Hello from a fake character."
+  ]
+}

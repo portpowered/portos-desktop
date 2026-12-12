@@ -236,9 +236,12 @@ fn the_carousel_lists_the_agents_plays_a_sample_and_chooses_one() {
     let boot = page::started(&report);
     assert_eq!(boot, json!({"boot": {"stage": "ready"}}), "{report:?}");
 
-    // An installation with one agent's model: Shibu's, a tiny VRM.
+    // An installation with two agents' characters: Shibu's, a tiny VRM, and
+    // Claudia's, the tests' fake character pack.
     let install = th.path().join("install").join("agents");
     std::fs::create_dir_all(install.join("shibu")).unwrap();
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../portos-agent/tests/fixtures/character");
+    portos_agent::character::install(&portos_agent::character::check(&fixture).unwrap(), &install.join("claudia")).unwrap();
     let model = install.join("shibu").join("model.vrm");
     let fixture = portos_agent::vrm::sample("VRM");
     std::fs::write(&model, &fixture).unwrap();
@@ -253,22 +256,35 @@ fn the_carousel_lists_the_agents_plays_a_sample_and_chooses_one() {
 
     // The carousel lists every agent, and starts at the droid's face: the
     // droid has no model yet.
-    until(&mut page, "document.querySelectorAll('#dots button').length === 4", Duration::from_secs(30));
+    until(&mut page, "document.querySelectorAll('#dots button').length === 5", Duration::from_secs(30));
     let names = text(&mut page, "[...document.querySelectorAll('#dots button')].map((b) => b.getAttribute('aria-label'))");
-    assert_eq!(names, json!(["Vita", "Shibu", "Shino", "Droid"]));
+    assert_eq!(names, json!(["Claudia", "Vita", "Shibu", "Shino", "Droid"]));
     assert_eq!(text(&mut page, "document.getElementById('agent-name').textContent"), "Droid");
     assert_eq!(text(&mut page, "document.getElementById('agent-current').hidden"), false, "the droid is the agent now");
     assert_eq!(text(&mut page, "document.getElementById('carousel').getAttribute('aria-roledescription')"), "carousel");
 
-    // The arrow keys move through it. Vita's model is not installed here,
-    // so she cannot be chosen.
+    // The arrow keys move through it, round to the start: Claudia, her
+    // character pack drawn as the droid draws it (through its loader), with
+    // her three lines to play.
     let key = "document.getElementById('carousel').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))";
     text(&mut page, key);
+    assert_eq!(text(&mut page, "document.getElementById('agent-name').textContent"), "Claudia");
+    until(&mut page, "document.getElementById('stage').dataset.ready === 'claudia'", Duration::from_secs(30));
+    assert_eq!(text(&mut page, "window.fakeCharacter.states.map((s) => s.animation)"), json!(["Rest"]));
+    assert_eq!(text(&mut page, "document.querySelectorAll('#stage .fake-character').length"), 1);
+    let lines = text(&mut page, "[...document.querySelectorAll('#lines button')].map((b) => [b.disabled, b.getAttribute('aria-label')])");
+    assert_eq!(lines.as_array().map(Vec::len), Some(3), "{lines}");
+    assert!(lines.as_array().unwrap().iter().all(|l| l[0] == false && !l[1].as_str().unwrap().ends_with("(no recording yet)")), "{lines}");
+    assert_eq!(text(&mut page, "document.getElementById('next').disabled"), false, "she can be chosen");
+
+    // Vita's model is not installed here, so she cannot be chosen.
+    text(&mut page, key);
+    assert_eq!(text(&mut page, "window.fakeCharacter.destroyed"), true, "Claudia's pack was taken down");
     assert_eq!(text(&mut page, "document.getElementById('agent-name').textContent"), "Vita");
     assert_eq!(text(&mut page, "document.getElementById('next').disabled"), true);
     text(&mut page, key);
     assert_eq!(text(&mut page, "document.getElementById('agent-name').textContent"), "Shibu");
-    assert_eq!(text(&mut page, "document.getElementById('agents-live').textContent.startsWith('Shibu, 2 of 4.')"), true);
+    assert_eq!(text(&mut page, "document.getElementById('agents-live').textContent.startsWith('Shibu, 3 of 5.')"), true);
 
     // Each of Shibu's lines has a labelled play button, and one plays.
     let lines = text(&mut page, "[...document.querySelectorAll('#lines button')].map((b) => b.getAttribute('aria-label'))");

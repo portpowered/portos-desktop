@@ -29,15 +29,18 @@ Layout (one top-level directory, named like the archive):
         config.schema.json           the worker looks for it
         bin/portos-agent-worker[.exe]
         bin/portos-avatar[.exe]
-    agents/                          Windows and macOS: the agents' VRM models
+    agents/                          Windows and macOS: the agents' characters
         NOTICE.md                    for the tray's Choose agent... (their
-        <id>/model.vrm               licences in NOTICE.md), from
-                                     assets/agents in Git LFS
+        <id>/model.vrm               licences in NOTICE.md): VRM models, or
+        <id>/character.json          character packs (the manifest and the
+        <id>/<its assets>            files it lists), from assets/agents;
+                                     the models and art are in Git LFS
     README.md, LICENSE*              from the repository root
 
 The models must be the real files (``git lfs pull``), each matching the
-size and SHA-256 in ``assets/agents/agents.json``; ``--agents DIR`` takes
-them, and that catalog, from another directory (the tests' fixtures).
+size and SHA-256 in ``assets/agents/agents.json``, and each pack's files the
+size and SHA-256 its ``character.json`` names; ``--agents DIR`` takes them,
+and that catalog, from another directory (the tests' fixtures).
 
     python scripts/package.py --verify dist
 
@@ -114,39 +117,78 @@ def plugin_files(platform_name: str, build: Path, exe: str):
     return files
 
 
-def agent_models(agents: Path = AGENTS):
-    """(id, model) for each agent in `agents`/agents.json with a model; the
-    droid's own face has none."""
-    catalog = json.loads((agents / "agents.json").read_text(encoding="utf-8"))
+def agent_models(agents: Path = AGENTS, catalog: Path = None):
+    """(id, model) for each agent in `catalog` (`agents`/agents.json) with a
+    model; the droid's own face has none."""
+    catalog = json.loads((catalog or agents / "agents.json").read_text(encoding="utf-8"))
     return [(a["id"], a["model"]) for a in catalog["agents"] if a.get("model")]
 
 
+def pack_assets(agents: Path, agent: str, model) -> list:
+    """The files a character pack's manifest (`character.json`) lists, as
+    {path, bytes, sha256}; none for a VRM model, or a manifest that cannot
+    be read (agent_problems says so)."""
+    if model.get("format", "vrm") != "character":
+        return []
+    try:
+        manifest = json.loads((agents / agent / model["file"]).read_text(encoding="utf-8"))
+        return list(manifest["assets"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+
+
 def agent_files(platform_name: str, agents: Path = AGENTS):
-    """(path, source file, executable) for the agents' models and their
+    """(path, source file, executable) for the agents' characters and their
     notices, under `agents/`, beside the tray, which a release for
-    `platform_name` has on Windows and macOS only. The archive and the MSI
-    lay them out this way; the tray finds them there."""
+    `platform_name` has on Windows and macOS only: each VRM as
+    `<id>/model.vrm`, each character pack as `<id>/character.json` and the
+    files it lists. The archive and the MSI lay them out this way; the tray
+    finds them there."""
     if not platform_name.startswith(("windows-", "macos-")):
         return []
     files = [("agents/NOTICE.md", agents / "NOTICE.md", False)]
-    files += [(f"agents/{agent}/model.vrm", agents / agent / model["file"], False) for agent, model in agent_models(agents)]
+    for agent, model in agent_models(agents):
+        if model.get("format", "vrm") == "character":
+            files.append((f"agents/{agent}/character.json", agents / agent / model["file"], False))
+            files += [(f"agents/{agent}/{a['path']}", agents / agent / a["path"], False) for a in pack_assets(agents, agent, model)]
+        else:
+            files.append((f"agents/{agent}/model.vrm", agents / agent / model["file"], False))
     return files
 
 
-def agent_problems(agents: Path = AGENTS) -> list:
-    """Why the models in `agents` cannot ship: missing, a Git LFS pointer
-    rather than the file, or not the size and SHA-256 agents.json names."""
+def file_problem(path: Path, size: int, sha256: str, what: str):
+    """Why `path` is not the file named: missing, a Git LFS pointer, or
+    another size or SHA-256; None when it is."""
+    if not path.is_file():
+        return f"{path} is missing"
+    data = path.read_bytes()
+    if data.startswith(LFS_POINTER):
+        return f"{path} is a Git LFS pointer; run `git lfs pull` first"
+    if len(data) != size or hashlib.sha256(data).hexdigest() != sha256:
+        return f"{path} is not the {what} (size or SHA-256 differ)"
+    return None
+
+
+def agent_problems(agents: Path = AGENTS, catalog: Path = None) -> list:
+    """Why the characters in `agents` cannot ship: a model or pack file
+    missing, a Git LFS pointer rather than the file, or not the size and
+    SHA-256 agents.json (or the pack's character.json) names. `catalog` is
+    another agents.json (an installation has none)."""
     problems = []
-    for agent, model in agent_models(agents):
+    for agent, model in agent_models(agents, catalog):
         path = agents / agent / model["file"]
-        if not path.is_file():
-            problems.append(f"{path} is missing")
+        problem = file_problem(path, model["bytes"], model["sha256"], "model agents.json names")
+        if problem:
+            problems.append(problem)
             continue
-        data = path.read_bytes()
-        if data.startswith(LFS_POINTER):
-            problems.append(f"{path} is a Git LFS pointer; run `git lfs pull` first")
-        elif len(data) != model["bytes"] or hashlib.sha256(data).hexdigest() != model["sha256"]:
-            problems.append(f"{path} is not the model agents.json names (size or SHA-256 differ)")
+        if model.get("format", "vrm") == "character":
+            assets = pack_assets(agents, agent, model)
+            if not assets:
+                problems.append(f"{path} lists no files")
+            for a in assets:
+                problem = file_problem(agents / agent / a["path"], a["bytes"], a["sha256"], f"file {path.name} names")
+                if problem:
+                    problems.append(problem)
     return problems
 
 

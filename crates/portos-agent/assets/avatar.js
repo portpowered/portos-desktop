@@ -1,5 +1,5 @@
-// The droid's page: shows the character (Echo's VRM runtime, or glowing eyes
-// when there is no model), follows the worker's state over SSE, and carries
+// The droid's page: shows the character (a character pack through
+// characters.js, else Echo's VRM runtime, else glowing eyes), follows the worker's state over SSE, and carries
 // the voice call over WebRTC. During a call it reads the realtime events on
 // the `oai-events` data channel: the droid's transcript becomes subtitles
 // (captions.js), and when the server cuts the droid off because the user
@@ -10,8 +10,9 @@
 // now (a `look` event; the page posts a JPEG back), and on a Realtime API
 // call the page also shows the model a frame each time the user starts
 // speaking. The brain's `gesture` tool has the character play a gesture (a
-// `gesture` event): the VRM runtime plays the emote of that name, which it
-// fetches from /v1/emotes/<name>, or the eyes play a CSS animation of it.
+// `gesture` event): a character pack plays the animation its manifest maps
+// it to, the VRM runtime plays the emote of that name (fetched from
+// /v1/emotes/<name>), or the eyes play a CSS animation of it.
 // `body[data-gesture]` names the gesture playing, and `data-gestures`
 // counts those played (for tests and the curious).
 // Plain ES2020, no build step.
@@ -50,8 +51,8 @@
   // ---- Character ----------------------------------------------------------
 
   let state = "idle";
-  let character; // the VRM character once its first frame is drawn
-  let mounting; // the VRM character while it loads
+  let character; // the character (a pack's or the VRM's) once its first frame is drawn
+  let mounting; // the character while it loads
 
   // Fallback eyes blink at random intervals (not while asleep: they are
   // half closed).
@@ -101,6 +102,13 @@
   let shape; // the mouth shape last sent to the character
   function setMouth(next, level) {
     stage.style.setProperty("--level", level.toFixed(3));
+    // A pack's mouth follows the voice's level, frame by frame; below the
+    // half-open threshold (noise, a pause) it is shut.
+    try {
+      character?.level?.(next === "closed" || next === undefined ? 0 : level);
+    } catch {
+      /* a mouth that fails leaves the rest */
+    }
     if (next === shape) return;
     shape = next;
     try {
@@ -143,10 +151,11 @@
   }
 
   function showEyes(reason) {
-    if (reason) console.warn("droid: VRM unavailable:", reason);
+    if (reason) console.warn("droid: character unavailable:", reason);
     const failed = character || mounting;
     character = mounting = undefined;
-    document.body.classList.remove("vrm");
+    posed = undefined;
+    document.body.classList.remove("vrm", "pack");
     try {
       failed?.dispose();
     } catch {
@@ -159,9 +168,51 @@
       const script = document.createElement("script");
       script.src = src;
       script.onload = resolve;
-      script.onerror = () => reject(new Error("vrm.js"));
+      script.onerror = () => reject(new Error(src.split("?")[0]));
       document.head.appendChild(script);
     });
+  }
+
+  // The character pack, when one is configured (the worker serves its files
+  // at /v1/character/); the eyes stay until its first frame is drawn. One
+  // that does not load or fails gives way to the VRM model or the eyes.
+  async function mountCharacter() {
+    let pending;
+    let dead = false;
+    const giveUp = (reason) => {
+      dead = true;
+      const was = pending && (mounting === pending || character === pending);
+      if (!pending || was) {
+        showEyes(reason);
+        document.body.dataset.character = "failed";
+        mountVrm();
+      }
+    };
+    try {
+      const head = await fetch(url("/v1/character/character.json"), { method: "HEAD", cache: "no-store" });
+      if (!head.ok) return mountVrm();
+      await loadScript(url("/characters.js"));
+      document.body.dataset.character = "loading";
+      pending = await window.portosCharacters.load({
+        stage,
+        file: (path) => url(`/v1/character/${path.split("/").map(encodeURIComponent).join("/")}`),
+        ready: () => {
+          if (dead || mounting !== pending) return;
+          character = pending;
+          mounting = undefined;
+          document.body.classList.add("pack");
+          document.body.dataset.character = "ready";
+          character.level(Number(stage.style.getPropertyValue("--level")) || 0);
+        },
+        failed: giveUp,
+      });
+      if (dead) return pending.dispose();
+      mounting = pending;
+      posed = packState();
+      pending.state(posed);
+    } catch (err) {
+      giveUp(String(err && err.message ? err.message : err));
+    }
   }
 
   // The VRM character, when a model is configured; the eyes stay until its
@@ -976,6 +1027,6 @@
   }
 
   setState("idle");
-  mountVrm();
+  mountCharacter();
   listen();
 })();

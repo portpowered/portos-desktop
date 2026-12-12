@@ -36,7 +36,8 @@ body {
   --level: 0;
 }
 
-/* The VRM canvas: the runtime sizes its buffer, CSS sizes the element. */
+/* The character's canvas (the VRM runtime's or a pack's): the renderer sizes
+   its buffer, CSS sizes the element. */
 #stage canvas {
   position: absolute;
   inset: 0;
@@ -46,7 +47,8 @@ body {
 
 /* ---- Fallback eyes ---------------------------------------------------- */
 
-body.vrm .eyes {
+body.vrm .eyes,
+body.pack .eyes {
   display: none;
 }
 

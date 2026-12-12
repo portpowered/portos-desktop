@@ -56,14 +56,22 @@ def run(*args):
 
 
 def fake_agents(into: Path) -> Path:
-    """assets/agents with small stand-ins for the models (CI checks out
-    without Git LFS), and a catalog that names them."""
+    """assets/agents with small stand-ins for the models and character packs
+    (CI checks out without Git LFS), and a catalog that names them."""
     catalog = json.loads((package_msi.package.AGENTS / "agents.json").read_text(encoding="utf-8"))
     into.mkdir(parents=True)
     for agent in catalog["agents"]:
         if agent.get("model"):
-            data = f"glTF stand-in for {agent['id']}".encode()
             (into / agent["id"]).mkdir()
+            if agent["model"].get("format") == "character":
+                assets = []
+                for name in ("character.js", "portrait.png"):
+                    part = f"{name} stand-in for {agent['id']}".encode()
+                    (into / agent["id"] / name).write_bytes(part)
+                    assets.append({"path": name, "bytes": len(part), "sha256": hashlib.sha256(part).hexdigest()})
+                data = json.dumps({"format": 1, "assets": assets}).encode()
+            else:
+                data = f"glTF stand-in for {agent['id']}".encode()
             (into / agent["id"] / agent["model"]["file"]).write_bytes(data)
             agent["model"].update(bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
     (into / "agents.json").write_text(json.dumps(catalog), encoding="utf-8")
@@ -218,7 +226,8 @@ class StagerTests(unittest.TestCase):
         )
         # The agents' models, beside the tray, with their notices.
         models = sorted(p.relative_to(staged).as_posix() for p in (staged / "agents").rglob("*") if p.is_file())
-        self.assertEqual(models, ["agents/NOTICE.md", "agents/shibu/model.vrm", "agents/shino/model.vrm", "agents/vita/model.vrm"])
+        claudia = ["agents/claudia/character.js", "agents/claudia/character.json", "agents/claudia/portrait.png"]
+        self.assertEqual(models, ["agents/NOTICE.md", *claudia, "agents/shibu/model.vrm", "agents/shino/model.vrm", "agents/vita/model.vrm"])
         self.assertEqual((staged / "agents" / "vita" / "model.vrm").read_bytes(), (self.agents / "vita" / "model.vrm").read_bytes())
         self.assertEqual((staged / "portos.managed").read_bytes(), b"msi\n")
         self.assertEqual((staged / "portosw.exe").read_bytes(), b"MZ portosw.exe")
@@ -334,10 +343,9 @@ class InstallTests(unittest.TestCase):
     def check_installed(self):
         names = sorted(p.relative_to(self.folder).as_posix() for p in self.folder.rglob("*") if p.is_file())
         self.assertEqual(names, [p for p, _ in package_msi.contents(Path("build"))])
-        # The agents' models are installed whole, as agents.json names them.
-        for agent, model in package_msi.package.agent_models():
-            data = (self.folder / "agents" / agent / "model.vrm").read_bytes()
-            self.assertEqual((len(data), hashlib.sha256(data).hexdigest()), (model["bytes"], model["sha256"]), agent)
+        # The agents' characters are installed whole, as agents.json (and a
+        # pack's character.json) names them.
+        self.assertEqual(package_msi.package.agent_problems(self.folder / "agents", package_msi.package.AGENTS / "agents.json"), [])
         self.assertTrue(self.shortcut.is_file(), self.shortcut)
         self.assertIn(str(self.folder).lower(), (reg_query(r"HKCU\Environment", "Path") or "").lower())
 

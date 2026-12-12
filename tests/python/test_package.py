@@ -34,14 +34,22 @@ BUILT = all((TARGET / PROFILE / f"{name}{package.EXE}").is_file() for name in ["
 
 
 def fake_agents(into: Path) -> Path:
-    """assets/agents with small stand-ins for the models (CI checks out
-    without Git LFS), and a catalog that names them."""
+    """assets/agents with small stand-ins for the models and character packs
+    (CI checks out without Git LFS), and a catalog that names them."""
     catalog = json.loads((package.AGENTS / "agents.json").read_text(encoding="utf-8"))
     into.mkdir(parents=True)
     for agent in catalog["agents"]:
         if agent.get("model"):
-            data = f"glTF stand-in for {agent['id']}".encode()
             (into / agent["id"]).mkdir()
+            if agent["model"].get("format") == "character":
+                assets = []
+                for name in ("character.js", "portrait.png"):
+                    part = f"{name} stand-in for {agent['id']}".encode()
+                    (into / agent["id"] / name).write_bytes(part)
+                    assets.append({"path": name, "bytes": len(part), "sha256": hashlib.sha256(part).hexdigest()})
+                data = json.dumps({"format": 1, "assets": assets}).encode()
+            else:
+                data = f"glTF stand-in for {agent['id']}".encode()
             (into / agent["id"] / agent["model"]["file"]).write_bytes(data)
             agent["model"].update(bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
     (into / "agents.json").write_text(json.dumps(catalog), encoding="utf-8")
@@ -109,6 +117,8 @@ class PackageTests(unittest.TestCase):
             # And the tray launcher, beside `portos`, with the agents' models.
             expected.append(f"portos-tray{exe}")
             expected += ["agents/NOTICE.md", "agents/shibu/model.vrm", "agents/shino/model.vrm", "agents/vita/model.vrm"]
+            # Claudia's character pack: its manifest and the files it lists.
+            expected += ["agents/claudia/character.json", "agents/claudia/character.js", "agents/claudia/portrait.png"]
         expected += [p.name for p in REPO.glob("LICENSE*") if p.is_file()]
         if exe:
             expected.append("portosw.exe")
@@ -131,6 +141,18 @@ class PackageTests(unittest.TestCase):
         model.write_bytes(b"glTF something else")
         code, _, err = run_package("--profile", PROFILE, "--target-dir", str(TARGET), "--out", str(self.tmp / "d"), "--agents", str(self.agents))
         self.assertEqual((code, "SHA-256" in err), (1, True), err)
+
+    def test_a_character_packs_files_must_be_the_real_files(self):
+        portrait = self.agents / "claudia" / "portrait.png"
+        self.assertEqual(package.agent_problems(self.agents), [])
+        portrait.write_bytes(b"version https://git-lfs.github.com/spec/v1\noid sha256:0\nsize 1\n")
+        problems = package.agent_problems(self.agents)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("git lfs pull", problems[0])
+        portrait.write_bytes(b"portrait.png stand-in for claudiA")
+        self.assertIn("SHA-256", " ".join(package.agent_problems(self.agents)))
+        portrait.unlink()
+        self.assertIn("missing", " ".join(package.agent_problems(self.agents)))
 
     def test_rebuilding_replaces_the_checksum_line(self):
         out = self.tmp / "dist"

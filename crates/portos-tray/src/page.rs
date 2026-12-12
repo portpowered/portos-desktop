@@ -30,8 +30,9 @@ const FILES: &[(&str, &str, &[u8])] = &[
     ("/fonts.css", "text/css", include_bytes!("../../../assets/brand/fonts.css")),
     ("/manrope.woff2", "font/woff2", include_bytes!("../../../assets/brand/manrope.woff2")),
     ("/portos.svg", "image/svg+xml", include_bytes!("../../../assets/brand/portos.svg")),
-    // The droid's VRM runtime, to show each agent as the droid will.
+    // The droid's VRM runtime and character pack loader, to show each agent as the droid will.
     ("/vrm.js", "text/javascript", include_bytes!("../../portos-agent/assets/vrm.js")),
+    ("/characters.js", "text/javascript", include_bytes!("../../portos-agent/assets/characters.js")),
 ];
 
 /// One file for the page.

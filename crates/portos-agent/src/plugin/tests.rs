@@ -34,6 +34,7 @@ async fn droid_with_files(codex: PathBuf, files: &[&str]) -> Fixture {
         portos_home: dir.path().join("home"),
         avatar_window: dir.path().join("no-window"),
         avatar_data: dir.path().join("webview"),
+        character: Ok(None),
     };
     let droid = Droid::start(settings(), paths, None).await.unwrap();
     Fixture { _dir: dir, droid }
@@ -285,6 +286,7 @@ async fn the_window_writes_its_webview_data_under_the_instance_not_beside_itself
         portos_home: dir.path().join("home"),
         avatar_window: window,
         avatar_data: webview_data_dir(&data),
+        character: Ok(None),
     };
     let settings = Settings::from_config(&json!({"avatar": "window", "wake_engine": "off", "session_idle_seconds": 5})).unwrap();
     let droid = Droid::start(settings, paths, None).await.unwrap();
@@ -323,6 +325,7 @@ async fn a_closed_window_stays_closed_until_show_avatar() {
         portos_home: dir.path().join("home"),
         avatar_window: workspace_bin("portos-fake-window"),
         avatar_data: webview_data_dir(&data),
+        character: Ok(None),
     };
     let settings = Settings::from_config(&json!({"avatar": "window", "wake_engine": "off", "session_idle_seconds": 5})).unwrap();
     let droid = Droid::start(settings, paths, None).await.unwrap();
@@ -358,6 +361,7 @@ async fn the_stock_codex_refusing_the_realtime_voice_is_reported_and_kept() {
         portos_home: dir.path().join("home"),
         avatar_window: dir.path().join("no-window"),
         avatar_data: dir.path().join("webview"),
+        character: Ok(None),
     };
     let settings =
         Settings::from_config(&json!({"avatar": "none", "wake_engine": "off", "session_idle_seconds": 30, "voice": "realtime"})).unwrap();
@@ -421,6 +425,7 @@ async fn live_droid(files: &[(&str, &str)]) -> (tempfile::TempDir, Droid) {
         portos_home: dir.path().join("home"),
         avatar_window: dir.path().join("no-window"),
         avatar_data: dir.path().join("webview"),
+        character: Ok(None),
     };
     let settings =
         Settings::from_config(&json!({"avatar": "none", "wake_engine": "off", "session_idle_seconds": 30, "voice": "live"})).unwrap();
@@ -488,6 +493,7 @@ async fn a_wake_before_codex_is_ready_says_why() {
         portos_home: dir.path().join("home"),
         avatar_window: dir.path().join("no-window"),
         avatar_data: dir.path().join("webview"),
+        character: Ok(None),
     };
     let settings = Settings::from_config(&json!({"avatar": "none", "wake_engine": "off", "voice": "live"})).unwrap();
     let droid = Droid::start(settings, paths, None).await.unwrap();
@@ -516,6 +522,7 @@ async fn droid_beside_tray(with_tray: bool) -> (tempfile::TempDir, PathBuf, Droi
         portos_home: home.clone(),
         avatar_window: dir.path().join("no-window"),
         avatar_data: dir.path().join("webview"),
+        character: Ok(None),
     };
     let settings = Settings::from_config(&json!({"avatar": "none", "wake_engine": "off"})).unwrap();
     let droid = Droid::start(settings, paths, None).await.unwrap();
@@ -576,4 +583,29 @@ async fn the_window_menu_without_a_tray_says_it_is_not_installed() {
     assert_eq!(serde_json::from_str::<Value>(body).unwrap(), want);
     let reply = page_post(&droid, "/v1/tray", b"setup").await;
     assert!(reply.starts_with("HTTP/1.1 409") && reply.ends_with(crate::tray::NOT_INSTALLED), "{reply}");
+}
+
+/// A character pack the droid does not load (from a folder Port OS did not
+/// put it in, or one that does not check out): the droid runs on with the
+/// model or its eyes, its status says why, and the page gets no pack.
+#[tokio::test]
+async fn a_pack_it_does_not_load_is_a_problem_not_a_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let outside = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/character");
+    let character = crate::character::resolve(Some(&outside), None, &data);
+    assert!(character.is_err());
+    let paths = Paths {
+        codex_home: data.join("codex"),
+        codex: workspace_bin("portos-fake-codex"),
+        portos: dir.path().join("portos"),
+        portos_home: dir.path().join("home"),
+        avatar_window: dir.path().join("no-window"),
+        avatar_data: webview_data_dir(&data),
+        character,
+    };
+    std::fs::create_dir_all(data.join("codex")).unwrap();
+    let droid = Droid::start(settings(), paths, None).await.unwrap();
+    let s = until(&droid, "idle", |s| s.state == "idle").await;
+    assert!(s.problem.unwrap_or_default().contains("--trust"));
 }

@@ -64,6 +64,9 @@ pub struct Settings {
     /// The avatar server's port; 0 picks a free one.
     pub avatar_port: u16,
     pub vrm: Option<PathBuf>,
+    /// A character pack's folder ([`crate::character`]); it comes before
+    /// `vrm`.
+    pub character: Option<PathBuf>,
     pub session_idle: Duration,
     /// Safeguards off: Codex runs with full access and no approvals.
     pub unattended: bool,
@@ -162,6 +165,7 @@ impl Settings {
             avatar,
             avatar_port,
             vrm: path(config, "vrm"),
+            character: path(config, "character"),
             session_idle: Duration::from_secs(idle),
             unattended: config.get("unattended").and_then(Value::as_bool).unwrap_or(true),
             camera: config.get("camera").and_then(Value::as_bool).unwrap_or(false),

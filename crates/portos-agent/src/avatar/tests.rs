@@ -32,7 +32,7 @@ async fn plain_server() -> (AvatarServer, mpsc::Receiver<AvatarRequest>) {
 
 async fn with_files(model: Option<PathBuf>, emotes: Option<PathBuf>) -> (AvatarServer, mpsc::Receiver<AvatarRequest>) {
     let (tx, rx) = mpsc::channel(8);
-    let server = AvatarServer::start(0, model, emotes, tx).await.unwrap();
+    let server = AvatarServer::start(0, model, emotes, None, tx).await.unwrap();
     (server, rx)
 }
 
@@ -84,6 +84,7 @@ async fn serves_page_with_token() {
         ("/avatar.css", "text/css; charset=utf-8", STYLE),
         ("/subtitles.css", "text/css; charset=utf-8", SUBTITLES),
         ("/vrm.js", "text/javascript; charset=utf-8", VRM_RUNTIME),
+        ("/characters.js", "text/javascript; charset=utf-8", CHARACTERS),
         ("/a2ui.js", "text/javascript; charset=utf-8", A2UI_SCRIPT),
         ("/a2ui.css", "text/css; charset=utf-8", A2UI_STYLE),
         ("/tokens.css", "text/css; charset=utf-8", TOKENS),
@@ -406,6 +407,50 @@ async fn emotes_are_served_without_traversal() {
     // No emotes directory: every emote is missing.
     let (bare, _rx) = plain_server().await;
     assert_eq!(get(&bare, "/v1/emotes/wave.vrma").await.status, 404);
+}
+
+#[tokio::test]
+async fn a_character_pack_serves_its_listed_files_only() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("pack");
+    std::fs::create_dir_all(dir.join("art")).unwrap();
+    std::fs::write(dir.join("character.js"), b"// the pack").unwrap();
+    std::fs::write(dir.join("art").join("face.png"), b"PNG data").unwrap();
+    std::fs::write(dir.join("notes.txt"), b"not listed").unwrap();
+    std::fs::write(root.path().join("x"), b"secret").unwrap();
+    let manifest =
+        crate::character::manifest_for(&dir, "Test", "character.js", &["character.js", "art/face.png"], &[("idle", "Idle")], &[]);
+    std::fs::write(dir.join("character.json"), manifest.to_string()).unwrap();
+    let pack = crate::character::check(&dir).unwrap();
+    let (tx, _rx) = mpsc::channel(8);
+    let server = AvatarServer::start(0, None, None, Some(pack), tx).await.unwrap();
+
+    for (path, kind, body) in [
+        ("/v1/character/character.json", "application/json", manifest.to_string().into_bytes()),
+        ("/v1/character/character.js", "text/javascript; charset=utf-8", b"// the pack".to_vec()),
+        ("/v1/character/art/face.png", "image/png", b"PNG data".to_vec()),
+        ("/v1/character/art%2Fface.png", "image/png", b"PNG data".to_vec()),
+    ] {
+        let reply = get(&server, path).await;
+        assert_eq!(reply.status, 200, "{path}");
+        assert_eq!(reply.header("content-type"), Some(kind), "{path}");
+        assert_eq!(reply.body, body, "{path}");
+    }
+    for path in [
+        "/v1/character/notes.txt",
+        "/v1/character/../x",
+        "/v1/character/..%2Fx",
+        "/v1/character/art/../character.js",
+        "/v1/character/",
+        "/v1/character/ART/face.png",
+    ] {
+        assert_eq!(get(&server, path).await.status, 404, "{path}");
+    }
+    assert_eq!(request(&server, "POST", "/v1/character/character.js", b"").await.status, 405);
+
+    // No pack: the page falls back to the model or the eyes.
+    let (bare, _rx) = plain_server().await;
+    assert_eq!(get(&bare, "/v1/character/character.json").await.status, 404);
 }
 
 #[tokio::test]

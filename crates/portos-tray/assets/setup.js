@@ -79,10 +79,11 @@
 
   const stage = $("stage");
   const player = $("player");
-  let character = null; // the VRM runtime's handle for the agent shown
+  let character = null; // the VRM runtime's or the character pack's handle for the agent shown
   let face = null; // the droid's face, when it is shown
   let mounting = 0;
   let vrmScript = null;
+  let packScript = null;
 
   function loadVrm() {
     vrmScript ??= new Promise((resolve) => {
@@ -93,6 +94,19 @@
       document.head.appendChild(s);
     });
     return vrmScript;
+  }
+
+  // The droid's character pack loader (characters.js), for agents whose
+  // character is a pack.
+  function loadPacks() {
+    packScript ??= new Promise((resolve) => {
+      const s = document.createElement("script");
+      s.src = "characters.js";
+      s.onload = () => resolve(!!window.portosCharacters);
+      s.onerror = () => resolve(false);
+      document.head.appendChild(s);
+    });
+    return packScript;
   }
 
   function monogram(agent, note) {
@@ -118,8 +132,9 @@
     return box;
   }
 
-  // Shows `agent` on the stage: its VRM, live, as the droid will draw it;
-  // the droid's face; or its initial when the model cannot be shown.
+  // Shows `agent` on the stage: its VRM or character pack, live, as the
+  // droid will draw it; the droid's face; or its initial when the character
+  // cannot be shown.
   async function mount(agent) {
     const seq = ++mounting;
     character?.dispose();
@@ -140,7 +155,8 @@
     loading.className = "loading";
     loading.textContent = `Loading ${agent.name}...`;
     stage.append(loading);
-    if (!(await loadVrm()) || seq !== mounting) {
+    const pack = agent.format === "character";
+    if (!(await (pack ? loadPacks() : loadVrm())) || seq !== mounting) {
       if (seq === mounting) loading.replaceWith(monogram(agent));
       return;
     }
@@ -148,6 +164,7 @@
     const view = document.createElement("div");
     view.className = "view";
     stage.append(view);
+    if (pack) return mountPack(agent, seq, view, loading);
     const handle = window.echoVrm.mount({
       stage: view,
       model: agent.model,
@@ -163,6 +180,36 @@
         if (seq === mounting) loading.replaceWith(monogram(agent));
       },
     });
+    if (seq !== mounting) return handle.dispose();
+    character = dead ? null : handle;
+    character?.state("idle");
+  }
+
+  async function mountPack(agent, seq, view, loading) {
+    const base = agent.model.slice(0, agent.model.lastIndexOf("/") + 1);
+    let dead = false;
+    const failed = () => {
+      dead = true;
+      if (seq === mounting) {
+        view.remove();
+        loading.replaceWith(monogram(agent));
+      }
+    };
+    let handle;
+    try {
+      handle = await window.portosCharacters.load({
+        stage: view,
+        file: (path) => base + path.split("/").map(encodeURIComponent).join("/"),
+        ready: () => {
+          if (seq !== mounting || dead) return;
+          loading.remove();
+          stage.dataset.ready = agent.id;
+        },
+        failed,
+      });
+    } catch {
+      return failed();
+    }
     if (seq !== mounting) return handle.dispose();
     character = dead ? null : handle;
     character?.state("idle");
@@ -206,17 +253,25 @@
         const li = document.createElement("li");
         const b = document.createElement("button");
         b.className = "play";
-        b.dataset.clip = line.clip;
-        b.setAttribute("aria-pressed", "false");
-        b.setAttribute("aria-label", `Play ${agent.name} saying: ${line.text}`);
         const icon = document.createElement("span");
         icon.className = "icon";
         icon.setAttribute("aria-hidden", "true");
-        icon.textContent = "▶";
         const text = document.createElement("span");
         text.textContent = line.text;
         b.append(icon, text);
-        b.onclick = () => play(i, b);
+        if (line.clip) {
+          b.dataset.clip = line.clip;
+          b.setAttribute("aria-pressed", "false");
+          b.setAttribute("aria-label", `Play ${agent.name} saying: ${line.text}`);
+          icon.textContent = "▶";
+          b.onclick = () => play(i, b);
+        } else {
+          // Not recorded yet: the line, without a sample to play.
+          b.disabled = true;
+          b.title = "No recording yet";
+          b.setAttribute("aria-label", `${agent.name} says: ${line.text} (no recording yet)`);
+          icon.textContent = "…";
+        }
         li.append(b);
         return li;
       }),
@@ -268,6 +323,7 @@
       for (const v of audio.buf) sum += v * v;
       const level = Math.min(1, Math.sqrt(sum / audio.buf.length) * 6);
       character?.mouth(level > 0.45 ? "open" : level > 0.15 ? "half" : "closed");
+      character?.level?.(level);
       face?.style.setProperty("--level", level.toFixed(2));
     }
     frame = requestAnimationFrame(tick);
@@ -296,6 +352,7 @@
   function ended() {
     cancelAnimationFrame(frame);
     character?.mouth("closed");
+    character?.level?.(0);
     character?.state("idle");
     face?.style.setProperty("--level", "0");
     playing?.setAttribute("aria-pressed", "false");

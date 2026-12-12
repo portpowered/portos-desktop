@@ -1,4 +1,25 @@
-# The agents' models: notices
+# The agents' characters: notices
+
+## Claudia
+
+"Claudia" artwork by anabology (<https://claudia.gallery>), included with the
+rights holder's permission and not covered by the repository's code licence.
+
+This covers Claudia's character pack (`agents/claudia/`): her portrait
+(`portrait.png`) and the drawing data in her script (`character.js`: the
+shapes, rig and animation tuning that draw her face, hair and expressions).
+You may not reuse, modify or redistribute them apart from Port OS without the
+rights holder's permission. Port OS's own code in `character.js` (the part
+that connects her to the droid) is under the repository's licence. Her name in
+Port OS, her voice and her sample lines are Port OS's.
+
+| Agent | Files | Source | SHA-256 of `character.json` |
+|---|---|---|---|
+| Claudia | `agents/claudia/character.json`, `character.js`, `portrait.png` | <https://claudia.gallery> | `fbdf3feea2c93797ad29df41bd9bc46277ad39459e45339b6af5bc6c2d2d6f14` |
+
+`character.json` names the size and SHA-256 of the other two files.
+
+## Vita, Shibu and Shino
 
 Port OS installs three VRM models beside the tray (`agents/<id>/model.vrm`)
 for the agents you can choose in the tray's Choose agent... window. They are

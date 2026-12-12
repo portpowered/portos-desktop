@@ -174,7 +174,7 @@ async fn lines(home: &Path, file: &str, n: usize) -> Vec<String> {
 
 async fn avatar() -> crate::avatar::AvatarServer {
     let (tx, _rx) = mpsc::channel(8);
-    crate::avatar::AvatarServer::start(0, None, None, tx).await.unwrap()
+    crate::avatar::AvatarServer::start(0, None, None, None, tx).await.unwrap()
 }
 
 #[tokio::test]
@@ -298,7 +298,7 @@ async fn the_gesture_tool_lists_the_gestures() {
     let bow = r#"{"format":1,"name":"bow","description":"A bow.","duration_ms":800,"keyframes":[{"t_ms":0},{"t_ms":800}]}"#;
     std::fs::write(emotes.join("bow.json"), bow).unwrap();
     let (tx, _rx) = mpsc::channel(8);
-    let server = crate::avatar::AvatarServer::start(0, None, Some(emotes), tx).await.unwrap();
+    let server = crate::avatar::AvatarServer::start(0, None, Some(emotes), None, tx).await.unwrap();
     let tool = gesture_tool(&server.gestures());
     assert_eq!(tool["name"], GESTURE_TOOL);
     let names: Vec<&str> =

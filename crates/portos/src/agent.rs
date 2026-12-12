@@ -23,12 +23,7 @@ pub async fn run(home: &Home, ne: bool, cmd: AgentCmd, out: Out) -> Result<(), F
             if d.ready { Ok(()) } else { Err(Failure::silent(exit::UNAVAILABLE)) }
         }
         AgentCmd::Setup { from, codex, copy_codex_auth, force } => setup(home, ne, from, codex, copy_codex_auth, force, out).await,
-        AgentCmd::Avatar { file } => {
-            portos_agent::vrm::check(&file)?;
-            let dest = data_dir(home)?.join("avatar.vrm");
-            std::fs::copy(&file, &dest).map_err(|e| Failure::new(exit::FAILURE, format!("cannot copy {}: {e}", file.display())))?;
-            set_config(home, ne, &[("vrm", json!(dest.display().to_string()))], out).await
-        }
+        AgentCmd::Avatar { path, trust } => avatar(home, ne, &path, trust, out).await,
         AgentCmd::WakeEnroll { wavs } => {
             let model = portos_agent::wake::template::enroll(&wavs)?;
             let dest = data_dir(home)?.join("wake.json");
@@ -68,9 +63,40 @@ fn data_dir(home: &Home) -> Result<PathBuf, Failure> {
     Ok(dir)
 }
 
+/// `portos agent avatar`: a VRM model, or a character pack (its folder or
+/// its `character.json`). A pack's files are checked against its manifest;
+/// a `"script"` pack runs code in the droid's window, so it is installed only
+/// with `--trust`. Either is copied into the droid's data directory and
+/// replaces the other.
+async fn avatar(home: &Home, ne: bool, path: &Path, trust: bool, out: Out) -> Result<(), Failure> {
+    let is_pack = path.is_dir() || path.file_name().is_some_and(|n| n == portos_agent::character::MANIFEST);
+    if !is_pack {
+        portos_agent::vrm::check(path)?;
+        let dest = data_dir(home)?.join("avatar.vrm");
+        std::fs::copy(path, &dest).map_err(|e| Failure::new(exit::FAILURE, format!("cannot copy {}: {e}", path.display())))?;
+        return edit_config(home, ne, &[("vrm", json!(dest.display().to_string()))], &["character"], out).await;
+    }
+    let pack = portos_agent::character::check(path)?;
+    if pack.manifest.kind == "script" && !trust {
+        return Err(portos_agent::character::untrusted(&pack).into());
+    }
+    let dest = data_dir(home)?.join(portos_agent::character::DATA_DIR);
+    portos_agent::character::install(&pack, &dest)
+        .map_err(|e| Failure::new(exit::FAILURE, format!("cannot copy {} to {}: {e}", pack.dir.display(), dest.display())))?;
+    edit_config(home, ne, &[("character", json!(dest.display().to_string()))], &["vrm"], out).await
+}
+
 async fn set_config(home: &Home, ne: bool, pairs: &[(&str, Value)], out: Out) -> Result<(), Failure> {
+    edit_config(home, ne, pairs, &[], out).await
+}
+
+/// Sets `pairs` and removes `remove` in the droid's `[config]`.
+async fn edit_config(home: &Home, ne: bool, pairs: &[(&str, Value)], remove: &[&str], out: Out) -> Result<(), Failure> {
     let mut config =
         current_config(home)?.ok_or_else(|| Failure::new(exit::TARGET, "there is no droid yet; run `portos agent setup` first"))?;
+    for k in remove {
+        config.remove(*k);
+    }
     for (k, v) in pairs {
         config.insert((*k).to_owned(), v.clone());
     }
@@ -206,6 +232,13 @@ async fn setup(
         // No wake word until `portos agent wake-enroll` makes one, so the
         // droid starts (click the character to talk).
         config.insert("wake_engine".into(), json!("off"));
+        // A new droid is the first agent Port OS ships (Claudia), when its
+        // character is installed beside this portos; a development build
+        // has none and keeps the droid's own face.
+        if let Some((agent, key, path)) = default_agent(&portos) {
+            config.insert(key.into(), json!(path.display().to_string()));
+            config.insert("voice_name".into(), json!(agent.voice));
+        }
         let params = json!({"instance": INSTANCE, "plugin": PLUGIN, "version": version, "config": config});
         call(home, ne, "instances/create", params, out).await?;
     }
@@ -215,6 +248,15 @@ async fn setup(
     let d = doctor_for(home);
     print_doctor(&d, out);
     if d.ready { Ok(()) } else { Err(Failure::silent(exit::UNAVAILABLE)) }
+}
+
+/// The first agent in Port OS's list, with the config key and path of its
+/// character, when that is installed beside `portos`.
+fn default_agent(portos: &Path) -> Option<(portos_agent::agents::Agent, &'static str, PathBuf)> {
+    let dir = portos_agent::agents::installed_dir(portos.parent()?)?;
+    let agent = portos_agent::agents::catalog().into_iter().next()?;
+    let (key, path) = portos_agent::agents::config_value(&dir, &agent)?;
+    Some((agent, key, path))
 }
 
 /// The avatar window's webview data folder that Port OS 0.5.0 left inside
@@ -255,4 +297,26 @@ fn copy_private(src: &Path, dest: &Path) -> Result<(), Failure> {
     let _ = std::fs::remove_file(dest);
     let bytes = std::fs::read(src).map_err(|e| Failure::new(exit::FAILURE, format!("{}: {e}", src.display())))?;
     crate::commands::write_private(dest, &bytes).map_err(|e| Failure::new(exit::FAILURE, format!("{}: {e}", dest.display())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A new droid is Claudia (the first agent) when her pack is installed
+    /// beside `portos`, with her voice; without it, the droid's own face.
+    #[test]
+    fn a_new_droid_is_the_first_agent_when_it_is_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        let portos = dir.path().join("bin").join("portos");
+        std::fs::create_dir_all(portos.parent().unwrap()).unwrap();
+        assert!(default_agent(&portos).is_none(), "no agents folder");
+        let claudia = dir.path().join("bin").join("agents").join("claudia");
+        std::fs::create_dir_all(&claudia).unwrap();
+        assert!(default_agent(&portos).is_none(), "her character is not installed");
+        std::fs::write(claudia.join("character.json"), "{}").unwrap();
+        let (agent, key, path) = default_agent(&portos).unwrap();
+        assert_eq!((agent.id.as_str(), agent.voice.as_str(), key), ("claudia", "ember", "character"));
+        assert_eq!(path, claudia);
+    }
 }

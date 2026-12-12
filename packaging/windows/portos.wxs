@@ -16,8 +16,9 @@
 
   Installs portos.exe, portosw.exe, the tray launcher portos-tray.exe and
   the bundled plugins (computer-use, the RTC receiver, and the agent with
-  its avatar window beside its worker), the agents' VRM models for the
-  tray's Choose agent... (agents\<id>\model.vrm, with their notices in
+  its avatar window beside its worker), the agents' characters for the
+  tray's Choose agent... (agents\<id>\model.vrm, or a character pack's
+  agents\<id>\character.json and its files, with their notices in
   agents\NOTICE.md), and:
 
   - the Start-menu shortcut "Port OS" to portos-tray.exe;
@@ -75,6 +76,7 @@
             </Directory>
           </Directory>
           <Directory Id="AgentsFolder" Name="agents">
+            <Directory Id="AgentsClaudiaFolder" Name="claudia" />
             <Directory Id="AgentsVitaFolder" Name="vita" />
             <Directory Id="AgentsShibuFolder" Name="shibu" />
             <Directory Id="AgentsShinoFolder" Name="shino" />
@@ -200,12 +202,25 @@
   </Fragment>
 
   <Fragment>
-    <!-- The agents' models (CC0 VRoid samples; see NOTICE.md), which the
-         tray finds in agents beside itself. -->
+    <!-- The agents' characters (Claudia's pack, by permission, and the CC0
+         VRoid samples; see NOTICE.md), which the tray finds in agents beside
+         itself. -->
     <ComponentGroup Id="Agents">
       <Component Directory="AgentsFolder" Guid="C8263F76-E938-43CB-951B-8690F9F35463">
         <File Id="agents.NOTICE.md" Source="$(var.Stage)\agents\NOTICE.md" />
         <RegistryValue Root="HKCU" Key="Software\PortOS\Installer" Name="agents.NOTICE.md" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+      <Component Directory="AgentsClaudiaFolder" Guid="304646DC-60BA-4D4D-AF60-C31B262EE732">
+        <File Id="agents.claudia.character.json" Source="$(var.Stage)\agents\claudia\character.json" />
+        <RegistryValue Root="HKCU" Key="Software\PortOS\Installer" Name="agents.claudia.character.json" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+      <Component Directory="AgentsClaudiaFolder" Guid="393B5A7E-D484-467A-9797-A7372031A9DD">
+        <File Id="agents.claudia.character.js" Source="$(var.Stage)\agents\claudia\character.js" />
+        <RegistryValue Root="HKCU" Key="Software\PortOS\Installer" Name="agents.claudia.character.js" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+      <Component Directory="AgentsClaudiaFolder" Guid="9CB52E17-F995-41DE-8A12-47B3B1C5D9D9">
+        <File Id="agents.claudia.portrait.png" Source="$(var.Stage)\agents\claudia\portrait.png" />
+        <RegistryValue Root="HKCU" Key="Software\PortOS\Installer" Name="agents.claudia.portrait.png" Type="integer" Value="1" KeyPath="yes" />
       </Component>
       <Component Directory="AgentsVitaFolder" Guid="4A27068A-3019-4614-AB93-AADDD7BF3796">
         <File Id="agents.vita.model.vrm" Source="$(var.Stage)\agents\vita\model.vrm" />
@@ -226,6 +241,7 @@
     <!-- Every folder this package creates is removed on uninstall
          (Programs only when empty: other per-user apps live there). -->
     <Component Id="Folders" Directory="INSTALLFOLDER" Guid="7F8545B5-759E-4FE0-AFED-528B7C2F5E0F">
+      <RemoveFolder Id="RemoveAgentsClaudiaFolder" Directory="AgentsClaudiaFolder" On="uninstall" />
       <RemoveFolder Id="RemoveAgentsVitaFolder" Directory="AgentsVitaFolder" On="uninstall" />
       <RemoveFolder Id="RemoveAgentsShibuFolder" Directory="AgentsShibuFolder" On="uninstall" />
       <RemoveFolder Id="RemoveAgentsShinoFolder" Directory="AgentsShinoFolder" On="uninstall" />

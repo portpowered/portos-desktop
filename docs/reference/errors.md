@@ -44,7 +44,7 @@ Policy refused the request before anything was done. The message names the rule.
 - a cloud command arrived without `[desktop] remote_control = true`;
 - a plugin refused the request: see the reasons below.
 
-Reasons: [`CONSENT_REQUIRED`](#consent_required), [`TARGET_NOT_ALLOWED`](#target_not_allowed), [`PERMISSION_DENIED`](#permission_denied), [`UNAUTHORIZED`](#unauthorized), [`PRINTING_DISABLED`](#printing_disabled), [`LINK_DENIED`](#link_denied), [`GRANT_REVOKED`](#grant_revoked), [`PAIRING_REFUSED`](#pairing_refused), [`UPDATE_SIGNATURE_INVALID`](#update_signature_invalid), [`UPDATE_EXPIRED`](#update_expired), [`UPDATE_DOWNGRADE`](#update_downgrade), [`UPDATE_CHECKSUM_MISMATCH`](#update_checksum_mismatch), [`UPDATE_TOO_LARGE`](#update_too_large), [`UPDATE_MANAGED_INSTALL`](#update_managed_install), [`LOCAL_ONLY`](#local_only). See [Policy](../guides/cli.md#policy).
+Reasons: [`CONSENT_REQUIRED`](#consent_required), [`TARGET_NOT_ALLOWED`](#target_not_allowed), [`PERMISSION_DENIED`](#permission_denied), [`UNAUTHORIZED`](#unauthorized), [`PRINTING_DISABLED`](#printing_disabled), [`LINK_DENIED`](#link_denied), [`GRANT_REVOKED`](#grant_revoked), [`PAIRING_REFUSED`](#pairing_refused), [`UPDATE_SIGNATURE_INVALID`](#update_signature_invalid), [`UPDATE_EXPIRED`](#update_expired), [`UPDATE_DOWNGRADE`](#update_downgrade), [`UPDATE_CHECKSUM_MISMATCH`](#update_checksum_mismatch), [`UPDATE_TOO_LARGE`](#update_too_large), [`UPDATE_MANAGED_INSTALL`](#update_managed_install), [`LOCAL_ONLY`](#local_only), [`CHARACTER_UNTRUSTED`](#character_untrusted). See [Policy](../guides/cli.md#policy).
 
 ### `TIMEOUT`
 
@@ -72,13 +72,13 @@ Reasons: [`SESSION_EXPIRED`](#session_expired), [`NOT_LINKED`](#not_linked), [`U
 
 `portos.toml`, an instance file, a plugin manifest or the home's `layout.toml` is invalid, or an instance's `[config]` breaks its plugin's schema. Run `portos config validate`, which names each file and problem, or `portos doctor`. The daemon keeps running its last valid configuration until you fix it.
 
-Reasons: the [agent plugin's](#agent-droid) settings and files, such as [`WAKE_MODEL_REQUIRED`](#wake_model_required) and [`VRM_INVALID`](#vrm_invalid), and the tray's [`CAMERA_NOT_SAVED`](#camera_not_saved) and [`AGENT_NOT_SAVED`](#agent_not_saved).
+Reasons: the [agent plugin's](#agent-droid) settings and files, such as [`WAKE_MODEL_REQUIRED`](#wake_model_required), [`VRM_INVALID`](#vrm_invalid) and [`CHARACTER_INVALID`](#character_invalid), and the tray's [`CAMERA_NOT_SAVED`](#camera_not_saved) and [`AGENT_NOT_SAVED`](#agent_not_saved).
 
 ### `UNSUPPORTED`
 
 The device does not offer that interface or message, or the plugin cannot do it, for example color on a white-only bulb. `portos devices show <device>` lists its interfaces. Nothing was done.
 
-Reasons: [`UNSUPPORTED_OPERATION`](#unsupported_operation), [`BACKEND_UNAVAILABLE`](#backend_unavailable), [`MEDIA_TOO_LARGE`](#media_too_large), [`MEDIA_TYPE_NOT_ALLOWED`](#media_type_not_allowed), [`DOCUMENT_URL_UNSUPPORTED`](#document_url_unsupported), [`UPDATE_NO_TRUSTED_KEY`](#update_no_trusted_key).
+Reasons: [`UNSUPPORTED_OPERATION`](#unsupported_operation), [`CHARACTER_UNSUPPORTED`](#character_unsupported), [`BACKEND_UNAVAILABLE`](#backend_unavailable), [`MEDIA_TOO_LARGE`](#media_too_large), [`MEDIA_TYPE_NOT_ALLOWED`](#media_type_not_allowed), [`DOCUMENT_URL_UNSUPPORTED`](#document_url_unsupported), [`UPDATE_NO_TRUSTED_KEY`](#update_no_trusted_key).
 
 ### `CONFLICT`
 
@@ -402,6 +402,26 @@ Type `INVALID_CONFIG`. The model is larger than 48 MiB. Use a smaller model, for
 
 Type `INVALID_CONFIG`. The file is not a glTF 2 binary, or it declares neither the VRM 0.x (`VRM`) nor the VRM 1.0 (`VRMC_vrm`) extension. Export it as `.vrm` from a VRM tool.
 
+#### `CHARACTER_NOT_FOUND`
+
+Type `INVALID_CONFIG`. `portos agent avatar` found no readable `character.json` in the folder (or at the path) it was given. Check the path: a pack is a folder with its manifest ([character packs](character-pack.md)).
+
+#### `CHARACTER_INVALID`
+
+Type `INVALID_CONFIG`. The pack's `character.json` breaks a rule of the [format](character-pack.md#characterjson), or one of its files is missing, a link, or not the size or SHA-256 the manifest names. The message says which. Fix the manifest (or the file), or get the pack again.
+
+#### `CHARACTER_TOO_LARGE`
+
+Type `INVALID_CONFIG`. The pack's files are larger than 48 MiB together. Use smaller art.
+
+#### `CHARACTER_UNSUPPORTED`
+
+Type `UNSUPPORTED`. The pack's `format` is newer than this droid's, or its `kind` is one this droid cannot draw (`layered` and `live2d` are reserved). Update Port OS, or use a `script` pack of format 1.
+
+#### `CHARACTER_UNTRUSTED`
+
+Type `DENIED`. The pack is a `script` pack: its code runs in the droid's window. `portos agent avatar` installs one only with `--trust`. Pass it if you trust where the pack came from ([trust](character-pack.md#trust)).
+
 #### `VOICE_INVALID`
 
 Type `INVALID_CONFIG`. `voice` is not `live`, `realtime` or `off`.
@@ -530,7 +550,7 @@ Type `INVALID_PARAMS`. The agents page asked for an agent that is not in the tra
 
 #### `AGENT_NOT_INSTALLED`
 
-Type `UNAVAILABLE`. The agent's VRM model is not in this installation (`agents/<id>/model.vrm` beside `portos-tray`). Builds from source have only the droid's face; reinstall Port OS to get the others.
+Type `UNAVAILABLE`. The agent's character is not in this installation (its VRM model, `agents/<id>/model.vrm`, or its character pack, `agents/<id>/character.json`, beside `portos-tray`). Builds from source have only the droid's face; reinstall Port OS to get the others.
 
 #### `AGENT_NOT_SAVED`
 

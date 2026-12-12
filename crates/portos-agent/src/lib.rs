@@ -6,7 +6,9 @@
 //! process is the brain: its agent turns use the shell and `portos mcp`.
 //! See `docs/superpowers/specs/2026-12-10-agent-avatar-design.md`.
 
+pub mod agents;
 pub mod avatar;
+pub mod character;
 pub mod codex;
 pub mod doctor;
 pub mod gestures;
