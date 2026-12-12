@@ -358,6 +358,8 @@ fn the_carousel_lists_the_agents_plays_a_sample_and_chooses_one() {
     text(&mut page, &key("ArrowRight"));
     assert_eq!(text(&mut page, "document.getElementById('agent-name').textContent"), "Shibu");
     assert_eq!(text(&mut page, "document.getElementById('agents-live').textContent.startsWith('Shibu, 3 of 5.')"), true);
+    // Her model is fetched once: wait for the fetch to finish, then count.
+    until(&mut page, &format!("{models} >= 1"), Duration::from_secs(10));
     assert_eq!(text(&mut page, models), 1, "Shibu's model, once");
 
     // Choose Shibu: her model and voice are saved in the droid's settings.
