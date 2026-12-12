@@ -5,8 +5,15 @@ mDNS responder for ``_googlecast._tcp.local``.
 
 Its Default Media Receiver behaves like Google's (CAF): it quits, stopping
 what it plays, when its last sender closes its virtual connection with a
-``CLOSE``, and when the media it plays ends. A sender whose socket closes
-without a ``CLOSE`` leaves it running.
+``CLOSE``. A sender whose socket closes without a ``CLOSE`` leaves it
+running, and when the media it plays ends it stays, on its idle screen,
+until it is stopped.
+
+Like a real device it tells every sender with a virtual connection to the
+platform when its apps change (``RECEIVER_STATUS``), and every sender with
+one to an app when the app's media session changes (``MEDIA_STATUS``), and
+it answers a ``PING`` with a ``PONG``. Each launch is a new app session and
+each ``LOAD`` a new media session, with IDs of their own.
 
 ``test-only-cert.pem`` and ``test-only-key.pem`` are a self-signed pair made
 for these tests only; they protect nothing.
@@ -92,6 +99,10 @@ class FakeCast:
         self.closes: List[str] = []  # the destination of every virtual-connection CLOSE
         self.refuse_next: Optional[str] = None  # answer the next command with this error type
         self.drop_next = False  # close the connection instead of answering the next command
+        self.pongs = 0  # PONGs senders sent, answering the device's PINGs
+        self.clients: Dict[int, Tuple[ssl.SSLSocket, threading.Lock]] = {}  # open connections, each with a lock for writing
+        self.launches = 0
+        self.media_sessions = 7
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(HERE / "test-only-cert.pem", HERE / "test-only-key.pem")
         self.context = context
@@ -130,18 +141,57 @@ class FakeCast:
         with self.lock:
             self.app = self._app(app_id, name, media=media_state is not None)
             self.media = {"mediaSessionId": 7, "playerState": media_state, "currentTime": 12.5, "media": {"metadata": {"title": title}}} if media_state else None
+            self._broadcast("receiver-0", RECEIVER, self._receiver_status())
 
-    def finish_media(self) -> None:
-        """The media plays to its end: the session closes, and the Default
-        Media Receiver quits with it."""
+    def finish_media(self, reason: str = "FINISHED") -> None:
+        """The media session ends: it goes ``IDLE`` with ``reason``
+        (``FINISHED`` when it played to its end; ``CANCELLED``,
+        ``INTERRUPTED`` or ``ERROR`` otherwise), the app's senders are told,
+        and the session is gone. The app stays; the Default Media Receiver
+        shows its idle screen."""
         with self.lock:
+            if self.media is None or self.app is None:
+                return
+            ended = dict(self.media, playerState="IDLE", idleReason=reason)
+            self._broadcast(self.app["transportId"], MEDIA, {"type": "MEDIA_STATUS", "status": [ended]})
             self.media = None
-            if self.app and self.app["appId"] == DEFAULT_MEDIA_RECEIVER:
-                self.app = None
+
+    def ping(self) -> None:
+        """Sends the device's heartbeat PING to every open connection."""
+        with self.lock:
+            for sock, write in list(self.clients.values()):
+                self._write(sock, write, _frame("receiver-0", "*", HEARTBEAT, {"type": "PING"}))
+
+    def drop_connections(self) -> None:
+        """Ends every open connection, as a device that goes off the network does."""
+        with self.lock:
+            for sock, _ in list(self.clients.values()):
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
 
     def _app(self, app_id: str, name: str, media: bool = True) -> Dict[str, Any]:
+        self.launches += 1
+        session = f"session-{app_id}-{self.launches}"
         namespaces = [{"name": "urn:x-cast:com.google.cast.debugoverlay"}] + ([{"name": MEDIA}] if media else [])
-        return {"appId": app_id, "displayName": name, "sessionId": f"session-{app_id}", "transportId": f"transport-{app_id}", "namespaces": namespaces, "isIdleScreen": False}
+        return {"appId": app_id, "displayName": name, "sessionId": session, "transportId": f"transport-{session}", "namespaces": namespaces, "isIdleScreen": False}
+
+    @staticmethod
+    def _write(sock: ssl.SSLSocket, write: threading.Lock, frame: bytes) -> None:
+        with write:
+            try:
+                sock.sendall(frame)
+            except OSError:
+                pass  # It is closing; its own thread notices.
+
+    def _broadcast(self, source: str, namespace: str, payload: Dict[str, Any]) -> None:
+        """Tells every connection with a virtual connection to ``source``,
+        as a device does (``requestId`` 0). Call with the lock held."""
+        frame = _frame(source, "*", namespace, dict(payload, requestId=0))
+        for client in sorted(self.senders.get(source, ())):
+            if client in self.clients:
+                self._write(*self.clients[client], frame)
 
     def _serve(self) -> None:
         while not self.stopped:
@@ -157,10 +207,12 @@ class FakeCast:
         except (OSError, ssl.SSLError):
             raw.close()
             return
+        write = threading.Lock()
         with self.lock:
             self.connections += 1
             self.open += 1
             client = self.connections
+            self.clients[client] = (sock, write)
         pinged = False
         try:
             while True:
@@ -179,14 +231,15 @@ class FakeCast:
                     continue
                 if not pinged and namespace != CONNECTION:
                     # A heartbeat the sender must answer before it gets its reply.
-                    sock.sendall(_frame("receiver-0", source, HEARTBEAT, {"type": "PING"}))
+                    self._write(sock, write, _frame("receiver-0", source, HEARTBEAT, {"type": "PING"}))
                     pinged = True
                 answer = self._handle(destination, namespace, payload)
                 if answer == "DROP":
                     return
                 if answer is not None:
-                    answer["requestId"] = payload.get("requestId")
-                    sock.sendall(_frame(destination, source, namespace, answer))
+                    if "requestId" in payload:
+                        answer["requestId"] = payload["requestId"]
+                    self._write(sock, write, _frame(destination, source, namespace, answer))
         except (OSError, ssl.SSLError):
             return
         finally:
@@ -196,6 +249,7 @@ class FakeCast:
                 # connections, but no app takes it as its sender leaving.
                 for clients in self.senders.values():
                     clients.discard(client)
+                del self.clients[client]
                 self.open -= 1
 
     def _virtual_connection(self, client: int, destination: str, kind: Any) -> None:
@@ -227,11 +281,22 @@ class FakeCast:
     def _media_status(self) -> Dict[str, Any]:
         return {"type": "MEDIA_STATUS", "status": [dict(self.media)] if self.media else []}
 
+    def _receiver_changed(self) -> Dict[str, Any]:
+        self._broadcast("receiver-0", RECEIVER, self._receiver_status())
+        return self._receiver_status()
+
+    def _media_changed(self) -> Dict[str, Any]:
+        if self.app:
+            self._broadcast(self.app["transportId"], MEDIA, self._media_status())
+        return self._media_status()
+
     def _handle(self, destination: str, namespace: str, p: Dict[str, Any]) -> Any:
         kind = p.get("type")
         with self.lock:
             if namespace == HEARTBEAT:
-                return None
+                if kind == "PONG":
+                    self.pongs += 1
+                return {"type": "PONG"} if kind == "PING" else None
             if kind == "GET_STATUS" and namespace == RECEIVER:
                 return self._receiver_status()
             if namespace == MEDIA and not (self.app and destination == self.app["transportId"]):
@@ -249,26 +314,27 @@ class FakeCast:
                 if self.volume["controlType"] == "fixed":
                     return {"type": "INVALID_REQUEST", "reason": "INVALID_COMMAND"}
                 self.volume.update({k: v for k, v in p["volume"].items() if k in ("level", "muted")})
-                return self._receiver_status()
+                return self._receiver_changed()
             if namespace == RECEIVER and kind == "LAUNCH":
                 self.app = self._app(p["appId"], "Default Media Receiver")
                 self.media = None
-                return self._receiver_status()
+                return self._receiver_changed()
             if namespace == RECEIVER and kind == "STOP":
                 self.app, self.media = None, None
-                return self._receiver_status()
+                return self._receiver_changed()
             if namespace == MEDIA and self.app and destination == self.app["transportId"]:
                 if kind == "LOAD":
-                    self.media = {"mediaSessionId": 8, "playerState": "PLAYING", "currentTime": p.get("currentTime", 0), "media": p["media"]}
-                    return self._media_status()
+                    self.media_sessions += 1
+                    self.media = {"mediaSessionId": self.media_sessions, "playerState": "PLAYING", "currentTime": p.get("currentTime", 0), "media": p["media"]}
+                    return self._media_changed()
                 if self.media is None or p.get("mediaSessionId") != self.media["mediaSessionId"]:
                     return {"type": "INVALID_MEDIA_SESSION_ID"}
                 if kind in ("PLAY", "PAUSE"):
                     self.media["playerState"] = "PLAYING" if kind == "PLAY" else "PAUSED"
-                    return self._media_status()
+                    return self._media_changed()
                 if kind == "STOP":
                     self.media = None
-                    return self._media_status()
+                    return self._media_changed()
             return {"type": "INVALID_REQUEST", "reason": "INVALID_COMMAND"}
 
 

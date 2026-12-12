@@ -128,9 +128,9 @@ class CastTests(unittest.TestCase):
         self.addCleanup(device.stop)
         return device
 
-    def started(self, *devices):
+    def started(self, *devices, **config):
         w = Worker(self)
-        result = w.start({"hosts": [d.host for d in devices], "poll_interval_ms": 0, "request_timeout_ms": 3000})
+        result = w.start(dict({"hosts": [d.host for d in devices], "poll_interval_ms": 0, "request_timeout_ms": 3000}, **config))
         self.assertEqual(result.get("result"), {}, result)
         routes = w.routes()
         self.assertEqual(len(routes), len(devices))
@@ -231,10 +231,11 @@ class CastTests(unittest.TestCase):
     def test_stop_ends_an_app_without_a_media_session(self):
         tv = self.device()
         tv.run_app(app_id="ABCD1234", name="A game", media_state=None)
+        session = tv.app["sessionId"]
         w, [native] = self.started(tv)
         self.assertEqual(w.routes()[native]["attributes"]["now-playing"], {"active": True, "appId": "ABCD1234", "name": "A game"})
         self.ok(w.dispatch(native, "media-player/stop"))
-        self.assertEqual(tv.commands, [(RECEIVER, {"type": "STOP", "sessionId": "session-ABCD1234"})])
+        self.assertEqual(tv.commands, [(RECEIVER, {"type": "STOP", "sessionId": session})])
         self.assertIsNone(tv.app)
 
     def test_play_uri_loads_https_media_on_the_default_receiver(self):
@@ -264,7 +265,7 @@ class CastTests(unittest.TestCase):
         self.ok(w.dispatch(native, "media-player/play-uri", {"uri": "https://example.com/clip.mp3", "title": "A clip"}))
         self.settled(tv)
         self.assertEqual((tv.app["appId"], tv.media["playerState"]), (DEFAULT_MEDIA_RECEIVER, "PLAYING"), "the receiver still plays once the plugin has gone")
-        transport = tv.app["transportId"]
+        session, transport = tv.app["sessionId"], tv.app["transportId"]
         self.assertNotIn(transport, tv.closes, "the plugin left the receiver's virtual connection to end with the socket")
         self.assertEqual(set(tv.closes), {"receiver-0"})
         # Reading it, as `portos devices show` does, sees it playing and leaves it playing.
@@ -280,7 +281,7 @@ class CastTests(unittest.TestCase):
         self.assertNotIn(transport, tv.closes)
         # Stop ends it: the receiver, which shows nothing but its media, quits.
         self.ok(w.dispatch(native, "media-player/stop"))
-        self.assertEqual(tv.commands[-1], (RECEIVER, {"type": "STOP", "sessionId": "session-CC1AD845"}))
+        self.assertEqual(tv.commands[-1], (RECEIVER, {"type": "STOP", "sessionId": session}))
         self.assertIsNone(self.settled(tv).app)
         self.assertEqual(self.playing(w, native), ("STOPPED", {"active": False}))
 
@@ -289,8 +290,11 @@ class CastTests(unittest.TestCase):
         w, [native] = self.started(tv)
         self.ok(w.dispatch(native, "media-player/play-uri", {"uri": "https://example.com/clip.mp3"}))
         self.assertEqual(self.playing(w, native)[0], "PLAYING")
+        self.settled(tv)  # Without close_when_done nothing watches the clip.
         tv.finish_media()
-        self.assertEqual(self.playing(w, native), ("STOPPED", {"active": False}))
+        # The receiver stays, on its idle screen, until something stops it.
+        self.assertEqual(self.playing(w, native), ("STOPPED", {"active": True, "appId": DEFAULT_MEDIA_RECEIVER, "name": "Default Media Receiver"}))
+        self.assertEqual(self.settled(tv).app["appId"], DEFAULT_MEDIA_RECEIVER)
         self.assertEqual(w.routes()[native]["availability"], "ready")
         self.assertEqual([p["type"] for _, p in tv.commands], ["LAUNCH", "LOAD"], "reading sent no command")
 
@@ -312,6 +316,137 @@ class CastTests(unittest.TestCase):
         b._send(transport, CONNECTION, {"type": "CLOSE"})
         self.wait_for(lambda: tv.app is None)
         self.assertIsNone(tv.media)
+
+    def watching(self, tv):
+        """Waits until the only connection left to the device is the watch's."""
+        self.wait_for(lambda: tv.open == 1)
+
+    def stops(self, tv):
+        return [p for ns, p in tv.commands if ns == RECEIVER and p["type"] == "STOP"]
+
+    def test_close_when_done_stops_the_receiver_when_its_clip_ends(self):
+        tv = self.device()
+        w, [native] = self.started(tv, close_when_done=True)
+        self.ok(w.dispatch(native, "media-player/play-uri", {"uri": "https://example.com/clip.mp4", "title": "A clip"}))
+        session = tv.app["sessionId"]
+        self.watching(tv)
+        # The watch answers the device's heartbeat, so the device keeps it.
+        pongs = tv.pongs
+        tv.ping()
+        self.wait_for(lambda: tv.pongs > pongs)
+        self.assertEqual(self.playing(w, native)[0], "PLAYING")
+        self.assertEqual(self.stops(tv), [])
+        tv.finish_media()
+        self.wait_for(lambda: tv.app is None)
+        self.assertEqual(tv.commands[-1], (RECEIVER, {"type": "STOP", "sessionId": session}))
+        self.settled(tv)
+        self.assertEqual(set(tv.closes), {"receiver-0"}, "no CLOSE to the app")
+        # The watch reports the device's new state, and reading it agrees.
+        while w.notification("attributes/changed")["params"]["attributes"]["now-playing"] != {"active": False}:
+            pass
+        self.assertEqual(self.playing(w, native), ("STOPPED", {"active": False}))
+        self.assertEqual([p["type"] for _, p in tv.commands], ["LAUNCH", "LOAD", "STOP"])
+
+    def test_close_when_done_sends_nothing_when_the_clip_ends_otherwise(self):
+        tv = self.device()
+        w, [native] = self.started(tv, close_when_done=True)
+        for reason in ("CANCELLED", "INTERRUPTED", "ERROR"):
+            with self.subTest(reason=reason):
+                # After the first, play-uri reuses the receiver this plugin launched, and still watches.
+                self.ok(w.dispatch(native, "media-player/play-uri", {"uri": "https://example.com/clip.mp4"}))
+                self.watching(tv)
+                tv.finish_media(reason)
+                self.settled(tv)
+                self.assertEqual(self.stops(tv), [])
+                self.assertEqual(tv.app["appId"], DEFAULT_MEDIA_RECEIVER)
+        self.assertEqual([p["type"] for _, p in tv.commands], ["LAUNCH", "LOAD", "LOAD", "LOAD"])
+
+    def test_close_when_done_leaves_an_app_that_took_over_alone(self):
+        tv = self.device()
+        w, [native] = self.started(tv, close_when_done=True)
+        # Another app is started from a phone mid-clip; its media then ends.
+        self.ok(w.dispatch(native, "media-player/play-uri", {"uri": "https://example.com/clip.mp4"}))
+        self.watching(tv)
+        tv.run_app()
+        self.settled(tv)
+        tv.finish_media()
+        self.assertEqual((self.stops(tv), tv.app["appId"]), ([], "233637DE"))
+        # Another sender loads its own media into the receiver mid-clip.
+        self.ok(w.dispatch(native, "media-player/stop"))
+        self.ok(w.dispatch(native, "media-player/play-uri", {"uri": "https://example.com/clip.mp4"}))
+        self.watching(tv)
+        stops = len(self.stops(tv))
+        castv2.load("127.0.0.1", tv.port, 3, {"contentId": "https://example.com/other.mp4", "contentType": "video/mp4", "streamType": "BUFFERED"})
+        self.settled(tv)
+        tv.finish_media()
+        self.assertEqual(len(self.stops(tv)), stops)
+        self.assertEqual(tv.app["appId"], DEFAULT_MEDIA_RECEIVER)
+
+    def test_close_when_done_leaves_a_receiver_it_did_not_launch_alone(self):
+        tv = self.device()
+        tv.run_app(app_id=DEFAULT_MEDIA_RECEIVER, name="Default Media Receiver")
+        w, [native] = self.started(tv, close_when_done=True)
+        self.ok(w.dispatch(native, "media-player/play-uri", {"uri": "https://example.com/clip.mp4"}))
+        self.settled(tv)
+        tv.finish_media()
+        self.assertEqual((self.stops(tv), self.settled(tv).app["appId"]), ([], DEFAULT_MEDIA_RECEIVER))
+
+    def test_a_second_play_uri_replaces_the_watch(self):
+        tv = self.device()
+        w, [native] = self.started(tv, close_when_done=True)
+        self.ok(w.dispatch(native, "media-player/play-uri", {"uri": "https://example.com/one.mp4"}))
+        self.watching(tv)
+        self.ok(w.dispatch(native, "media-player/play-uri", {"uri": "https://example.com/two.mp4"}))
+        self.watching(tv)
+        self.assertEqual(tv.media["media"]["contentId"], "https://example.com/two.mp4")
+        tv.finish_media()
+        self.wait_for(lambda: tv.app is None)
+        self.settled(tv)
+        self.assertEqual([p["type"] for _, p in tv.commands], ["LAUNCH", "LOAD", "LOAD", "STOP"])
+
+    def test_a_pause_or_stop_through_the_plugin_ends_the_watch(self):
+        tv = self.device()
+        w, [native] = self.started(tv, close_when_done=True)
+        self.ok(w.dispatch(native, "media-player/play-uri", {"uri": "https://example.com/clip.mp4"}))
+        self.watching(tv)
+        self.ok(w.dispatch(native, "media-player/pause"))
+        self.settled(tv)
+        self.ok(w.dispatch(native, "media-player/play"))
+        tv.finish_media()
+        self.settled(tv)
+        self.assertEqual((self.stops(tv), tv.app["appId"]), ([], DEFAULT_MEDIA_RECEIVER))
+
+    def test_a_watch_ends_when_the_device_goes_away_or_time_runs_out(self):
+        tv = self.device()
+        loaded = castv2.load("127.0.0.1", tv.port, 3, {"contentId": "https://example.com/a.mp4", "contentType": "video/mp4", "streamType": "BUFFERED"}, keep=True)
+        self.addCleanup(loaded.connection.close)
+        self.assertTrue(loaded.launched)
+        self.assertEqual(castv2.watch(loaded, threading.Event(), 0.3), "limit")
+        cancelled = threading.Event()
+        cancelled.set()
+        self.assertEqual(castv2.watch(loaded, cancelled, 60), "cancelled")
+        tv.drop_connections()
+        self.assertEqual(castv2.watch(loaded, threading.Event(), 60), "gone")
+        self.assertEqual(self.stops(tv), [])
+
+    def test_worker_shutdown_ends_the_watch_and_its_thread(self):
+        tv = self.device()
+        w, [native] = self.started(tv, close_when_done=True)
+        self.ok(w.dispatch(native, "media-player/play-uri", {"uri": "https://example.com/clip.mp4"}))
+        self.watching(tv)
+        self.assertEqual(w.call("instance/stop", {"instanceId": "cast"}).get("result"), {})
+        self.settled(tv)  # instance/stop answered after the watch closed its connection.
+        self.assertIn("result", w.call("shutdown"))
+        # Its thread is not a daemon: had it outlived instance/stop, the worker would not exit.
+        self.assertEqual(w.proc.wait(10), 0)
+        tv.finish_media()
+        self.assertEqual((self.stops(tv), tv.app["appId"]), ([], DEFAULT_MEDIA_RECEIVER))
+        self.assertNotIn(b"Traceback", w.proc.stderr.read())
+
+    def test_close_when_done_must_be_true_or_false(self):
+        w = Worker(self)
+        reply = w.start({"hosts": [], "close_when_done": "yes"})
+        self.assertEqual(reply["error"]["data"]["type"], "INVALID_CONFIG", reply)
 
     def test_a_refused_command_changed_nothing_and_a_lost_answer_is_outcome_unknown(self):
         tv = self.device()

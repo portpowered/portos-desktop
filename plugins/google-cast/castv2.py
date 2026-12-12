@@ -3,7 +3,9 @@ length-prefixed protobuf ``CastMessage`` frames with JSON payloads.
 Standard library only; blocking calls, which the worker runs on a thread.
 
 Each call opens its own connection, does one job and closes it, so there is
-no session to keep alive or to lose. Closing it ends the virtual connection
+no session to keep alive or to lose. The one exception is :func:`watch`,
+which keeps the connection a ``load`` made open until the media it loaded
+ends, answering the device's heartbeat meanwhile. Closing it ends the virtual connection
 to the platform but not the one to an app: a ``CLOSE`` tells an app that its
 sender left on purpose, and the Default Media Receiver then quits, stopping
 what it plays. An app's virtual connection ends with the socket, as other
@@ -23,6 +25,7 @@ import json
 import socket
 import ssl
 import struct
+import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -37,6 +40,12 @@ DEFAULT_MEDIA_RECEIVER = "CC1AD845"
 MAX_FRAME = 64 * 1024
 # Payload types a device answers a request with when it refuses it.
 REFUSALS = ("INVALID_REQUEST", "LAUNCH_ERROR", "LOAD_FAILED", "LOAD_CANCELLED", "INVALID_PLAYER_STATE", "INVALID_MEDIA_SESSION_ID")
+# While watching: how often to look whether the watch was cancelled, how
+# long to stay quiet before sending a PING of our own, and how long the
+# device may stay silent (answering no PING) before it counts as gone.
+WATCH_WAKE = 0.25
+PING_EVERY = 5.0
+SILENCE_LIMIT = 30.0
 
 
 class CastError(Exception):
@@ -129,6 +138,7 @@ class Connection:
         self.next_id = 0
         self.sent = False
         self.connected: List[str] = []
+        self.buffer = b""  # bytes read but not yet taken as a frame
         if context is None:
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
             context.check_hostname = False
@@ -175,25 +185,28 @@ class Connection:
         except OSError as e:
             raise CastError(f"sending to the Cast device failed: {e}", sent=self.sent) from None
 
-    def _read_exact(self, n: int) -> bytes:
-        data = b""
-        while len(data) < n:
+    def _fill(self, n: int) -> None:
+        """Reads until ``n`` bytes are buffered. A timeout keeps what was
+        read, so a frame cut by one is completed by the next read."""
+        while len(self.buffer) < n:
             remaining = self.deadline - time.monotonic()
             if remaining <= 0:
                 raise socket.timeout("timed out")
             self.sock.settimeout(remaining)
-            chunk = self.sock.recv(n - len(data))
+            chunk = self.sock.recv(max(n - len(self.buffer), 4096))
             if not chunk:
                 raise ConnectionError("the device closed the connection")
-            data += chunk
-        return data
+            self.buffer += chunk
 
     def _receive(self) -> Tuple[str, str, Dict[str, Any]]:
         """The next message: (source, namespace, payload)."""
-        (length,) = struct.unpack(">I", self._read_exact(4))
+        self._fill(4)
+        (length,) = struct.unpack(">I", self.buffer[:4])
         if length > MAX_FRAME:
             raise ValueError(f"frame of {length} bytes is too large")
-        fields = decode(self._read_exact(length))
+        self._fill(4 + length)
+        body, self.buffer = self.buffer[4 : 4 + length], self.buffer[4 + length :]
+        fields = decode(body)
         source = fields.get(2, b"").decode(errors="replace")
         namespace = fields.get(4, b"").decode(errors="replace")
         payload = json.loads(fields.get(6, b"{}") or b"{}")
@@ -298,12 +311,32 @@ def media_command(host: str, port: int, timeout: float, kind: str) -> bool:
         return True
 
 
-def load(host: str, port: int, timeout: float, media: Dict[str, Any], current_time: float = 0.0) -> None:
-    """Starts the Default Media Receiver (unless it already runs) and loads ``media``."""
-    with Connection(host, port, timeout) as c:
+class Loaded:
+    """What :func:`load` started: the Default Media Receiver's app session
+    and transport, whether this load launched it, and the media session the
+    load made, with the media's duration in seconds when the device gave
+    one. ``connection`` is the load's connection when it was kept open."""
+
+    def __init__(self, session: str, transport: str, launched: bool, media_session: Optional[int], duration: Optional[float], connection: Optional[Connection]) -> None:
+        self.session = session
+        self.transport = transport
+        self.launched = launched
+        self.media_session = media_session
+        self.duration = duration
+        self.connection = connection
+
+
+def load(host: str, port: int, timeout: float, media: Dict[str, Any], current_time: float = 0.0, keep: bool = False) -> Loaded:
+    """Starts the Default Media Receiver (unless it already runs) and loads
+    ``media``. ``keep``: leave the connection open, in the result, for
+    :func:`watch`; the caller then closes it."""
+    c = Connection(host, port, timeout)
+    try:
+        launched = False
         app = foreground_app(c.receiver_status())
         if app is None or app.get("appId") != DEFAULT_MEDIA_RECEIVER:
             status = c.request(PLATFORM, RECEIVER, {"type": "LAUNCH", "appId": DEFAULT_MEDIA_RECEIVER}, command=True).get("status") or {}
+            launched = True
             app = foreground_app(status)
             # A launch is answered when the receiver starts, which may be
             # before it lists its transport; ask until it does.
@@ -314,4 +347,106 @@ def load(host: str, port: int, timeout: float, media: Dict[str, Any], current_ti
                 app = foreground_app(c.receiver_status())
         transport = str(app["transportId"])
         c.join(transport)
-        c.request(transport, MEDIA, {"type": "LOAD", "media": media, "autoplay": True, "currentTime": current_time}, command=True)
+        answer = c.request(transport, MEDIA, {"type": "LOAD", "media": media, "autoplay": True, "currentTime": current_time}, command=True)
+    except BaseException:
+        c.close()
+        raise
+    sessions = [s for s in answer.get("status") or [] if isinstance(s, dict)]
+    media_session = sessions[0].get("mediaSessionId") if sessions else None
+    duration = (sessions[0].get("media") or {}).get("duration") if sessions else None
+    loaded = Loaded(
+        str(app.get("sessionId") or ""),
+        transport,
+        launched,
+        media_session if isinstance(media_session, int) and not isinstance(media_session, bool) else None,
+        float(duration) if isinstance(duration, (int, float)) and not isinstance(duration, bool) and duration > 0 else None,
+        c if keep else None,
+    )
+    if not keep:
+        c.close()
+    return loaded
+
+
+def watch(loaded: Loaded, cancel: threading.Event, limit: float) -> str:
+    """Watches the media session ``loaded`` made, on the connection the load
+    kept open, until it ends; blocking. When it plays to its end (``IDLE``,
+    ``FINISHED``) it stops the app session the load used, with a receiver
+    ``STOP`` as :func:`media_command` sends, and returns ``"stopped"``.
+
+    Otherwise it sends nothing and returns why it stopped watching:
+    ``"cancelled"`` (``cancel`` was set), ``"ended"`` (the session ended
+    some other way: cancelled, interrupted, an error), ``"replaced"`` (another
+    media session or app took over, or the app stopped), ``"gone"`` (the
+    device closed the connection or fell silent) or ``"limit"`` (``limit``
+    seconds passed). Just before stopping it asks the device again which app
+    runs, so it never stops a session that has since been replaced.
+
+    The caller closes the connection, which sends no ``CLOSE`` to the app."""
+    c = loaded.connection
+    assert c is not None, "load(keep=True) keeps the connection watch needs"
+    c.sent = False  # The load was answered; from here only STOP is a command.
+    end = time.monotonic() + limit
+    heard = sent = time.monotonic()
+    try:
+        while True:
+            now = time.monotonic()
+            if cancel.is_set():
+                return "cancelled"
+            if now >= end:
+                return "limit"
+            if now - heard > SILENCE_LIMIT:
+                return "gone"
+            if now - sent >= PING_EVERY:
+                c._send(PLATFORM, HEARTBEAT, {"type": "PING"})
+                sent = now
+            c.deadline = min(now + WATCH_WAKE, end)
+            try:
+                source, namespace, payload = c._receive()
+            except socket.timeout:
+                continue
+            heard = time.monotonic()
+            verdict = _judge(loaded, source, namespace, payload)
+            if verdict == "ping":
+                c._send(source, HEARTBEAT, {"type": "PONG"})
+                sent = heard
+            elif verdict == "finished":
+                break
+            elif verdict is not None:
+                return verdict
+        if cancel.is_set():
+            return "cancelled"
+        c.deadline = time.monotonic() + c.timeout
+        app = foreground_app(c.receiver_status())
+        if app is None or app.get("sessionId") != loaded.session:
+            return "replaced"
+        c.request(PLATFORM, RECEIVER, {"type": "STOP", "sessionId": loaded.session}, command=True)
+        return "stopped"
+    except CastError as e:
+        if e.sent or e.refusal is not None:
+            raise
+        return "gone"
+    except (OSError, ValueError):
+        return "gone"
+
+
+def _judge(loaded: Loaded, source: str, namespace: str, payload: Dict[str, Any]) -> Optional[str]:
+    """What one message the device sent while watching means: ``"ping"``,
+    ``"finished"``, a reason to stop watching (see :func:`watch`), or None."""
+    kind = payload.get("type")
+    if namespace == HEARTBEAT:
+        return "ping" if kind == "PING" else None
+    if namespace == CONNECTION and kind == "CLOSE" and source in (PLATFORM, loaded.transport):
+        return "replaced"
+    if namespace == RECEIVER and kind == "RECEIVER_STATUS" and source == PLATFORM:
+        app = foreground_app(payload.get("status") or {})
+        return None if app is not None and app.get("sessionId") == loaded.session else "replaced"
+    if namespace == MEDIA and kind == "MEDIA_STATUS" and source == loaded.transport:
+        sessions = [s for s in payload.get("status") or [] if isinstance(s, dict)]
+        if not sessions:
+            return "ended"
+        for session in sessions:
+            if session.get("mediaSessionId") != loaded.media_session:
+                return "replaced"
+            if session.get("playerState") == "IDLE" and session.get("idleReason"):
+                return "finished" if session["idleReason"] == "FINISHED" else "ended"
+    return None
