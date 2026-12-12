@@ -159,7 +159,8 @@ fn resize(page: &mut Cdp, w: u32, h: u32) -> Value {
 }
 
 /// What must hold at any size: no scrollbars, the pill, the window's
-/// buttons and grips inside the window, and a subtitle that fits it.
+/// buttons and grips inside the window, the call button in the bottom-right
+/// corner and off the grips, and a subtitle that fits it.
 const LAYOUT: &str = r##"
 (() => {
   const problems = [];
@@ -179,7 +180,19 @@ const LAYOUT: &str = r##"
   inside("the minimize button", document.querySelector("#droid-frame button.minimize"));
   for (const g of document.querySelectorAll(".droid-grip")) inside(`the ${g.dataset.dir} grip`, g);
   const call = document.querySelector("#call, .call-button, [data-call]");
-  if (call) inside("the call button", call);
+  if (call) {
+    inside("the call button", call);
+    // In the bottom-right corner (off the character's face), clear of the
+    // corner's resize grip.
+    const r = call.getBoundingClientRect();
+    if (Math.abs(W - r.right - 16) > 1 || Math.abs(H - r.bottom - 16) > 1) {
+      problems.push(`the call button is not in the bottom-right corner: ${JSON.stringify(r)} in ${W} x ${H}`);
+    }
+    for (const g of document.querySelectorAll(".droid-grip")) {
+      const q = g.getBoundingClientRect();
+      if (r.left < q.right && q.left < r.right && r.top < q.bottom && q.top < r.bottom) problems.push(`the call button covers the ${g.dataset.dir} grip`);
+    }
+  }
   const sub = document.getElementById("subtitle");
   inside("the subtitle", sub);
   const size = parseFloat(getComputedStyle(sub).fontSize);
