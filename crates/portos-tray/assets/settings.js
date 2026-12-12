@@ -1,7 +1,9 @@
 // The Droid settings window. The tray pushes state with
 // `window.portosSettings(state)`; the page asks with `window.ipc.postMessage`:
 // `settings-load`, `settings-save` (with `changes`, each key's new value or
-// null for its default), `choose-agent` and `settings-close`.
+// null for its default), `choose-agent`, `open-url` (with `url`, one of the
+// two prompting guides; the tray opens it in the browser) and
+// `settings-close`.
 "use strict";
 
 (() => {
@@ -74,10 +76,23 @@
     el.classList.toggle("over", n > max);
   }
 
+  // The quiet time, put in its range: empty (or not a number) is the
+  // default, and a number below or above the range is its end. The page
+  // does this when the field is left and on Save, so the droid's own check
+  // (5 to 3600) never has to refuse it.
+  function clampIdle() {
+    const el = $("session_idle_seconds");
+    const [min, max] = loaded.limits.session_idle_seconds;
+    const n = Math.round(Number(el.value.trim() === "" ? NaN : el.value));
+    const value = Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : loaded.defaults.session_idle_seconds;
+    if (el.value !== String(value)) el.value = String(value);
+  }
+
   // What the form shows now, each key as it would be saved (null: default).
   function current() {
     const text = (key) => ($(key).value.trim() ? $(key).value : null);
-    const idle = $("session_idle_seconds").value.trim();
+    let idle = $("session_idle_seconds").value.trim();
+    if (idle === String(loaded.defaults.session_idle_seconds)) idle = "";
     return {
       voice_name: $("voice_name").value || null,
       live_instructions: text("live_instructions"),
@@ -150,9 +165,8 @@
     const idle = $("session_idle_seconds");
     idle.min = min;
     idle.max = max;
-    idle.value = s.session_idle_seconds === null ? "" : s.session_idle_seconds;
+    idle.value = s.session_idle_seconds === null ? loaded.defaults.session_idle_seconds : s.session_idle_seconds;
     idle.placeholder = String(loaded.defaults.session_idle_seconds);
-    $("idle-note").textContent = `From ${min} to ${max} seconds; ${loaded.defaults.session_idle_seconds} when empty.`;
     $("codex-base").textContent = loaded.codexBase || "";
     saved = current();
     $("form").setAttribute("aria-busy", "false");
@@ -207,9 +221,39 @@
       () => status("The sample did not play.", "bad"),
     );
   });
+  $("session_idle_seconds").addEventListener("change", () => {
+    if (!loaded) return;
+    clampIdle();
+    update();
+  });
+  for (const button of document.querySelectorAll("[data-step]")) {
+    button.addEventListener("click", () => {
+      if (!loaded) return;
+      const el = $("session_idle_seconds");
+      const now = Number(el.value.trim() === "" ? loaded.defaults.session_idle_seconds : el.value);
+      el.value = String((Number.isFinite(now) ? Math.round(now) : loaded.defaults.session_idle_seconds) + Number(button.dataset.step));
+      clampIdle();
+      update();
+    });
+  }
+  // The prompting guides open in the browser, not in this window.
+  for (const link of document.querySelectorAll("a.guide")) {
+    link.addEventListener("click", (e) => {
+      e.preventDefault();
+      post({ cmd: "open-url", url: link.getAttribute("href") });
+    });
+  }
+  // An ⓘ shows its explanation while hovered (CSS) or focused; Escape
+  // hides it until the pointer or the focus leaves.
+  for (const about of document.querySelectorAll(".about")) {
+    about.addEventListener("mouseleave", () => about.classList.remove("dismissed"));
+    about.addEventListener("focusin", () => about.classList.add("focused"));
+    about.addEventListener("focusout", () => about.classList.remove("focused", "dismissed"));
+  }
   $("choose-agent").addEventListener("click", () => post({ cmd: "choose-agent" }));
   $("cancel").addEventListener("click", () => post({ cmd: "settings-close" }));
   $("save").addEventListener("click", () => {
+    if (loaded) clampIdle();
     const out = changes();
     if (!Object.keys(out).length) return;
     saving = true;
@@ -218,6 +262,9 @@
     post({ cmd: "settings-save", changes: out });
   });
   document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      for (const about of document.querySelectorAll(".about")) about.classList.add("dismissed");
+    }
     if (e.key === "s" && (e.ctrlKey || e.metaKey) && !$("save").disabled) {
       e.preventDefault();
       $("save").click();

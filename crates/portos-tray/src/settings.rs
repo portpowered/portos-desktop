@@ -17,6 +17,7 @@ use serde_json::{Map, Value, json};
 
 use crate::agents::{Agents, DIR, clip};
 use crate::first_run::droid_config;
+use crate::page::Window;
 use crate::portos::Portos;
 
 // The rules, shared with `portos agent settings` without linking the
@@ -24,6 +25,21 @@ use crate::portos::Portos;
 #[path = "../../portos-agent/src/editable.rs"]
 #[allow(dead_code)]
 pub mod editable;
+
+/// The Realtime prompting guide, for the droid's live voice: linked beside
+/// "Voice agent instructions".
+pub const VOICE_PROMPTING_GUIDE: &str = "https://developers.openai.com/cookbook/examples/realtime_prompting_guide";
+/// The Codex prompting guide, for Codex, the droid's delegate agent:
+/// linked beside "Delegate agent instructions".
+pub const CODEX_PROMPTING_GUIDE: &str = "https://developers.openai.com/cookbook/examples/gpt-5/codex_prompting_guide";
+/// The only pages the settings window opens in the browser.
+pub const LINKS: &[&str] = &[VOICE_PROMPTING_GUIDE, CODEX_PROMPTING_GUIDE];
+
+/// The settings window: resizable, with the usual minimize, maximize and
+/// close buttons (on macOS, the green button makes it full screen). The
+/// page keeps its content at most 640 px wide, centred, with Save and
+/// Cancel at the bottom.
+pub const WINDOW: Window = Window { size: (600.0, 780.0), min_size: (420.0, 480.0), resizable: true, maximizable: true };
 
 /// What the settings page asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,6 +50,8 @@ pub enum Command {
     Save(Map<String, Value>),
     /// Open Choose agent (the setup window's agents).
     ChooseAgent,
+    /// Open one of [`LINKS`] in the user's browser.
+    OpenUrl(&'static str),
     /// Close the window, keeping nothing unsaved.
     Close,
 }
@@ -47,6 +65,7 @@ impl Command {
             "settings-load" => Self::Load,
             "settings-save" => Self::Save(msg["changes"].as_object()?.clone()),
             "choose-agent" => Self::ChooseAgent,
+            "open-url" => Self::OpenUrl(LINKS.iter().find(|url| msg["url"] == **url)?),
             "settings-close" => Self::Close,
             _ => return None,
         })
@@ -144,6 +163,31 @@ mod tests {
         assert_eq!(Command::parse(r#"{"cmd":"format-disk"}"#), None);
     }
 
+    #[test]
+    fn only_the_prompting_guides_open_in_the_browser() {
+        for url in [VOICE_PROMPTING_GUIDE, CODEX_PROMPTING_GUIDE] {
+            assert_eq!(Command::parse(&json!({"cmd": "open-url", "url": url}).to_string()), Some(Command::OpenUrl(url)));
+        }
+        for url in [
+            json!("https://example.com/"),
+            json!(format!("{VOICE_PROMPTING_GUIDE}?x")),
+            json!(format!("{CODEX_PROMPTING_GUIDE} --flag")),
+            json!("file:///C:/Windows/System32/calc.exe"),
+            json!(null),
+            json!(1),
+        ] {
+            assert_eq!(Command::parse(&json!({"cmd": "open-url", "url": url}).to_string()), None, "{url}");
+        }
+        assert_eq!(Command::parse(r#"{"cmd":"open-url"}"#), None);
+    }
+
+    #[test]
+    fn the_window_can_be_resized_and_maximized() {
+        let w = std::hint::black_box(WINDOW);
+        assert!(w.resizable && w.maximizable, "{w:?}");
+        assert!(w.min_size.0 <= w.size.0 && w.min_size.1 <= w.size.1, "{w:?}");
+    }
+
     /// Answers `agent settings` with `{}` and records every run.
     struct Recorder(RefCell<Vec<Vec<String>>>, i32);
 
@@ -164,10 +208,13 @@ mod tests {
         let home = Home::new(dir.path().join("home"));
         let portos = Recorder(RefCell::new(vec![]), 0);
         let agents = Agents::new(None);
-        let changes = json!({"codex_reasoning_effort": "extreme", "live_instructions": "a".repeat(4001), "camera": true});
+        // The page puts the quiet time in its range itself; the droid's check
+        // still refuses one that is not.
+        let changes =
+            json!({"codex_reasoning_effort": "extreme", "live_instructions": "a".repeat(4001), "camera": true, "session_idle_seconds": 3});
         let state = save(&portos, &home, &agents, changes.as_object().unwrap());
         let errors = state["errors"].as_object().unwrap();
-        assert_eq!(errors.keys().collect::<Vec<_>>(), ["codex_reasoning_effort", "live_instructions"]);
+        assert_eq!(errors.keys().collect::<Vec<_>>(), ["codex_reasoning_effort", "live_instructions", "session_idle_seconds"]);
         assert!(errors["live_instructions"].as_str().unwrap().contains("at most 4000"));
         assert!(portos.0.borrow().is_empty(), "nothing was saved");
     }

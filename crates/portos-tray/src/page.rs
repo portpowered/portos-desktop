@@ -22,6 +22,25 @@ use crate::agents::Agents;
 use crate::first_run;
 use crate::portos::{self, Portos, Problem, Report, Stage};
 
+/// How the tray makes one of its windows (the setup window's
+/// [`SETUP_WINDOW`], the settings window's [`crate::settings::WINDOW`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Window {
+    /// Width and height at first, in logical pixels.
+    pub size: (f64, f64),
+    /// The smallest it may be made, in logical pixels.
+    pub min_size: (f64, f64),
+    pub resizable: bool,
+    /// Whether it has a maximize button (on macOS, the green button makes
+    /// it full screen).
+    pub maximizable: bool,
+}
+
+/// The setup and Choose agent window: it may be made bigger and
+/// maximized, never smaller than its first size, which the page is laid
+/// out for. The page keeps its content at most 720 px wide, centred.
+pub const SETUP_WINDOW: Window = Window { size: (520.0, 720.0), min_size: (520.0, 720.0), resizable: true, maximizable: true };
+
 /// The page and the files it loads, built in.
 const FILES: &[(&str, &str, &[u8])] = &[
     ("/setup.html", "text/html; charset=utf-8", include_bytes!("../assets/setup.html")),
@@ -153,6 +172,13 @@ pub fn choose(portos: &dyn Portos, home: &Home, agents: &Agents, id: &str, poll:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_setup_window_can_be_resized_and_maximized() {
+        let w = std::hint::black_box(SETUP_WINDOW);
+        assert!(w.resizable && w.maximizable, "{w:?}");
+        assert!(w.min_size.0 <= w.size.0 && w.min_size.1 <= w.size.1, "{w:?}");
+    }
 
     #[test]
     fn the_page_and_its_files_are_served() {
