@@ -392,10 +392,24 @@ impl Voice {
     }
 }
 
+/// `[config]` line for [`home_with_droid`]: the droid is the fake character
+/// pack, installed in its data directory as `portos agent avatar --trust`
+/// does.
+const FIXTURE_CHARACTER: &str = "character = \"fixture\"\n";
+
 /// A home with the droid on the fake Codex, no window: `voice` is its
-/// setting, and `extra` more `[config]` lines.
+/// setting, and `extra` more `[config]` lines ([`FIXTURE_CHARACTER`] among
+/// them, the fake character pack).
 fn home_with_droid(voice: &str, camera: bool, extra: &str) -> TestHome {
     let th = TestHome::new();
+    let extra = if extra.contains(FIXTURE_CHARACTER) {
+        let dest = th.home.instance_data_dir("agent").join(portos_agent::character::DATA_DIR);
+        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        portos_agent::character::install(&portos_agent::character::check(&fixture_pack()).unwrap(), &dest).unwrap();
+        extra.replace(FIXTURE_CHARACTER, &format!("character = {}\n", toml::Value::String(dest.display().to_string())))
+    } else {
+        extra.to_owned()
+    };
     let rel = th.path().join("agent-release");
     std::fs::create_dir_all(rel.join("bin")).unwrap();
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../portos-agent/plugin");
@@ -415,6 +429,11 @@ fn home_with_droid(voice: &str, camera: bool, extra: &str) -> TestHome {
     );
     std::fs::write(th.home.instances_dir().join("agent.toml"), body).unwrap();
     th
+}
+
+/// The tests' fake character pack (`portos-agent/tests/fixtures/character`).
+fn fixture_pack() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../portos-agent/tests/fixtures/character")
 }
 
 fn start_daemon(home: &Path) -> Kill {
@@ -1331,4 +1350,114 @@ fn live_a_call_codex_drops_then_a_click_calls_again() {
     // The failure is not followed by "Call ended".
     let last = shown.iter().rposition(|s| *s == failed).unwrap();
     assert!(!shown[last..].contains(&"Call ended"), "{shown:?}");
+}
+
+// ---- Character packs ---------------------------------------------------------
+
+/// Copies the fake pack's `window.fakeCharacter` into `window.__gestures`,
+/// which the voice call keeps.
+const KEEP_CHARACTER: &str = r#"
+(() => {
+  Object.defineProperty(window.__gestures, "character", { enumerable: true, get: () => window.fakeCharacter || null });
+})();
+"#;
+
+/// The droid's character pack once its first frame is drawn (the page's
+/// `body.pack`), or `None`.
+const PACK_READY: &str =
+    "document.body.dataset.character === 'ready' && document.body.classList.contains('pack') ? window.fakeCharacter : null";
+
+/// A character pack on the droid's page (the fake one, installed as
+/// `portos agent avatar --trust` does): it loads through the page's pack
+/// loader in place of the eyes, takes the droid's states as the animations
+/// its manifest names (asleep, then waking on the way out of it), and plays
+/// the gestures it maps; one it does not map stops the one playing.
+#[test]
+fn a_character_pack_shows_the_droids_states_and_gestures() {
+    let Some(exe) = browser::find_or_skip("a_character_pack_shows_the_droids_states_and_gestures") else { return };
+    let th = home_with_droid("off", false, FIXTURE_CHARACTER);
+    let h = th.path();
+    let _daemon = start_daemon(h);
+    wait_for(Duration::from_secs(30), "the droid", || (state(h) == "idle").then_some(()));
+    let url = std::fs::read_to_string(th.home.instance_data_dir("agent").join("avatar-url")).unwrap();
+    let browser = Browser::launch(&exe, &h.join("browser-profile"), &h.join("browser.log"), &[]);
+    let mut page = browser.page();
+    page.open_with(GESTURE_PROBE, url.trim()).unwrap();
+
+    let c = wait_for(Duration::from_secs(30), "the pack", || page.eval(PACK_READY).ok().filter(|c| !c.is_null()));
+    assert_eq!(c["frame"]["width"], 300, "it got its manifest: {c}");
+    assert_eq!(page.eval("getComputedStyle(document.querySelector('.eyes')).display").unwrap(), "none", "the eyes are hidden");
+    let last_state = |page: &mut browser::Cdp| page.eval("window.fakeCharacter.states.at(-1) || null").ok();
+    wait_for(Duration::from_secs(10), "it to sleep", || (last_state(&mut page)?["animation"] == "Doze").then_some(()));
+
+    // A session wakes it: its `waking` animation on the way.
+    let codex = th.home.instance_data_dir("agent").join("codex");
+    let answers = |n: usize| {
+        wait_for(Duration::from_secs(20), "the gesture tool's answer", || Some(jsonl(&codex, "gesture.jsonl")).filter(|a| a.len() >= n))
+    };
+    start_session(h, &json!({"initialText": "gesture wave"}));
+    answers(1);
+    let gestures = |page: &mut browser::Cdp| page.eval("window.fakeCharacter.gestures").ok();
+    wait_for(Duration::from_secs(10), "the wave", || gestures(&mut page)?.as_array()?.contains(&json!("Hello")).then_some(()));
+    let c = page.eval("window.fakeCharacter").unwrap();
+    let states = c["states"].as_array().unwrap();
+    let woke = states.iter().position(|s| s["animation"] != "Doze").unwrap_or_else(|| panic!("it never woke: {c}"));
+    assert_eq!(states[woke]["via"], "Stretch", "it wakes through its waking animation: {c}");
+    assert!(states[woke..].iter().all(|s| s["via"].is_null() || s == &states[woke]), "{c}");
+
+    // Mapped gestures play their animations; an unmapped one (sad) none.
+    start_session(h, &json!({"initialText": "gesture sad"}));
+    answers(2);
+    wait_for(Duration::from_secs(10), "the page to play it", || {
+        (page.eval("window.__gestures.played.length").ok()?.as_u64()? >= 2).then_some(())
+    });
+    start_session(h, &json!({"initialText": "gesture thumbs_up"}));
+    answers(3);
+    wait_for(Duration::from_secs(10), "the thumbs up", || gestures(&mut page)?.as_array()?.contains(&json!("Joy")).then_some(()));
+    let played: Vec<Value> = gestures(&mut page).unwrap().as_array().unwrap().iter().filter(|g| !g.is_null()).cloned().collect();
+    assert_eq!(played, [json!("Hello"), json!("Joy")], "only the mapped gestures play an animation");
+    assert!(gestures(&mut page).unwrap().as_array().unwrap().contains(&Value::Null), "a gesture's end, or an unmapped one, stops it");
+    assert_eq!(page.eval("window.fakeCharacter.destroyed").unwrap(), false);
+}
+
+/// A pack that fails as it loads (its look says so): the page drops it and
+/// shows the eyes, as with no character at all.
+#[test]
+fn a_broken_character_pack_falls_back_to_the_eyes() {
+    let Some(exe) = browser::find_or_skip("a_broken_character_pack_falls_back_to_the_eyes") else { return };
+    let th = home_with_droid("off", false, FIXTURE_CHARACTER);
+    let h = th.path();
+    // Broken, but still as its manifest says (so the droid serves it).
+    let pack = th.home.instance_data_dir("agent").join(portos_agent::character::DATA_DIR);
+    std::fs::write(pack.join("look.json"), r#"{"fail": "no art"}"#).unwrap();
+    let manifest =
+        portos_agent::character::manifest_for(&pack, "Broken", "character.js", &["character.js", "look.json"], &[("idle", "Rest")], &[]);
+    std::fs::write(pack.join("character.json"), manifest.to_string()).unwrap();
+    let _daemon = start_daemon(h);
+    wait_for(Duration::from_secs(30), "the droid", || (state(h) == "idle").then_some(()));
+    let url = std::fs::read_to_string(th.home.instance_data_dir("agent").join("avatar-url")).unwrap();
+    let browser = Browser::launch(&exe, &h.join("browser-profile"), &h.join("browser.log"), &[]);
+    let mut page = browser.page();
+    page.open_with(GESTURE_PROBE, url.trim()).unwrap();
+    wait_for(Duration::from_secs(30), "the page to give up on the pack", || {
+        (page.eval("document.body.dataset.character").ok()? == "failed").then_some(())
+    });
+    assert_eq!(page.eval("window.fakeCharacter.destroyed").unwrap(), true, "the pack was taken down");
+    assert_eq!(page.eval("document.body.classList.contains('pack')").unwrap(), false);
+    assert_eq!(page.eval("getComputedStyle(document.querySelector('.eyes')).display").unwrap(), "flex", "the eyes show");
+    assert_eq!(page.eval("document.querySelectorAll('.fake-character').length").unwrap(), 0);
+}
+
+/// A character pack's mouth follows the droid's voice: the level the page
+/// measures, frame by frame, while it speaks (as its `speaking` animation).
+#[test]
+fn realtime_a_character_packs_mouth_moves_with_the_voice() {
+    let test = "realtime_a_character_packs_mouth_moves_with_the_voice";
+    let js = [VOICE_LEVEL, KEEP_CHARACTER].join("\n");
+    let Some(seen) = voice_call_with(test, Voice::Realtime, false, false, &js, FIXTURE_CHARACTER, &[]) else { return };
+    let c = &seen.gestures["character"];
+    let animations: Vec<&str> = c["states"].as_array().unwrap().iter().filter_map(|s| s["animation"].as_str()).collect();
+    assert!(animations.contains(&"Talk") && animations.contains(&"Ear"), "{c}");
+    assert!(c["loudest"].as_f64().unwrap() > 0.3, "the mouth opened with the voice: {c}");
+    assert!(c["mouthSamples"].as_u64().unwrap() > 20, "frame by frame: {c}");
 }

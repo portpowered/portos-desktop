@@ -1,6 +1,7 @@
 //! The avatar page server: a loopback HTTP server for the droid's webview.
 //!
-//! It serves the page (`assets/`), the VRM model and its emotes, streams the
+//! It serves the page (`assets/`), the character (a character pack's files
+//! at `/v1/character/<path>`, or the VRM model and its emotes), streams the
 //! droid's state to the page as server-sent events, and passes the page's
 //! clicks, call offers and speaking flags to the worker as [`AvatarRequest`]s.
 //! The brain's `camera` tool asks the page for a picture through it
@@ -39,6 +40,7 @@ use tokio::time::{Instant, interval_at, timeout};
 use http::{Head, ReadError};
 use portos_jsonrpc::{RpcError, error_codes};
 
+use crate::character::Pack;
 use crate::machine::MachineError;
 use crate::settings::typed;
 use crate::surface::{Stale, Surfaces};
@@ -49,6 +51,7 @@ const CAPTIONS: &[u8] = include_bytes!("../../assets/captions.js");
 const STYLE: &[u8] = include_bytes!("../../assets/avatar.css");
 const SUBTITLES: &[u8] = include_bytes!("../../assets/subtitles.css");
 const VRM_RUNTIME: &[u8] = include_bytes!("../../assets/vrm.js");
+const CHARACTERS: &[u8] = include_bytes!("../../assets/characters.js");
 const A2UI_SCRIPT: &[u8] = include_bytes!("../../assets/a2ui.js");
 const A2UI_STYLE: &[u8] = include_bytes!("../../assets/a2ui.css");
 // The shared Port OS brand assets (repository `assets/brand`).
@@ -64,6 +67,7 @@ const WOFF2: &str = "font/woff2";
 const ICO: &str = "image/x-icon";
 const TEXT: &str = "text/plain; charset=utf-8";
 const JSON: &str = "application/json";
+const PNG: &str = "image/png";
 
 /// A comment line on the event stream this often keeps it open.
 const KEEPALIVE: Duration = Duration::from_secs(15);
@@ -165,6 +169,7 @@ struct Shared {
     token: String,
     model: Option<PathBuf>,
     emotes: Option<PathBuf>,
+    character: Option<Pack>,
     requests: mpsc::Sender<AvatarRequest>,
     latest: Mutex<Frame>,
     frames: broadcast::Sender<Frame>,
@@ -198,10 +203,15 @@ impl AvatarServer {
     /// missing file, is a 404: the page then shows its CSS eyes). `emotes` is
     /// a directory served at `/v1/emotes/<name>` (plain file names only); a
     /// gesture's name there serves its definition ([`crate::gestures`]).
+    /// `character` is a checked character pack, whose files (its manifest
+    /// and the assets it lists, nothing else) are served at
+    /// `/v1/character/<path>`; with none that is a 404 and the page tries the
+    /// model.
     pub async fn start(
         port: u16,
         model: Option<PathBuf>,
         emotes: Option<PathBuf>,
+        character: Option<Pack>,
         requests: mpsc::Sender<AvatarRequest>,
     ) -> std::io::Result<AvatarServer> {
         let token = new_token()?;
@@ -216,6 +226,7 @@ impl AvatarServer {
             token,
             model,
             emotes,
+            character,
             requests,
             latest: Mutex::new(Frame::default()),
             frames,
@@ -539,6 +550,7 @@ async fn route(stream: &mut TcpStream, shared: &Shared, mut head: Head) -> Done 
         "/avatar.css" => Some((STYLE, CSS)),
         "/subtitles.css" => Some((SUBTITLES, CSS)),
         "/vrm.js" => Some((VRM_RUNTIME, JAVASCRIPT)),
+        "/characters.js" => Some((CHARACTERS, JAVASCRIPT)),
         "/a2ui.js" => Some((A2UI_SCRIPT, JAVASCRIPT)),
         "/a2ui.css" => Some((A2UI_STYLE, CSS)),
         "/tokens.css" => Some((TOKENS, CSS)),
@@ -577,6 +589,14 @@ async fn route(stream: &mut TcpStream, shared: &Shared, mut head: Head) -> Done 
                 }
                 return picture(stream, shared, look, &mut head).await;
             }
+            if let Some(file) = path.strip_prefix("/v1/character/") {
+                if get {
+                    character_file(stream, shared, file, head_only).await;
+                } else {
+                    http::status(stream, 405).await;
+                }
+                return Done::Respond;
+            }
             match path.strip_prefix("/v1/emotes/") {
                 Some(name) if get => emote(stream, shared, name, head_only).await,
                 Some(_) => http::status(stream, 405).await,
@@ -605,6 +625,32 @@ async fn emote(stream: &mut TcpStream, shared: &Shared, raw: &str, head_only: bo
         _ => "application/octet-stream",
     };
     send_file(stream, &dir.join(name), kind, head_only).await;
+}
+
+/// Serves `/v1/character/<path>`: the pack's manifest or one of the assets
+/// it lists; anything else is a 404.
+async fn character_file(stream: &mut TcpStream, shared: &Shared, raw: &str, head_only: bool) {
+    let Some(pack) = &shared.character else {
+        http::status(stream, 404).await;
+        return;
+    };
+    let Some(file) =
+        http::percent_decode(raw).filter(|f| (f == crate::character::MANIFEST || crate::character::plain_path(f)) && pack.has(f))
+    else {
+        http::status(stream, 404).await;
+        return;
+    };
+    let kind = match Path::new(&file).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
+        Some("js") => JAVASCRIPT,
+        Some("json") => JSON,
+        Some("png") => PNG,
+        Some("webp") => "image/webp",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("css") => CSS,
+        Some("glb" | "vrm" | "vrma") => GLTF_BINARY,
+        _ => "application/octet-stream",
+    };
+    send_file(stream, &pack.dir.join(&file), kind, head_only).await;
 }
 
 /// The decoded emote name, when it is a plain file name: letters, digits,

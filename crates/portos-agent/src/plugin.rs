@@ -79,6 +79,10 @@ pub struct Paths {
     /// [`webview_data_dir`]: under the instance's data, never beside the
     /// installed window executable.
     pub avatar_data: PathBuf,
+    /// The droid's character pack, checked ([`crate::character::resolve`]):
+    /// none, or why the configured one is not loaded (the page then shows
+    /// the model or the droid's face, and the status says why).
+    pub character: Result<Option<crate::character::Pack>, String>,
 }
 
 enum Cmd {
@@ -170,7 +174,16 @@ impl Droid {
     pub async fn start(settings: Settings, paths: Paths, detector: Option<Box<dyn wake::Detector>>) -> Result<Droid, RpcError> {
         let (requests_tx, requests) = mpsc::channel(32);
         let emotes = settings.vrm.as_ref().and_then(|v| v.parent()).map(|d| d.join("emotes"));
-        let avatar = AvatarServer::start(settings.avatar_port, settings.vrm.clone(), emotes, requests_tx)
+        let mut problems = Vec::new();
+        let character = match &paths.character {
+            Ok(pack) => pack.clone(),
+            Err(problem) => {
+                eprintln!("agent: {problem}");
+                problems.push(problem.clone());
+                None
+            }
+        };
+        let avatar = AvatarServer::start(settings.avatar_port, settings.vrm.clone(), emotes, character, requests_tx)
             .await
             .map_err(|e| typed(error_codes::UNAVAILABLE, "AVATAR_SERVER_FAILED", format!("cannot start the avatar server: {e}")))?;
         let url = avatar.url();
@@ -192,7 +205,6 @@ impl Droid {
 
         let (paused_tx, paused) = watch::channel(false);
         let (wake_tx, wakes) = mpsc::channel(4);
-        let mut problems = Vec::new();
         let wake_loop = match detector {
             Some(detector) => match wake::spawn_wake_loop(wake::source(&settings), detector, paused, wake_tx) {
                 Ok(l) => Some(l),
@@ -840,7 +852,9 @@ impl AgentPlugin {
         let codex = find_codex(settings.codex_path.as_deref(), worker_dir.as_deref()).unwrap_or_else(|| PathBuf::from(exe("codex")));
         let avatar_window = worker_dir.map_or_else(|| PathBuf::from(exe("portos-avatar")), |d| d.join(exe("portos-avatar")));
         let avatar_data = webview_data_dir(&data);
-        let paths = Paths { codex_home, codex, portos, portos_home, avatar_window, avatar_data };
+        let bundled = portos.parent().and_then(crate::agents::installed_dir);
+        let character = crate::character::resolve(settings.character.as_deref(), bundled.as_deref(), &data);
+        let paths = Paths { codex_home, codex, portos, portos_home, avatar_window, avatar_data, character };
         let droid = Droid::start(settings.clone(), paths, detector).await?;
         // The page's URL (with its token), for opening it in another
         // webview or browser; readable only by this user, like the home.

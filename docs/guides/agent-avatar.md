@@ -20,7 +20,7 @@ Then add the droid:
 portos agent setup
 ```
 
-`setup` installs the bundled `agent` plugin release (from `plugins/agent` beside `portos`, or `../lib/portos/plugins/agent` when `portos` is in `/usr/local/bin` on macOS; `--from <DIR>` names another release directory), creates the `agent` instance with `portos_path` set to this `portos`, and runs the doctor. `--codex <FILE>` sets the Codex executable; otherwise the plugin looks beside its worker, then on `PATH`. A release that is already installed is not reinstalled unless you pass `--force`; running `setup` again only updates `portos_path` (and `codex_path`).
+`setup` installs the bundled `agent` plugin release (from `plugins/agent` beside `portos`, or `../lib/portos/plugins/agent` when `portos` is in `/usr/local/bin` on macOS; `--from <DIR>` names another release directory), creates the `agent` instance with `portos_path` set to this `portos`, and runs the doctor. On Windows and macOS a new droid is Claudia (the first agent installed with Port OS, see [section 3](#3-use-your-own-character)) with her voice; where her pack is not installed (Linux, a build from source) it is the eyes. Running `setup` again does not change the character. `--codex <FILE>` sets the Codex executable; otherwise the plugin looks beside its worker, then on `PATH`. A release that is already installed is not reinstalled unless you pass `--force`; running `setup` again only updates `portos_path` (and `codex_path`).
 
 The doctor checks that Codex is found and runs (`codex --version`), and whether `claude` is on `PATH`. Run it again at any time:
 
@@ -124,13 +124,13 @@ Frames are kept in memory only: they are not stored or logged, on this computer 
 
 ### Gestures
 
-Ask the droid to wave, nod or shake its head and it does: its Codex brain has a `gesture` tool that plays a short movement on the character, in a voice call or a text request, while it answers. It also uses one now and then when it fits, such as a wave for hello. The gestures are `wave`, `nod`, `shake_head`, `thumbs_up`, `happy`, `sad`, `surprised` and `thinking` (Echo's built-in emotes). A VRM character plays the emote (arms, head, face); the eyes play a small movement of their own for each, on top of the voice's. A gesture lasts about one to two and a half seconds, then the character goes back to what it was doing; a new one replaces it. In a voice call, the voice model often answers in words ("Sure, waving now", "Hi there!") and does not pass the request on. So the droid also plays what it says it does:
+Ask the droid to wave, nod or shake its head and it does: its Codex brain has a `gesture` tool that plays a short movement on the character, in a voice call or a text request, while it answers. It also uses one now and then when it fits, such as a wave for hello. The gestures are `wave`, `nod`, `shake_head`, `thumbs_up`, `happy`, `sad`, `surprised` and `thinking` (Echo's built-in emotes). A VRM character plays the emote (arms, head, face); a character pack plays the animation its manifest maps to it (none if it maps none); the eyes play a small movement of their own for each, on top of the voice's. A gesture lasts about one to two and a half seconds, then the character goes back to what it was doing; a new one replaces it. In a voice call, the voice model often answers in words ("Sure, waving now", "Hi there!") and does not pass the request on. So the droid also plays what it says it does:
 - It says it makes a gesture: `wave`, `waves` or `waving`; `nod`, `nods` or `nodding`; "shake my head"; "thumbs up".
 - Or you asked for one of those ("can you wave?", "nod if you agree") and its reply does not refuse ("I can't", "I won't"). The gesture plays when the reply's first phrase ends.
 
 The droid plays each gesture at most once a reply, and only from words that name a movement, never from the mood. A gesture already playing is not started again when the brain's tool asks for it too.
 
-To add a gesture, or change a built-in one, put a definition in Echo's emote format (format 1: a `name`, a `description` the brain reads, `duration_ms` from 300 to 8000, and 2 to 32 `keyframes` from 0 to `duration_ms`) in a file named `<name>.json` in an `emotes` folder beside the droid's `vrm` file. Names are lowercase letters, digits and `_`. The brain sees the folder's gestures when its next conversation starts; a file that is not a valid definition of its name is skipped, and the worker logs why. The eyes play a small hop for a gesture of their own.
+To add a gesture, or change a built-in one, put a definition in Echo's emote format (format 1: a `name`, a `description` the brain reads, `duration_ms` from 300 to 8000, and 2 to 32 `keyframes` from 0 to `duration_ms`) in a file named `<name>.json` in an `emotes` folder beside the droid's `vrm` file (a character pack plays only the gestures its manifest maps). Names are lowercase letters, digits and `_`. The brain sees the folder's gestures when its next conversation starts; a file that is not a valid definition of its name is skipped, and the worker logs why. The eyes play a small hop for a gesture of their own.
 
 With no window open the tool answers [`NO_AVATAR_PAGE`](../reference/errors.md#no_avatar_page), and a name that is no gesture [`UNKNOWN_GESTURE`](../reference/errors.md#unknown_gesture); the droid says so.
 
@@ -144,13 +144,25 @@ The droid can show a card in its window: a light's status with a button to turn 
 
 ## 3. Use your own character
 
-With no model, the droid is a pair of glowing eyes. On Windows and macOS, the tray's **Choose agent…** offers three VRM characters that come with Port OS, each with its own voice, and the eyes; see [the tray launcher](cli.md#the-tray-launcher-portos-tray). To use a VRM character of your own (VRM 0.x or 1.0, at most 48 MiB):
+With no character, the droid is a pair of glowing eyes. On Windows and macOS, Port OS comes with four characters, each with its own voice: Claudia, a 2D character and the droid's default, and three VRM characters, Vita, Shibu and Shino. The tray's **Choose agent…** offers them and the eyes; see [the tray launcher](cli.md#the-tray-launcher-portos-tray).
+
+Claudia is drawn by her [character pack](../reference/character-pack.md): she idles, sleeps and wakes, listens, thinks and speaks with her mouth following the voice. Gestures play as her own animations: `happy` and `thumbs_up` celebrate, `surprised` looks confused, `thinking` thinks, `sad`, `nod`, `shake_head` and `wave` have animations of their own. She uses WebGL, and a slower 2D canvas where WebGL is not available. If her pack cannot be drawn, the window shows the eyes.
+
+To use a VRM character of your own (VRM 0.x or 1.0, at most 48 MiB):
 
 ```sh
 portos agent avatar my-character.vrm
 ```
 
-The file is checked, copied to `<home>/instances/agent/data/avatar.vrm`, and set as `vrm`. A file that is not a VRM is refused with exit code 3 ([`VRM_INVALID`](../reference/errors.md#vrm_invalid), [`VRM_TOO_LARGE`](../reference/errors.md#vrm_too_large)). If the configured file goes missing later, the droid shows the eyes again.
+The file is checked, copied to `<home>/instances/agent/data/avatar.vrm`, and set as `vrm` (and `character` removed). A file that is not a VRM is refused with exit code 3 ([`VRM_INVALID`](../reference/errors.md#vrm_invalid), [`VRM_TOO_LARGE`](../reference/errors.md#vrm_too_large)). If the configured file goes missing later, the droid shows the eyes again.
+
+A [character pack](../reference/character-pack.md) of your own, a folder with a `character.json`, installs the same way:
+
+```sh
+portos agent avatar --trust my-character/
+```
+
+The pack is checked (its manifest and every file's size and SHA-256), copied to `<home>/instances/agent/data/character`, and set as `character` (and `vrm` removed). A pack runs its own script in the droid's window, so it needs `--trust`: without it, `avatar` refuses with exit code 8 ([`CHARACTER_UNTRUSTED`](../reference/errors.md#character_untrusted)) and changes nothing. A pack that breaks the format is refused with exit code 3 ([`CHARACTER_NOT_FOUND`](../reference/errors.md#character_not_found), [`CHARACTER_INVALID`](../reference/errors.md#character_invalid), [`CHARACTER_TOO_LARGE`](../reference/errors.md#character_too_large)), and one of a newer format or a reserved kind with exit code 1 ([`CHARACTER_UNSUPPORTED`](../reference/errors.md#character_unsupported)). Archives are not read; unpack one first.
 
 ## 4. The wake word
 
@@ -194,6 +206,7 @@ The droid's instance is `config/instances.d/agent.toml`. Its `[config]` keys:
 | `avatar` | `"window"` or `"none"` | `"window"` | `none` opens no window; the avatar page is still served on loopback (tests, or another screen). |
 | `avatar_port` | integer, 0 to 65535 | `0` | The avatar page server's loopback port; 0 picks a free one. |
 | `vrm` | string | none (the eyes) | The character's `.vrm` file. `portos agent avatar` and the tray's Choose agent… set it. |
+| `character` | string | Claudia, for a new droid on Windows and macOS | The character pack's folder, drawn instead of `vrm`. `portos agent avatar --trust`, `portos agent setup` and the tray's Choose agent… set it. See [character packs](../reference/character-pack.md). |
 | `session_idle_seconds` | integer, 5 to 3600 | `30` | How long a session waits without activity before it ends. Setting up the voice call counts as activity. |
 | `unattended` | bool | `true` | Safeguards off: Codex runs with full access and never asks for approval. `false` keeps Codex's workspace sandbox and approvals. |
 

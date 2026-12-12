@@ -396,6 +396,8 @@ voice = \"realtime\"
     let file = std::fs::read_to_string(th.home.instances_dir().join("agent.toml")).unwrap();
     assert!(file.contains("avatar.vrm"), "{file}");
 
+    avatar_packs(&th, &good);
+
     // Port OS 0.5.0's window left its WebView2 data folder in the installed
     // release, beside itself; setup takes it out again.
     let installed = std::fs::read_dir(th.home.plugins_dir().join("agent"))
@@ -414,4 +416,51 @@ voice = \"realtime\"
     assert!(o.status.success(), "{}", text(&o));
     let left: Vec<String> = std::fs::read_dir(&bin).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
     assert_eq!(left, [format!("portos-agent-worker{}", std::env::consts::EXE_SUFFIX)], "{left:?}");
+}
+
+/// `portos agent avatar` with a character pack (its folder or its
+/// character.json): checked against its manifest; a "script" pack (code for
+/// the droid's window) only with --trust. It replaces the VRM (`good`), and
+/// a VRM replaces it.
+fn avatar_packs(th: &TestHome, good: &Path) {
+    let h = th.path();
+    let config = || -> toml::Value {
+        let file = std::fs::read_to_string(th.home.instances_dir().join("agent.toml")).unwrap();
+        toml::from_str::<toml::Value>(&file).unwrap()["config"].clone()
+    };
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../portos-agent/tests/fixtures/character");
+    let o = run(h, &["--json", "agent", "avatar", fixture.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(8), "{}", text(&o));
+    assert!(text(&o).contains("--trust"), "{}", text(&o));
+    assert!(config().get("character").is_none(), "nothing was changed");
+    let pack = h.join("pack");
+    std::fs::create_dir_all(&pack).unwrap();
+    for f in ["character.json", "character.js", "look.json"] {
+        std::fs::copy(fixture.join(f), pack.join(f)).unwrap();
+    }
+    // The same size, another colour.
+    std::fs::write(pack.join("look.json"), b"{\"colour\": \"#ff0000\"}\n").unwrap();
+    let o = run(h, &["--json", "agent", "avatar", "--trust", pack.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(3), "an asset that is not the manifest's: {}", text(&o));
+    assert!(text(&o).contains("SHA-256"), "{}", text(&o));
+    std::fs::remove_file(pack.join("character.json")).unwrap();
+    let o = run(h, &["--json", "agent", "avatar", "--trust", pack.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(3), "no manifest: {}", text(&o));
+    assert!(text(&o).contains("cannot read"), "{}", text(&o));
+    let mut newer: Value = serde_json::from_slice(&std::fs::read(fixture.join("character.json")).unwrap()).unwrap();
+    newer["kind"] = json!("live2d");
+    std::fs::write(pack.join("character.json"), newer.to_string()).unwrap();
+    let o = run(h, &["--json", "agent", "avatar", "--trust", pack.join("character.json").to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(1), "a reserved kind: {}", text(&o));
+    assert!(text(&o).contains("reserved"), "{}", text(&o));
+
+    let o = run(h, &["--json", "agent", "avatar", "--trust", fixture.join("character.json").to_str().unwrap()]);
+    assert!(o.status.success(), "{}", text(&o));
+    let installed = th.home.instance_data_dir("agent").join("character");
+    assert_eq!(config()["character"].as_str(), Some(installed.display().to_string().as_str()));
+    assert!(config().get("vrm").is_none(), "the pack replaces the VRM");
+    assert_eq!(portos_agent::character::check(&installed).unwrap().manifest.name, "Fake");
+    let o = run(h, &["agent", "avatar", good.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(config().get("character").is_none() && config().get("vrm").is_some(), "the VRM replaces the pack");
 }

@@ -252,10 +252,13 @@ pub enum AgentCmd {
         #[arg(long)]
         force: bool,
     },
-    /// Use a VRM model (.vrm, at most 48 MiB) as the droid's character.
+    /// Use a VRM model (.vrm) or a character pack (its folder or character.json) as the droid's character.
     Avatar {
-        /// The VRM file; it is copied into the droid's data directory.
-        file: PathBuf,
+        /// The VRM file (at most 48 MiB) or character pack; it is copied into the droid's data directory.
+        path: PathBuf,
+        /// Install a "script" character pack, whose code runs in the droid's window. Only for packs you trust.
+        #[arg(long)]
+        trust: bool,
     },
     /// Teach the droid a wake word from recordings of it (WAV files, three or more work best).
     #[command(name = "wake-enroll")]

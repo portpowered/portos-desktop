@@ -65,7 +65,7 @@ Usage: portos agent [OPTIONS] <COMMAND>
 Commands:
   doctor       Check that Codex (and optionally Claude Code) are installed; exit 69 when Codex is missing
   setup        Install the bundled agent plugin and add the droid instance (`agent`), then run the doctor
-  avatar       Use a VRM model (.vrm, at most 48 MiB) as the droid's character
+  avatar       Use a VRM model (.vrm) or a character pack (its folder or character.json) as the droid's character
   wake-enroll  Teach the droid a wake word from recordings of it (WAV files, three or more work best)
   help         Print this message or the help of the given subcommand(s)
 
@@ -111,15 +111,16 @@ Options:
 ## `portos agent avatar`
 
 ```text
-Use a VRM model (.vrm, at most 48 MiB) as the droid's character
+Use a VRM model (.vrm) or a character pack (its folder or character.json) as the droid's character
 
-Usage: portos agent avatar [OPTIONS] <FILE>
+Usage: portos agent avatar [OPTIONS] <PATH>
 
 Arguments:
-  <FILE>  The VRM file; it is copied into the droid's data directory
+  <PATH>  The VRM file (at most 48 MiB) or character pack; it is copied into the droid's data directory
 
 Options:
       --home <DIR>    Installation home (default: $`PORTOS_HOME`, then the per-user data directory)
+      --trust         Install a "script" character pack, whose code runs in the droid's window. Only for packs you trust
       --no-ephemeral  Fail instead of starting a temporary runtime when no daemon is running
       --json          Print machine-readable JSON
   -h, --help          Print help
