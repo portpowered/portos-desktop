@@ -24,6 +24,14 @@ pub fn marker(home: &Home) -> PathBuf {
     home.state_dir().join(MARKER)
 }
 
+/// The tray window's webview data folder (`WebView2`'s user data folder):
+/// `<home>/state/tray-webview`. Without one, `WebView2` would create it
+/// beside `portos-tray.exe`, in the install folder.
+#[must_use]
+pub fn webview_data_dir(home: &Home) -> PathBuf {
+    home.state_dir().join("tray-webview")
+}
+
 /// True until the setup page has been closed once in this home.
 #[must_use]
 pub fn needs_setup(home: &Home) -> bool {
@@ -181,6 +189,12 @@ mod tests {
         mark_done(&home).unwrap();
         assert!(!needs_setup(&home));
         assert!(marker(&home).starts_with(home.state_dir()));
+    }
+
+    #[test]
+    fn the_window_keeps_its_webview_data_in_the_home() {
+        let (_dir, home) = home();
+        assert_eq!(webview_data_dir(&home), home.root().join("state").join("tray-webview"));
     }
 
     #[test]

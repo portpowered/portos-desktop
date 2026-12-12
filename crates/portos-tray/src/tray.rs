@@ -22,7 +22,7 @@ use tokio_util::sync::CancellationToken;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use wry::http::{Request, Response};
-use wry::{WebView, WebViewBuilder};
+use wry::{WebContext, WebView, WebViewBuilder};
 
 use portos_tray::agents::Agents;
 use portos_tray::first_run;
@@ -179,10 +179,13 @@ impl View {
 struct Setup {
     window: Window,
     webview: WebView,
+    /// Kept as long as the webview (dropped after it): its data folder,
+    /// [`first_run::webview_data_dir`], in the home.
+    _context: WebContext,
     view: View,
 }
 
-fn open_setup(target: &EventLoopWindowTarget<User>, proxy: &Proxy, agents: &Arc<Agents>, view: View) -> Result<Setup, String> {
+fn open_setup(target: &EventLoopWindowTarget<User>, proxy: &Proxy, agents: &Arc<Agents>, home: &Home, view: View) -> Result<Setup, String> {
     let window = WindowBuilder::new()
         .with_title(view.title())
         .with_inner_size(LogicalSize::new(520.0, 720.0))
@@ -191,7 +194,10 @@ fn open_setup(target: &EventLoopWindowTarget<User>, proxy: &Proxy, agents: &Arc<
         .map_err(|e| e.to_string())?;
     let proxy = proxy.clone();
     let agents = agents.clone();
-    let webview = WebViewBuilder::new()
+    // Not the webview's default data folder, beside `portos-tray.exe` in the
+    // install folder.
+    let mut context = WebContext::new(Some(first_run::webview_data_dir(home)));
+    let webview = WebViewBuilder::new_with_web_context(&mut context)
         .with_custom_protocol("portos".into(), move |_, request| serve(&agents, &request))
         .with_url(format!("{ORIGIN}setup.html?view={}", view.name()))
         .with_ipc_handler(move |request| proxy.send(User::PageCommand(request.body().clone())))
@@ -199,7 +205,7 @@ fn open_setup(target: &EventLoopWindowTarget<User>, proxy: &Proxy, agents: &Arc<
         .with_navigation_handler(|to| to.starts_with(ORIGIN))
         .build(&window)
         .map_err(|e| e.to_string())?;
-    Ok(Setup { window, webview, view })
+    Ok(Setup { window, webview, _context: context, view })
 }
 
 struct Tray {
@@ -294,7 +300,7 @@ impl Tray {
             // Another view: the window opens again with this one.
             self.setup = None;
         }
-        match open_setup(target, &self.proxy, &self.agents, view) {
+        match open_setup(target, &self.proxy, &self.agents, &self.home, view) {
             Ok(setup) => self.setup = Some(setup),
             Err(e) => log(&self.home, &format!("cannot open the setup window: {e}")),
         }

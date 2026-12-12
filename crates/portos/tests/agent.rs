@@ -389,4 +389,23 @@ voice = \"realtime\"
     assert!(th.home.instance_data_dir("agent").join("avatar.vrm").is_file());
     let file = std::fs::read_to_string(th.home.instances_dir().join("agent.toml")).unwrap();
     assert!(file.contains("avatar.vrm"), "{file}");
+
+    // Port OS 0.5.0's window left its WebView2 data folder in the installed
+    // release, beside itself; setup takes it out again.
+    let installed = std::fs::read_dir(th.home.plugins_dir().join("agent"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.join("plugin.toml").is_file());
+    let bin = installed.unwrap().join("bin");
+    let stray = bin.join("portos-avatar.exe.WebView2").join("EBWebView");
+    std::fs::create_dir_all(&stray).unwrap();
+    std::fs::write(stray.join("Local State"), "{}").unwrap();
+    let o = portos(h)
+        .args(["--json", "agent", "setup", "--from", rel.to_str().unwrap(), "--codex", fake.to_str().unwrap()])
+        .env("PATH", "")
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", text(&o));
+    let left: Vec<String> = std::fs::read_dir(&bin).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(left, [format!("portos-agent-worker{}", std::env::consts::EXE_SUFFIX)], "{left:?}");
 }
