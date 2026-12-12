@@ -71,6 +71,9 @@ pub enum Event {
     /// Something happened in the call (speech, a transcript): not idle.
     Activity,
     CallEnded,
+    /// The agent hung up (its `end_call` tool): the session ends once its
+    /// goodbye has played ([`HANG_UP_QUIET`], at most [`HANG_UP_WAIT`]).
+    HangUp,
     Failed(String),
     Tick,
 }
@@ -103,6 +106,20 @@ struct Session {
 /// the droid in `speaking`.
 pub const VOICE_STALE: Duration = Duration::from_mins(2);
 
+/// After the agent hangs up, how long the voice must have been quiet before
+/// the session ends: its goodbye is not cut off between two words.
+pub const HANG_UP_QUIET: Duration = Duration::from_secs(1);
+/// The longest the agent's goodbye may go on: the session then ends anyway.
+pub const HANG_UP_WAIT: Duration = Duration::from_secs(6);
+
+/// The agent hung up at `asked`; the voice has been quiet since `quiet`
+/// (none while it speaks).
+#[derive(Debug, Clone, Copy)]
+struct HangUp {
+    asked: Instant,
+    quiet: Option<Instant>,
+}
+
 /// How long a reply that is only shown stays in `speaking`.
 #[must_use]
 pub fn caption_hold(reply: &str) -> Duration {
@@ -119,12 +136,14 @@ pub struct Machine {
     /// The page last said the droid's voice is audible: `speaking` then
     /// waits for the voice to stop rather than for the caption hold.
     voice_on: bool,
+    /// The agent hung up; the session ends once the voice is quiet.
+    hang_up: Option<HangUp>,
 }
 
 impl Machine {
     #[must_use]
     pub fn new(idle_after: Duration) -> Self {
-        Self { state: State::Idle, session: None, idle_after, hold: Duration::ZERO, next: 0, voice_on: false }
+        Self { state: State::Idle, session: None, idle_after, hold: Duration::ZERO, next: 0, voice_on: false, hang_up: None }
     }
 
     #[must_use]
@@ -154,6 +173,7 @@ impl Machine {
         let id = format!("s-{}", self.next);
         self.session = Some(Session { id: id.clone(), origin, since: now });
         self.voice_on = false;
+        self.hang_up = None;
         id
     }
 
@@ -164,10 +184,38 @@ impl Machine {
     }
 
     fn close(&mut self, out: &mut Vec<Effect>) {
+        self.hang_up = None;
         if self.session.take().is_some() {
             out.push(Effect::EndCall);
         }
         self.go(State::Idle, out);
+    }
+
+    fn tick(&mut self, now: Instant, out: &mut Vec<Effect>) {
+        if self.hung_up(now) {
+            self.close(out);
+            return;
+        }
+        let since = self.session.as_ref().map(|s| now.saturating_duration_since(s.since));
+        match (&self.state, since) {
+            // A shown reply holds for its caption; a spoken one until
+            // the voice stops, or goes quiet for too long.
+            (State::Speaking, Some(t)) if (!self.voice_on && t >= self.hold) || t >= VOICE_STALE => {
+                self.voice_on = false;
+                self.touch(now);
+                self.go(State::Listening, out);
+            }
+            (State::Listening, Some(t)) if t >= self.idle_after => self.close(out),
+            _ => {}
+        }
+    }
+
+    /// The agent hung up and its goodbye is over (or has gone on too long).
+    fn hung_up(&self, now: Instant) -> bool {
+        self.hang_up.filter(|_| self.session.is_some()).is_some_and(|h| {
+            let quiet = h.quiet.is_some_and(|q| now.saturating_duration_since(q) >= HANG_UP_QUIET);
+            quiet || now.saturating_duration_since(h.asked) >= HANG_UP_WAIT
+        })
     }
 
     pub fn handle(&mut self, event: Event, now: Instant) -> Result<Vec<Effect>, MachineError> {
@@ -232,6 +280,9 @@ impl Machine {
                 if self.session.is_some() {
                     self.voice_on = on;
                     self.touch(now);
+                    if let Some(h) = &mut self.hang_up {
+                        h.quiet = (!on).then_some(now);
+                    }
                     if on {
                         self.go(State::Speaking, &mut out);
                     } else if self.state == State::Speaking {
@@ -248,6 +299,12 @@ impl Machine {
                     self.go(State::Idle, &mut out);
                 }
             }
+            Event::HangUp => {
+                if self.session.is_none() {
+                    return Err(MachineError::NotFound);
+                }
+                self.hang_up = Some(HangUp { asked: now, quiet: (!self.voice_on).then_some(now) });
+            }
             Event::Failed(reason) => {
                 if self.session.take().is_some() {
                     out.push(Effect::EndCall);
@@ -255,20 +312,7 @@ impl Machine {
                 out.push(Effect::Caption(reason.clone()));
                 self.go(State::Error(reason), &mut out);
             }
-            Event::Tick => {
-                let since = self.session.as_ref().map(|s| now.saturating_duration_since(s.since));
-                match (&self.state, since) {
-                    // A shown reply holds for its caption; a spoken one until
-                    // the voice stops, or goes quiet for too long.
-                    (State::Speaking, Some(t)) if (!self.voice_on && t >= self.hold) || t >= VOICE_STALE => {
-                        self.voice_on = false;
-                        self.touch(now);
-                        self.go(State::Listening, &mut out);
-                    }
-                    (State::Listening, Some(t)) if t >= self.idle_after => self.close(&mut out),
-                    _ => {}
-                }
-            }
+            Event::Tick => self.tick(now, &mut out),
         }
         Ok(out)
     }
@@ -283,6 +327,40 @@ mod tests {
 
     fn m() -> (Machine, Instant) {
         (Machine::new(IDLE), Instant::now())
+    }
+
+    #[test]
+    fn the_agent_hangs_up_once_its_goodbye_has_played() {
+        let (mut m, t) = m();
+        let ms = |n| t + Duration::from_millis(n);
+        assert_eq!(m.handle(Event::HangUp, t), Err(MachineError::NotFound), "no session, nothing to hang up");
+        m.handle(Event::Wake(Origin::User), t).unwrap();
+        m.handle(Event::Speaking(true), t).unwrap();
+        m.handle(Event::HangUp, ms(100)).unwrap();
+        // Still saying goodbye: the session stays.
+        assert_eq!(m.handle(Event::Tick, ms(2_000)).unwrap(), []);
+        m.handle(Event::Speaking(false), ms(2_500)).unwrap();
+        // A pause between two words is not the end of it.
+        assert_eq!(m.handle(Event::Tick, ms(3_000)).unwrap(), []);
+        assert_eq!(m.handle(Event::Tick, ms(3_500)).unwrap(), [Effect::EndCall, Effect::Show(State::Idle)]);
+        assert_eq!(m.session(), None);
+
+        // A goodbye that does not stop: the session ends after HANG_UP_WAIT.
+        m.handle(Event::Wake(Origin::User), t).unwrap();
+        m.handle(Event::Speaking(true), t).unwrap();
+        m.handle(Event::HangUp, t).unwrap();
+        assert_eq!(m.handle(Event::Tick, t + HANG_UP_WAIT.saturating_sub(Duration::from_millis(1))).unwrap(), []);
+        assert_eq!(m.handle(Event::Tick, t + HANG_UP_WAIT).unwrap(), [Effect::EndCall, Effect::Show(State::Idle)]);
+
+        // Quiet already: it ends once HANG_UP_QUIET has passed. A new
+        // session does not inherit a hang-up.
+        m.handle(Event::Wake(Origin::User), t).unwrap();
+        m.handle(Event::HangUp, t).unwrap();
+        m.handle(Event::CallEnded, t).unwrap();
+        m.handle(Event::Wake(Origin::User), t).unwrap();
+        assert_eq!(m.handle(Event::Tick, t + HANG_UP_QUIET).unwrap(), []);
+        m.handle(Event::HangUp, t).unwrap();
+        assert_eq!(m.handle(Event::Tick, t + HANG_UP_QUIET).unwrap(), [Effect::EndCall, Effect::Show(State::Idle)]);
     }
 
     #[test]

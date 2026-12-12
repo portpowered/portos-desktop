@@ -23,6 +23,11 @@
 //! `generative-ui` messages' bodies and change the surface the avatar page
 //! draws ([`Surfaces`]). They answer at once, in any turn.
 //!
+//! With a voice (`voice` not `off`) the threads also have `end_call`
+//! ([`END_CALL_TOOL`]): the droid hangs up the voice call
+//! ([`BrainEvent::HangUp`]) once its goodbye has played. In a text turn
+//! there is no call to hang up, and it says so.
+//!
 //! A Codex that does not answer a request in time ([`CODEX_TIMEOUT`],
 //! [`CALL_TIMEOUT`]) is taken to be wedged: the owner kills it, with what it
 //! started, and starts a fresh one ([`Owner::restart`]). `thread/start` and
@@ -130,6 +135,9 @@ pub enum BrainEvent {
     LoginCompleted {
         success: bool,
     },
+    /// The brain called `end_call` during a voice call: hang up once the
+    /// goodbye has played.
+    HangUp,
     /// Codex exited; the reason.
     Exited(String),
 }
@@ -302,7 +310,8 @@ impl CodexBrain {
     /// Starts `program app-server` with `CODEX_HOME=codex_home` and
     /// initializes it. Events go to `events` until Codex exits. With a
     /// `camera`, the droid's threads have the `camera` tool; with
-    /// `gestures`, the `gesture` tool; with `surfaces`, the surface tools.
+    /// `gestures`, the `gesture` tool; with `surfaces`, the surface tools;
+    /// with `hang_up` (a voice), the `end_call` tool.
     pub async fn start(
         program: &Path,
         codex_home: &Path,
@@ -310,11 +319,13 @@ impl CodexBrain {
         camera: Option<Camera>,
         gestures: Option<Gestures>,
         surfaces: Option<Surfaces>,
+        hang_up: bool,
     ) -> Result<CodexBrain, RpcError> {
-        Self::start_with(program, codex_home, events, camera, gestures, surfaces, Deadlines::default()).await
+        Self::start_with(program, codex_home, events, camera, gestures, surfaces, hang_up, Deadlines::default()).await
     }
 
     /// [`CodexBrain::start`] with these deadlines.
+    #[allow(clippy::too_many_arguments)] // `start`'s, and the deadlines
     pub(crate) async fn start_with(
         program: &Path,
         codex_home: &Path,
@@ -322,6 +333,7 @@ impl CodexBrain {
         camera: Option<Camera>,
         gestures: Option<Gestures>,
         surfaces: Option<Surfaces>,
+        hang_up: bool,
         deadlines: Deadlines,
     ) -> Result<CodexBrain, RpcError> {
         if !program.is_file() {
@@ -349,7 +361,7 @@ impl CodexBrain {
             launch,
             child: Arc::clone(&child),
             forward,
-            tools: Tools { camera, gestures, surfaces, answers, generation: 0 },
+            tools: Tools { camera, gestures, surfaces, hang_up, answers, generation: 0 },
             cancel: cancel.clone(),
             thread: None,
             cwd: user_home(),
@@ -441,6 +453,8 @@ struct Tools {
     camera: Option<Camera>,
     gestures: Option<Gestures>,
     surfaces: Option<Surfaces>,
+    /// The `end_call` tool: the droid has a voice.
+    hang_up: bool,
     answers: mpsc::UnboundedSender<Answer>,
     /// Which Codex this is: bumped by each restart.
     generation: u64,
@@ -503,6 +517,30 @@ fn gesture_answer(shown: Result<crate::gestures::Gesture, RpcError>) -> Value {
             json!({"contentItems": [{"type": "inputText", "text": text}], "success": false})
         }
     }
+}
+
+/// The `end_call` tool's name.
+pub const END_CALL_TOOL: &str = "end_call";
+
+/// The `end_call` tool as `thread/start`'s `dynamicTools` declares it.
+fn end_call_tool() -> Value {
+    json!({
+        "name": END_CALL_TOOL,
+        "description": "Hang up the voice call. Use it when the person says goodbye or asks you to stop, end the call or hang up; \
+            say a short goodbye first. The call ends once your goodbye has played. Only for a voice call, not a text request.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
+    })
+}
+
+/// The `end_call` tool's answer: in a call (`in_call`), that it is ending;
+/// in a text turn, that there is no call to hang up.
+fn end_call_answer(in_call: bool) -> Value {
+    let (text, success) = if in_call {
+        ("The call is ending: it hangs up as soon as your goodbye has played. Say nothing more.", true)
+    } else {
+        ("There is no voice call to hang up: this is a text request. Just answer it.", false)
+    };
+    json!({"contentItems": [{"type": "inputText", "text": text}], "success": success})
 }
 
 /// The surface tools' names: each takes the `generative-ui` message's body.
@@ -779,6 +817,9 @@ impl Owner {
         if let Some(gestures) = &self.tools.gestures {
             dynamic_tools.push(gesture_tool(gestures));
         }
+        if self.tools.hang_up {
+            dynamic_tools.push(end_call_tool());
+        }
         let params = ThreadParams { base: ThreadStart::ephemeral().in_dir(&self.cwd), dynamic_tools };
         let id = self.io.begin_request(METHOD, &params).map_err(|e| rpc_error(METHOD, e))?;
         let Ok(reply) = tokio::time::timeout(self.launch.deadlines.thread_start, self.io.wait_reply_detailed(&id)).await else {
@@ -819,7 +860,8 @@ impl Owner {
         } else {
             RealtimeStart::new(thread, offer)
         };
-        let params = call_params(&start, voice, speaker, self.tools.camera.is_some(), self.tools.gestures.is_some());
+        let tools = (self.tools.camera.is_some(), self.tools.gestures.is_some(), self.tools.hang_up);
+        let params = call_params(&start, voice, speaker, tools);
         let forward = self.forward.clone();
         let tools = &self.tools;
         let within = self.launch.deadlines.request;
@@ -848,17 +890,27 @@ can: it has a gesture tool that plays wave, nod, shake_head, thumbs_up, happy, s
 user asks you to wave, nod, shake your head, give a thumbs up or make any other gesture or face, delegate the request to the \
 backend at once; saying hello is not waving. Then say a few words, and never say you cannot move.";
 
+/// What GPT-Live is told when the brain has the `end_call` tool. GPT-Live
+/// cannot hang up and, untold, says goodbye and stays on the line.
+pub const LIVE_HANG_UP_RULE: &str = "You cannot end this call yourself, but the backend can: it has an end_call tool that hangs \
+up. Whenever the user says goodbye or that they are done, or asks you to stop, end the call or hang up, delegate \"hang up the \
+call\" to the backend at once, in that same response, and say only a short goodbye. Saying goodbye does not hang up; only \
+delegating does. The call ends once your goodbye has played; never say that you cannot hang up.";
+
 /// `thread/realtime/start`'s params. On GPT-Live, `speaker` names the
 /// voice (`RealtimeStart` has no setter for it on `v3` yet; portos-rs
 /// should get one), and the call starts with GPT-Live's rules as
 /// developer items: [`LIVE_GESTURE_RULE`] with the `gesture` tool,
-/// [`LIVE_CAMERA_RULE`] with the camera. Told as the call starts, they are
+/// [`LIVE_CAMERA_RULE`] with the camera, [`LIVE_HANG_UP_RULE`] with the
+/// `end_call` tool. `tools` says which the brain has: (camera, gesture,
+/// `end_call`). Told as the call starts, they are
 /// instructions; appended once it is up, GPT-Live may answer them aloud.
 /// With the camera, the brain's messages also reach GPT-Live as quiet
 /// commentary, so it does not voice a progress note as if it were the
 /// answer; the brain's final answer still comes back as the hand-off's
 /// result.
-fn call_params(start: &RealtimeStart<'_>, voice: Voice, speaker: Option<&str>, camera: bool, gestures: bool) -> Value {
+fn call_params(start: &RealtimeStart<'_>, voice: Voice, speaker: Option<&str>, tools: (bool, bool, bool)) -> Value {
+    let (camera, gestures, hang_up) = tools;
     let mut params = serde_json::to_value(start).unwrap_or_default();
     if voice != Voice::Live {
         return params;
@@ -866,7 +918,7 @@ fn call_params(start: &RealtimeStart<'_>, voice: Voice, speaker: Option<&str>, c
     if let Some(speaker) = speaker {
         params["voice"] = json!(speaker);
     }
-    let rules: Vec<Value> = [(gestures, LIVE_GESTURE_RULE), (camera, LIVE_CAMERA_RULE)]
+    let rules: Vec<Value> = [(gestures, LIVE_GESTURE_RULE), (camera, LIVE_CAMERA_RULE), (hang_up, LIVE_HANG_UP_RULE)]
         .into_iter()
         .filter(|(on, _)| *on)
         .map(|(_, text)| json!({"role": "developer", "text": text}))
@@ -963,6 +1015,20 @@ fn aside(forward: &mpsc::UnboundedSender<BrainEvent>, tools: &Tools, wait: bool,
             Err(e) => eprintln!("agent: gesture tool: {}", e.message),
         }
         let _ = io.respond(id, &gesture_answer(shown));
+        return;
+    }
+    if let Message::Request { id, method, params } = &message
+        && method == "item/tool/call"
+        && params.get("tool").and_then(Value::as_str) == Some(END_CALL_TOOL)
+        && tools.hang_up
+    {
+        // A call's turn: the droid hangs up once its goodbye has played.
+        // A text turn has no call to hang up.
+        eprintln!("codex note: end_call tool{}", if wait { "" } else { " in a text turn" });
+        if wait {
+            let _ = forward.send(BrainEvent::HangUp);
+        }
+        let _ = io.respond(id, &end_call_answer(wait));
         return;
     }
     if let Message::Request { id, method, params } = &message

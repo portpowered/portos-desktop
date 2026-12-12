@@ -267,6 +267,7 @@ async fn events_stream_latest_frame() {
         camera: false,
         camera_stills: false,
         wake_word: false,
+        sounds: true,
         session: None,
         say: None,
         show: None,
@@ -277,6 +278,7 @@ async fn events_stream_latest_frame() {
     assert_eq!(first["caption"], "Sign in\nplease");
     assert_eq!(first["caption_spoken"], false);
     assert_eq!(first["login"]["code"], "AB-12");
+    assert_eq!(first["sounds"], true);
 
     server.publish(Frame { state: "listening".into(), voice: true, camera: true, session: Some("s1".into()), ..Frame::default() });
     let next = events.frame().await;
@@ -319,6 +321,10 @@ async fn wake_speaking_ended_are_forwarded() {
 
     assert_eq!(request(&server, "POST", "/v1/ended", b"").await.status, 204);
     assert!(matches!(next_request(&mut rx).await, AvatarRequest::Ended));
+    // End call: the user hung up.
+    assert_eq!(request(&server, "POST", "/v1/ended", b"hang-up").await.status, 204);
+    assert!(matches!(next_request(&mut rx).await, AvatarRequest::HangUp));
+    assert_eq!(request(&server, "POST", "/v1/ended", b"later").await.status, 400);
 
     assert_eq!(get(&server, "/v1/wake").await.status, 405);
     assert!(rx.try_recv().is_err());

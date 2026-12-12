@@ -25,6 +25,10 @@ body {
   --droid-muted: #a1a1aa;
   --droid-accent: var(--portos-brand-gold, #ffda36);
   --droid-hairline: #2e2e33;
+  /* The call button at the bottom, and the room the bubble and the
+     subtitles leave for it. */
+  --droid-call-size: 48px;
+  --droid-call-space: calc(var(--droid-call-size) + var(--space-2, 8px));
 }
 
 #stage {
@@ -292,7 +296,7 @@ body[data-gesture="thinking"] .eyes {
   position: fixed;
   left: var(--space-4, 16px);
   right: var(--space-4, 16px);
-  bottom: var(--space-4, 16px);
+  bottom: calc(var(--space-4, 16px) + var(--droid-call-space));
   max-height: 30vh;
   overflow: hidden;
   padding: var(--space-3, 12px) var(--space-5, 20px);
@@ -389,13 +393,78 @@ body.login #status {
   display: none;
 }
 
+/* ---- Call button ---------------------------------------------------------- */
+
+/* Talk (green, a handset) while the droid sleeps; End call (red, the
+   handset down) from the click until the call is over. A real button:
+   outside the drag strip, with a focus ring for the keyboard. Hidden while
+   signing in or setting up. */
+#call {
+  position: fixed;
+  left: 50%;
+  bottom: var(--space-4, 16px);
+  z-index: 3;
+  box-sizing: border-box;
+  width: var(--droid-call-size);
+  height: var(--droid-call-size);
+  margin-left: calc(var(--droid-call-size) / -2);
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 1px solid rgb(250 250 250 / 0.16);
+  border-radius: var(--radius-pill, 999px);
+  background: var(--color-success-default, #16a34a);
+  color: #fff;
+  box-shadow: var(--shadow-floating);
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+  transition: background-color 150ms ease, transform 150ms ease;
+}
+
+#call svg {
+  width: 22px;
+  height: 22px;
+  fill: currentColor;
+  transition: transform 200ms ease;
+}
+
+#call:hover {
+  background: var(--color-success-emphasis, #15803d);
+}
+
+#call:active {
+  transform: scale(0.94);
+}
+
+#call:focus-visible {
+  outline: 2px solid var(--droid-accent);
+  outline-offset: 3px;
+}
+
+#call[data-mode="end"] {
+  background: var(--color-destructive-default, #dc2626);
+}
+
+#call[data-mode="end"]:hover {
+  background: var(--color-destructive-emphasis, #b91c1c);
+}
+
+#call[data-mode="end"] svg {
+  transform: rotate(135deg);
+}
+
+#call[hidden],
+body.login #call {
+  display: none;
+}
+
 @keyframes droid-status-pulse {
   from { opacity: 0.25; }
   to { opacity: 0.9; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  #status, #status[data-kind="busy"]::before, body.asleep .eye {
+  #status, #status[data-kind="busy"]::before, body.asleep .eye, #call, #call svg {
     transition: none;
     animation: none;
   }

@@ -118,6 +118,9 @@ pub struct Frame {
     /// A wake word listens: the idle page says "Waiting" rather than
     /// "Sleeping".
     pub wake_word: bool,
+    /// The page plays its short sounds (the `sounds` setting): as a click
+    /// wakes the droid, as the call connects, as it ends or fails.
+    pub sounds: bool,
     pub session: Option<String>,
     /// A reply to say now: the page brings the window forward and, when
     /// `aloud`, speaks it. Only in the frame that carries it.
@@ -153,6 +156,9 @@ pub enum AvatarRequest {
     Speaking(bool),
     /// `POST /v1/ended`: the page closed the call on its side.
     Ended,
+    /// `POST /v1/ended` with the body `hang-up`: the user pressed End call.
+    /// The session ends, whatever it is doing, as `end-session` ends it.
+    HangUp,
     /// `GET /v1/tray` (`action` none) and `POST /v1/tray`: the window
     /// menu's tray actions. Reply with what the menu can do now, or why the
     /// action did not happen.
@@ -931,7 +937,14 @@ async fn command(stream: &mut TcpStream, shared: &Shared, head: &mut Head) -> Do
             wake(stream, shared).await;
             return Done::Respond;
         }
-        "/v1/ended" => AvatarRequest::Ended,
+        "/v1/ended" => match body.trim_ascii() {
+            b"" => AvatarRequest::Ended,
+            b"hang-up" => AvatarRequest::HangUp,
+            _ => {
+                http::status(stream, 400).await;
+                return Done::Respond;
+            }
+        },
         "/v1/speaking" => match body.trim_ascii() {
             b"1" => AvatarRequest::Speaking(true),
             b"0" => AvatarRequest::Speaking(false),

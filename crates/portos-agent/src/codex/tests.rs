@@ -20,7 +20,9 @@ fn reason(e: &RpcError) -> Option<&str> {
 async fn start_without_codex_reports_error() {
     let home = tempfile::tempdir().unwrap();
     let (tx, _rx) = mpsc::channel(8);
-    let Err(e) = CodexBrain::start(&home.path().join("no-codex"), home.path(), tx, None, None, None).await else { panic!("started") };
+    let Err(e) = CodexBrain::start(&home.path().join("no-codex"), home.path(), tx, None, None, None, false).await else {
+        panic!("started")
+    };
     assert_eq!(e.code, error_codes::UNAVAILABLE);
     assert_eq!(reason(&e), Some("CODEX_NOT_FOUND"));
 }
@@ -29,7 +31,7 @@ async fn start_without_codex_reports_error() {
 async fn turn_returns_the_final_message() {
     let home = tempfile::tempdir().unwrap();
     let (tx, _rx) = mpsc::channel(8);
-    let brain = CodexBrain::start(&fake(), home.path(), tx, None, None, None).await.unwrap();
+    let brain = CodexBrain::start(&fake(), home.path(), tx, None, None, None, false).await.unwrap();
     assert!(brain.signed_in().await.unwrap());
     assert_eq!(brain.turn("hello there").await.unwrap(), "You said: hello there");
     assert_eq!(brain.turn("again").await.unwrap(), "You said: again");
@@ -43,7 +45,7 @@ async fn signed_out_codex_offers_a_device_code() {
     let home = tempfile::tempdir().unwrap();
     std::fs::write(home.path().join("fake-signed-out"), "").unwrap();
     let (tx, mut rx) = mpsc::channel(8);
-    let brain = CodexBrain::start(&fake(), home.path(), tx, None, None, None).await.unwrap();
+    let brain = CodexBrain::start(&fake(), home.path(), tx, None, None, None, false).await.unwrap();
     assert!(!brain.signed_in().await.unwrap());
     let login = brain.login().await.unwrap();
     assert_eq!(login, Login { url: "https://auth.example.test/device".into(), code: "FAKE-CODE".into() });
@@ -57,7 +59,7 @@ async fn signed_out_codex_offers_a_device_code() {
 async fn call_returns_the_sdp_answer_and_close_is_reported() {
     let home = tempfile::tempdir().unwrap();
     let (tx, mut rx) = mpsc::channel(8);
-    let brain = CodexBrain::start(&fake(), home.path(), tx, None, None, None).await.unwrap();
+    let brain = CodexBrain::start(&fake(), home.path(), tx, None, None, None, false).await.unwrap();
     assert_eq!(brain.call("v=0 offer", Voice::Live, None).await.unwrap(), "v=0 fake-answer");
     brain.end_call().await;
     let event = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.unwrap();
@@ -69,7 +71,7 @@ async fn call_returns_the_sdp_answer_and_close_is_reported() {
 async fn a_call_speaks_in_the_chosen_voice() {
     let home = tempfile::tempdir().unwrap();
     let (tx, _rx) = mpsc::channel(8);
-    let brain = CodexBrain::start(&fake(), home.path(), tx, None, None, None).await.unwrap();
+    let brain = CodexBrain::start(&fake(), home.path(), tx, None, None, None, false).await.unwrap();
     for (voice, speaker) in [
         (Voice::Live, None),
         (Voice::Live, Some("juniper")),
@@ -93,7 +95,7 @@ async fn the_stock_codex_says_the_realtime_voice_needs_the_patched_one() {
     let home = tempfile::tempdir().unwrap();
     std::fs::write(home.path().join("fake-stock"), "").unwrap();
     let (tx, _rx) = mpsc::channel(8);
-    let brain = CodexBrain::start(&fake(), home.path(), tx, None, None, None).await.unwrap();
+    let brain = CodexBrain::start(&fake(), home.path(), tx, None, None, None, false).await.unwrap();
     let e = brain.call("v=0 offer", Voice::Realtime, None).await.unwrap_err();
     assert_eq!((e.code, reason(&e)), (error_codes::UNAVAILABLE, Some(REALTIME_NEEDS_PATCHED_CODEX)));
     assert!(e.message.contains("voice = \"live\"") && e.message.contains("AVAS"), "{}", e.message);
@@ -120,7 +122,7 @@ async fn logged(home: &Path, line: &str) {
 async fn hanging_up_stops_a_running_turn() {
     let home = tempfile::tempdir().unwrap();
     let (tx, mut rx) = mpsc::channel(8);
-    let brain = std::sync::Arc::new(CodexBrain::start(&fake(), home.path(), tx, None, None, None).await.unwrap());
+    let brain = std::sync::Arc::new(CodexBrain::start(&fake(), home.path(), tx, None, None, None, false).await.unwrap());
     assert_eq!(brain.call("v=0 offer", Voice::Live, None).await.unwrap(), "v=0 fake-answer");
     let turn = tokio::spawn({
         let brain = brain.clone();
@@ -144,7 +146,7 @@ async fn hanging_up_stops_a_running_turn() {
 async fn stopped_codex_is_reported() {
     let home = tempfile::tempdir().unwrap();
     let (tx, mut rx) = mpsc::channel(8);
-    let brain = CodexBrain::start(&fake(), home.path(), tx, None, None, None).await.unwrap();
+    let brain = CodexBrain::start(&fake(), home.path(), tx, None, None, None, false).await.unwrap();
     brain.turn("first").await.unwrap();
     brain.stop().await;
     let event = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.unwrap();
@@ -181,7 +183,7 @@ async fn avatar() -> crate::avatar::AvatarServer {
 async fn the_camera_tool_comes_only_with_a_camera() {
     let home = tempfile::tempdir().unwrap();
     let (tx, _rx) = mpsc::channel(8);
-    let brain = CodexBrain::start(&fake(), home.path(), tx, None, None, None).await.unwrap();
+    let brain = CodexBrain::start(&fake(), home.path(), tx, None, None, None, false).await.unwrap();
     brain.turn("hi").await.unwrap();
     brain.stop().await;
     assert_eq!(lines(home.path(), "threads.log", 1).await, ["thread-1 tools: none"]);
@@ -189,7 +191,7 @@ async fn the_camera_tool_comes_only_with_a_camera() {
     let home = tempfile::tempdir().unwrap();
     let (tx, _rx) = mpsc::channel(8);
     let server = avatar().await;
-    let brain = CodexBrain::start(&fake(), home.path(), tx, Some(server.camera()), None, None).await.unwrap();
+    let brain = CodexBrain::start(&fake(), home.path(), tx, Some(server.camera()), None, None, false).await.unwrap();
     brain.turn("hi").await.unwrap();
     brain.stop().await;
     assert_eq!(lines(home.path(), "threads.log", 1).await, ["thread-1 tools: camera"]);
@@ -200,7 +202,7 @@ async fn the_camera_answers_a_call_and_not_a_text_turn() {
     let home = tempfile::tempdir().unwrap();
     let (tx, _rx) = mpsc::channel(8);
     let server = avatar().await;
-    let brain = CodexBrain::start(&fake(), home.path(), tx, Some(server.camera()), None, None).await.unwrap();
+    let brain = CodexBrain::start(&fake(), home.path(), tx, Some(server.camera()), None, None, false).await.unwrap();
     // A text turn holds Codex's IO until it ends: the tool says so at once.
     assert_eq!(brain.turn("look").await.unwrap(), "camera: NO_CAMERA");
     // In a call the page is asked; with no page open, the error is typed.
@@ -266,7 +268,7 @@ async fn the_gesture_tool_plays_on_the_page_from_a_text_turn() {
     let home = tempfile::tempdir().unwrap();
     let (tx, _rx) = mpsc::channel(8);
     let server = avatar().await;
-    let brain = CodexBrain::start(&fake(), home.path(), tx, Some(server.camera()), Some(server.gestures()), None).await.unwrap();
+    let brain = CodexBrain::start(&fake(), home.path(), tx, Some(server.camera()), Some(server.gestures()), None, false).await.unwrap();
     // No page open: the error is typed, and Codex goes on.
     assert_eq!(brain.turn("gesture nod").await.unwrap(), "gesture: NO_AVATAR_PAGE");
     let mut page = Page::open(&server).await;
@@ -288,6 +290,27 @@ async fn the_gesture_tool_plays_on_the_page_from_a_text_turn() {
             json!({"name": "nod", "success": true, "reason": null}),
         ]
     );
+}
+
+/// `end_call` comes with a voice; a text turn has no call to hang up, so
+/// it says so and nothing hangs up.
+#[tokio::test]
+async fn the_end_call_tool_in_a_text_turn_hangs_nothing_up() {
+    let home = tempfile::tempdir().unwrap();
+    let (tx, mut rx) = mpsc::channel(8);
+    let brain = CodexBrain::start(&fake(), home.path(), tx, None, None, None, true).await.unwrap();
+    assert_eq!(
+        brain.turn("end_call").await.unwrap(),
+        "end_call: There is no voice call to hang up: this is a text request. Just answer it."
+    );
+    brain.stop().await;
+    assert_eq!(lines(home.path(), "threads.log", 1).await, ["thread-1 tools: end_call"]);
+    let answer: Value = serde_json::from_str(&lines(home.path(), "end_call.jsonl", 1).await[0]).unwrap();
+    assert_eq!(answer["success"], false);
+    while let Ok(event) = rx.try_recv() {
+        assert_ne!(event, BrainEvent::HangUp);
+    }
+    assert_eq!(end_call_answer(true)["success"], true);
 }
 
 #[tokio::test]
@@ -326,21 +349,21 @@ fn the_camera_answer_carries_the_picture_or_the_typed_error() {
 fn a_live_call_starts_with_its_rules_and_quiet_commentary_with_the_camera() {
     let developer = |text: &str| json!({"role": "developer", "text": text});
     let start = RealtimeStart::new("t", "v=0 offer");
-    let live = call_params(&start, Voice::Live, Some("juniper"), true, true);
-    assert_eq!(live["initialItems"], json!([developer(LIVE_GESTURE_RULE), developer(LIVE_CAMERA_RULE)]));
+    let live = call_params(&start, Voice::Live, Some("juniper"), (true, true, true));
+    assert_eq!(live["initialItems"], json!([developer(LIVE_GESTURE_RULE), developer(LIVE_CAMERA_RULE), developer(LIVE_HANG_UP_RULE)]));
     assert_eq!(live["codexResponseHandoffMode"], "commentary");
     assert_eq!(live["voice"], "juniper", "the voice_name setting still names the voice");
     assert_eq!(live["threadId"], "t");
 
     // No camera: the gesture rule only, and GPT-Live voices the brain as before.
-    let blind = call_params(&start, Voice::Live, None, false, true);
+    let blind = call_params(&start, Voice::Live, None, (false, true, false));
     assert_eq!(blind["initialItems"], json!([developer(LIVE_GESTURE_RULE)]));
     assert!(blind.get("codexResponseHandoffMode").is_none() && blind.get("voice").is_none());
-    let bare = call_params(&start, Voice::Live, None, false, false);
+    let bare = call_params(&start, Voice::Live, None, (false, false, false));
     assert!(bare.get("initialItems").is_none());
 
     let realtime = RealtimeStart::realtime("t", "v=0 offer", "gpt-realtime-2.1", "marin", "low");
-    let realtime = call_params(&realtime, Voice::Realtime, Some("juniper"), true, true);
+    let realtime = call_params(&realtime, Voice::Realtime, Some("juniper"), (true, true, true));
     assert!(realtime.get("initialItems").is_none() && realtime.get("codexResponseHandoffMode").is_none(), "{realtime}");
     assert_eq!(realtime["voice"], "marin");
 }
@@ -376,7 +399,7 @@ async fn the_surface_tools_draw_in_any_turn() {
     let home = tempfile::tempdir().unwrap();
     let (tx, _rx) = mpsc::channel(8);
     let surfaces = Surfaces::new();
-    let brain = CodexBrain::start(&fake(), home.path(), tx, None, None, Some(surfaces.clone())).await.unwrap();
+    let brain = CodexBrain::start(&fake(), home.path(), tx, None, None, Some(surfaces.clone()), false).await.unwrap();
     // A text turn holds the IO, and the tool still answers at once.
     assert_eq!(brain.turn("show me the kitchen").await.unwrap(), "surface: Shown, sequence 1.");
     let shown = surfaces.get(&Value::Null).unwrap();
@@ -455,7 +478,7 @@ async fn a_codex_that_does_not_answer_thread_start_is_restarted_and_the_call_sta
     let home = tempfile::tempdir().unwrap();
     std::fs::write(home.path().join("fake-hang-thread-start"), "1").unwrap();
     let (tx, mut rx) = mpsc::channel(8);
-    let brain = CodexBrain::start_with(&fake(), home.path(), tx, None, None, None, quick()).await.unwrap();
+    let brain = CodexBrain::start_with(&fake(), home.path(), tx, None, None, None, false, quick()).await.unwrap();
     assert!(brain.signed_in().await.unwrap());
     assert_eq!(brain.call("v=0 offer", Voice::Live, None).await.unwrap(), "v=0 fake-answer");
 
@@ -482,7 +505,7 @@ async fn a_codex_that_hangs_again_fails_the_call_with_the_typed_error() {
     let home = tempfile::tempdir().unwrap();
     std::fs::write(home.path().join("fake-hang-thread-start"), "2").unwrap();
     let (tx, _rx) = mpsc::channel(8);
-    let brain = CodexBrain::start_with(&fake(), home.path(), tx, None, None, None, quick()).await.unwrap();
+    let brain = CodexBrain::start_with(&fake(), home.path(), tx, None, None, None, false, quick()).await.unwrap();
     let e = brain.call("v=0 offer", Voice::Live, None).await.unwrap_err();
     assert_eq!((e.code, reason(&e)), (error_codes::TIMEOUT, Some(CODEX_TIMEOUT)));
     assert!(e.message.contains("thread/start"), "{}", e.message);

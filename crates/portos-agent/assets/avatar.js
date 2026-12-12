@@ -15,6 +15,11 @@
 // /v1/emotes/<name>), or the eyes play a CSS animation of it.
 // `body[data-gesture]` names the gesture playing, and `data-gestures`
 // counts those played (for tests and the curious).
+// The call button under the character says Talk (a click on it wakes the
+// droid, as a click on the character does) or End call (the page hangs up
+// and the worker ends the session, also while the call still connects).
+// Short, quiet sounds, made here with Web Audio, say when a click wakes
+// the droid, when the call connects and when it ends or fails.
 // Plain ES2020, no build step.
 "use strict";
 (() => {
@@ -35,6 +40,7 @@
   const voice = document.getElementById("voice");
   const subtitle = document.getElementById("subtitle");
   const captions = window.DroidCaptions.create();
+  const callButton = document.getElementById("call");
 
   // Our states as Echo's pack state names (packs/player.ts stateName; the VRM
   // runtime maps them to poses in vrm/pose.ts). "setup" is Echo's link-code
@@ -257,10 +263,24 @@
 
   // A click wakes the droid. One it cannot take says why (409, with the
   // reason); a worker that does not answer says so too.
-  stage.addEventListener("click", async () => {
+  stage.addEventListener("click", () => wake());
+
+  // The call button: Talk wakes the droid, as a click on it does; End call
+  // hangs up. A real button outside the window's drag strip: its name says
+  // which, and Enter and Space press it.
+  callButton.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (callButton.dataset.mode === "end") hangUp();
+    else wake();
+  });
+
+  async function wake() {
     clearHold();
     refused = null;
+    hungUp = null;
+    stopHangUpPending();
     stopConnecting();
+    earcon("wake");
     if (!current) connecting = setTimeout(() => ((connecting = 0), renderStatus()), CONNECT_WAIT_MS);
     renderStatus();
     maybeCall();
@@ -275,9 +295,34 @@
     if (why) {
       console.warn("droid: wake refused:", why);
       stopConnecting();
+      stopHangUpPending();
       fail(why, current);
     }
-  });
+  }
+
+  // End call: the page closes its side of the call (or stops connecting)
+  // and the worker ends the session, whatever it is doing, as `end-session`
+  // does. A click still waiting for its session gets that session hung up
+  // as soon as it arrives.
+  const HANG_UP_PENDING_MS = 5000;
+  let hungUp = null; // the session the user hung up, until the worker ends it
+  let hangUpPending = 0; // a timer: the session a click waits for is hung up
+
+  function stopHangUpPending() {
+    clearTimeout(hangUpPending);
+    hangUpPending = 0;
+  }
+
+  function hangUp() {
+    stopConnecting();
+    stopHangUpPending();
+    if (current) hungUp = current;
+    else hangUpPending = setTimeout(() => (hangUpPending = 0), HANG_UP_PENDING_MS);
+    earcon("end");
+    holdStatus("Call ended", "ended", current, ENDED_MS);
+    if (call) endCall(call, "hang-up");
+    else post("/v1/ended", "hang-up", "text/plain");
+  }
 
   // ---- Call status -----------------------------------------------------------
 
@@ -323,6 +368,7 @@
   }
 
   function fail(why, session) {
+    earcon("fail");
     holdStatus(why, "failed", session, FAILED_MS);
   }
 
@@ -332,6 +378,7 @@
   }
 
   function liveStatus() {
+    if (current && current === hungUp) return ["Call ended", "ended"];
     if (!current) return connecting ? ["Connecting…", "busy"] : idleStatus();
     if (state === "thinking") return ["Thinking", "live"];
     if (state === "speaking") return ["Speaking", "live"];
@@ -357,6 +404,22 @@
       }, 300);
     }
     status.classList.toggle("shown", !!text);
+    renderCallButton();
+  }
+
+  // Talk while the droid sleeps; End call from the click until the session
+  // is over (connecting, in the call, thinking or speaking). Not while
+  // signing in or setting up: there is nothing to call yet.
+  function renderCallButton() {
+    const end = !!((current && current !== hungUp) || connecting || call);
+    const mode = end ? "end" : "talk";
+    if (callButton.dataset.mode !== mode) {
+      const name = end ? "End call" : "Talk";
+      callButton.dataset.mode = mode;
+      callButton.setAttribute("aria-label", name);
+      callButton.title = name;
+    }
+    callButton.hidden = state === "setup";
   }
 
   // ---- Caption and sign-in -------------------------------------------------
@@ -545,8 +608,9 @@
       c.pc = pc;
       pc.ontrack = (e) => hear(c, e.streams[0] || new MediaStream([e.track]));
       pc.onconnectionstatechange = () => {
-        if (pc.connectionState === "connected" && !c.closed) {
+        if (pc.connectionState === "connected" && !c.closed && !c.up) {
           c.up = true;
+          earcon("connect");
           renderStatus();
         }
         if (pc.connectionState === "failed" || pc.connectionState === "closed") {
@@ -600,8 +664,9 @@
     return err && err.message ? err.message : String(err);
   }
 
-  // Close a call. `report` tells the worker the call ended on our side; a
-  // call the worker ended (idle, no session) is closed silently.
+  // Close a call. `report` tells the worker the call ended on our side
+  // ("hang-up": the user pressed End call, so the session ends too); a call
+  // the worker ended (idle, no session) is closed silently.
   function endCall(c, report) {
     if (!c || c.closed) return;
     c.closed = true;
@@ -624,7 +689,8 @@
     captions.ended();
     renderSubtitle();
     renderCaption();
-    if (report) post("/v1/ended");
+    renderStatus();
+    if (report) post("/v1/ended", report === "hang-up" ? report : "", "text/plain");
   }
 
   // Whether the droid is audible, to the worker (its "speaking" state).
@@ -636,6 +702,7 @@
     c.speaking = on;
     c.since = 0;
     clearInterval(c.again);
+    if (on) duckChime();
     if (on) c.again = setInterval(() => post("/v1/speaking", "1", "text/plain"), SPEAKING_AGAIN_MS);
     post("/v1/speaking", on ? "1" : "0", "text/plain");
   }
@@ -968,6 +1035,120 @@
     }
   }
 
+  // ---- Sounds ------------------------------------------------------------------
+
+  // Echo's earcons, made here with Web Audio (no audio files), as quiet as
+  // Echo's (a peak of 983/32767, about -30 dBFS): a rising two-tone (750
+  // then 1000 Hz, 80 ms each) as a click wakes the droid, Echo's D major
+  // chime as the call connects, the two-tone falling as the call ends, and
+  // lower when it fails. The chime fades out at once when the droid starts
+  // speaking. They play on this computer only, never into the call. Each
+  // is announced as a `droid-earcon` event (`detail.kind`, and `played`:
+  // false with the `sounds` setting off), for tests.
+  const EARCON_PEAK = 983 / 32767;
+  const EARCON_TONE_S = 0.08;
+  const EARCON_FADE_S = 0.01;
+  const EARCON_TONES = { wake: [750, 1000], end: [1000, 750], fail: [500, 375] };
+  // Echo's connect chime: 20 ms frames, and the MIDI notes they play.
+  const CHIME = [
+    [9, [62]],
+    [6, [69]],
+    [12, [66, 74]],
+    [8, [73]],
+    [13, [69, 78]],
+    [46, [62, 69, 74, 78]],
+  ];
+  let sounds = true; // the `sounds` setting, from the worker's frame
+  let earcons = null; // {ctx, buffers, rest}
+  let chimePlaying = null; // {gain, source}: faded out when the droid speaks
+
+  // Two tones, each with 10 ms raised-cosine fades.
+  function tonesBuffer(ctx, freqs) {
+    const rate = ctx.sampleRate;
+    const tone = Math.round(rate * EARCON_TONE_S);
+    const fade = Math.round(rate * EARCON_FADE_S);
+    const buffer = ctx.createBuffer(1, tone * freqs.length, rate);
+    const data = buffer.getChannelData(0);
+    freqs.forEach((hz, k) => {
+      for (let i = 0; i < tone; i++) {
+        const edge = Math.min(i, tone - 1 - i, fade);
+        const env = (1 - Math.cos((Math.PI * edge) / fade)) / 2;
+        data[k * tone + i] = EARCON_PEAK * env * Math.sin((2 * Math.PI * hz * i) / rate);
+      }
+    });
+    return buffer;
+  }
+
+  // Each step's notes share the peak; 0.88 sin(p) - 0.12 sin(3p) each, with
+  // a 10 ms attack and a 50 ms release.
+  function chimeBuffer(ctx) {
+    const rate = ctx.sampleRate;
+    const frame = rate * 0.02;
+    const total = CHIME.reduce((n, [frames]) => n + Math.round(frames * frame), 0);
+    const buffer = ctx.createBuffer(1, total, rate);
+    const data = buffer.getChannelData(0);
+    const attack = rate * 0.01;
+    const release = rate * 0.05;
+    let at = 0;
+    for (const [frames, notes] of CHIME) {
+      const length = Math.round(frames * frame);
+      const hz = notes.map((n) => 440 * Math.pow(2, (n - 69) / 12));
+      const gain = EARCON_PEAK / notes.length;
+      for (let i = 0; i < length; i++) {
+        const edge = Math.min(Math.min(i, attack) / attack, Math.min(length - 1 - i, release) / release);
+        const env = (1 - Math.cos(Math.PI * edge)) / 2;
+        const t = (2 * Math.PI * i) / rate;
+        let sum = 0;
+        for (const f of hz) sum += 0.88 * Math.sin(t * f) - 0.12 * Math.sin(3 * t * f);
+        data[at + i] = gain * env * sum;
+      }
+      at += length;
+    }
+    return buffer;
+  }
+
+  function earcon(kind) {
+    window.dispatchEvent(new CustomEvent("droid-earcon", { detail: { kind, played: sounds } }));
+    if (!sounds) return;
+    try {
+      if (!earcons) {
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        earcons = { ctx: new Ctx(), buffers: {}, rest: 0 };
+      }
+      const { ctx, buffers } = earcons;
+      ctx.resume().catch(() => undefined);
+      if (!buffers[kind]) buffers[kind] = kind === "connect" ? chimeBuffer(ctx) : tonesBuffer(ctx, EARCON_TONES[kind]);
+      const source = ctx.createBufferSource();
+      source.buffer = buffers[kind];
+      const gain = ctx.createGain();
+      source.connect(gain).connect(ctx.destination);
+      source.start();
+      if (kind === "connect") chimePlaying = { gain, source };
+      source.onended = () => {
+        if (chimePlaying && chimePlaying.source === source) chimePlaying = null;
+      };
+      // Quiet between sounds: the audio device is let go.
+      clearTimeout(earcons.rest);
+      earcons.rest = setTimeout(() => ctx.suspend().catch(() => undefined), source.buffer.duration * 1000 + 1000);
+    } catch (err) {
+      console.warn("droid: no sound:", err);
+    }
+  }
+
+  // The droid's first words do not wait for the chime: it fades out.
+  function duckChime() {
+    if (!chimePlaying || !earcons) return;
+    const { gain, source } = chimePlaying;
+    chimePlaying = null;
+    const now = earcons.ctx.currentTime;
+    try {
+      gain.gain.setTargetAtTime(0, now, 0.03);
+      source.stop(now + 0.2);
+    } catch {
+      /* already stopped */
+    }
+  }
+
   // ---- Events from the worker ----------------------------------------------
 
   function apply(frame) {
@@ -980,18 +1161,27 @@
     captionSpoken = frame.caption_spoken === true;
     renderCaption();
     renderLogin(frame.login);
+    sounds = frame.sounds !== false;
     const session = frame.session || null;
+    // The session a click was waiting for when the user hung up: end it too.
+    if (session && session !== current && hangUpPending) {
+      stopHangUpPending();
+      hungUp = session;
+      post("/v1/ended", "hang-up", "text/plain");
+    }
     // The worker ended the session (or moved to another): close quietly.
     if (call && (frame.state === "idle" || !session || session !== call.session)) endCall(call, false);
     // A session that ended: briefly say so, unless it failed (that stays).
     if (current && current !== session && !(hold && hold.kind === "failed" && hold.session === current)) {
+      // The user's End call already sounded.
+      if (current !== hungUp) earcon("end");
       holdStatus("Call ended", "ended", current, ENDED_MS);
     }
     if (session) stopConnecting();
     current = session;
     voiceOn = frame.voice === true;
     wakeWord = frame.wake_word === true;
-    if (!session) refused = null;
+    if (!session) refused = hungUp = null;
     maybeCall();
     renderStatus();
   }
@@ -999,7 +1189,7 @@
   // A call for the session, when it listens and has none (and its last
   // call did not fail; a click lets it try again).
   function maybeCall() {
-    if (voiceOn && state === "listening" && current && !call && refused !== current) startCall(current);
+    if (voiceOn && state === "listening" && current && !call && refused !== current && hungUp !== current) startCall(current);
   }
 
   let backoff = 1000;

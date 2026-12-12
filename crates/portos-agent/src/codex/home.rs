@@ -18,6 +18,8 @@ pub struct HomeSpec {
     pub name: String,
     /// The droid has the `camera` tool during voice calls (the `camera` setting).
     pub camera: bool,
+    /// The droid has a voice, and the `end_call` tool to hang up its calls.
+    pub voice: bool,
 }
 
 fn quoted(s: &str) -> String {
@@ -81,8 +83,16 @@ do what it asks, and say the result out loud.\n",
         name = spec.name,
     ) + GESTURES
         + SURFACES
+        + if spec.voice { HANG_UP } else { "" }
         + if spec.camera { CAMERA } else { "" }
 }
+
+/// What the droid is told about its `end_call` tool.
+const HANG_UP: &str = "
+## Hanging up
+
+When the person says goodbye during a voice call, or asks you to stop, end the call or hang up, say a short goodbye and call your `end_call` tool: the call ends once your goodbye has played. Do not hang up for any other reason. A text request has no call to hang up.
+";
 
 /// What the droid is told about its `gesture` tool.
 const GESTURES: &str = "
@@ -135,6 +145,7 @@ mod tests {
             unattended,
             name: "Droid".into(),
             camera: false,
+            voice: true,
         }
     }
 
@@ -167,6 +178,8 @@ mod tests {
         assert!(md.contains("assistant-session/start-session"));
         assert!(md.starts_with("# You are Droid"));
         assert!(!md.contains("camera"));
+        assert!(md.contains("## Hanging up") && md.contains("`end_call`"));
+        assert!(!agents_md(&HomeSpec { voice: false, ..spec(true) }).contains("end_call"), "no voice, no call to hang up");
         assert!(md.contains("## Gestures") && md.contains("call `gesture` first"));
         assert!(md.contains("## Showing things in your window") && md.contains("`show_surface`"));
         assert!(md.contains("Screen action <name> on surface <id>"));

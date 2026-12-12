@@ -17,6 +17,8 @@
 //!   starts with "look" calls the client's `camera` tool and answers with
 //!   what came back. A turn whose text is "gesture <name>" calls the
 //!   client's `gesture` tool with that name and answers with what came back.
+//!   A turn whose text is `end_call` calls the client's `end_call` tool and
+//!   answers with what came back.
 //!   A turn whose text starts with "show" calls the client's `show_surface`
 //!   tool with a kitchen-light card ([`kitchen_card`]) and appends the answer
 //!   to `CODEX_HOME/surfaces.jsonl` as `{"success", "text"}`. A turn that
@@ -33,11 +35,15 @@
 //!   `{"success", "image": {"mime", "bytes", "jpeg"} | null, "reason"}`
 //!   (the failure's `data.reason`), never the picture itself. Each `gesture`
 //!   answer is appended to `CODEX_HOME/gesture.jsonl` as `{"name",
-//!   "success", "reason"}`.
+//!   "success", "reason"}`. Each `end_call` answer is appended to
+//!   `CODEX_HOME/end_call.jsonl` as `{"success", "text"}`.
 //! - With `CODEX_HOME/fake-gesture-in-call` (holding a gesture name), a
 //!   realtime start with a real offer also calls the `gesture` tool with
 //!   that name [`realtime::script::GESTURE_MS`] into the call's script
 //!   (see [`FakePeer::opened`]): while the droid is speaking.
+//! - With `CODEX_HOME/fake-end-call-in-call`, a realtime start with a real
+//!   offer also calls the `end_call` tool at the same moment, while the
+//!   droid is speaking, as the agent would when the user says goodbye.
 //! - With `CODEX_HOME/fake-transcript-in-call` (lines of `user: words` or
 //!   `assistant: words`), a realtime start with a real offer also passes
 //!   that transcript on, [`realtime::script::GESTURE_MS`] into the call's
@@ -243,13 +249,27 @@ fn call_camera(out: &mut impl Write, id: &str, thread: &Value, turn: &str) {
     );
 }
 
-/// Asks the client's `gesture` tool to show `name`, as request `id`.
-fn call_gesture(out: &mut impl Write, id: &str, thread: &Value, turn: &str, name: &str) {
+/// Calls the client's tool `tool` with `arguments`, as request `id`.
+fn call_tool(out: &mut impl Write, id: &str, thread: &Value, turn: &str, tool: &str, arguments: &Value) {
     send(
         out,
         &json!({"id": id, "method": "item/tool/call", "params": {"threadId": thread, "turnId": turn, "callId": format!("call-{id}"),
-            "tool": "gesture", "arguments": {"name": name}}}),
+            "tool": tool, "arguments": arguments}}),
     );
+}
+
+/// Asks the client's `gesture` tool to show `name`, as request `id`.
+fn call_gesture(out: &mut impl Write, id: &str, thread: &Value, turn: &str, name: &str) {
+    call_tool(out, id, thread, turn, "gesture", &json!({"name": name}));
+}
+
+/// Records an `end_call` answer in `end_call.jsonl` and says what came back.
+fn end_call_answered(home: &Path, msg: &Value) -> String {
+    let result = msg.get("result").cloned().unwrap_or(Value::Null);
+    let success = result.get("success").and_then(Value::as_bool).unwrap_or(false);
+    let text = result.pointer("/contentItems/0/text").and_then(Value::as_str).unwrap_or_default();
+    append(home, "end_call.jsonl", &json!({"success": success, "text": text}).to_string());
+    format!("end_call: {text}")
 }
 
 /// Records a `gesture` answer in `gesture.jsonl` and says what came back.
@@ -289,10 +309,16 @@ fn camera_answered(home: &Path, msg: &Value) -> String {
     }
 }
 
-/// Calls the `gesture` tool [`realtime::script::GESTURE_MS`] into the
-/// call's script, from its own thread (stdout is shared; each
+/// Calls the client's tool `tool` [`realtime::script::GESTURE_MS`] into
+/// the call's script, from its own thread (stdout is shared; each
 /// message is one locked write).
-fn gesture_in_call(opened: std::sync::Arc<std::sync::OnceLock<std::time::Instant>>, id: String, thread: Value, name: String) {
+fn tool_in_call(
+    opened: std::sync::Arc<std::sync::OnceLock<std::time::Instant>>,
+    id: String,
+    thread: Value,
+    tool: &'static str,
+    arguments: Value,
+) {
     std::thread::spawn(move || {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         let at = loop {
@@ -305,7 +331,7 @@ fn gesture_in_call(opened: std::sync::Arc<std::sync::OnceLock<std::time::Instant
             std::thread::sleep(std::time::Duration::from_millis(5));
         };
         std::thread::sleep(at.saturating_duration_since(std::time::Instant::now()));
-        call_gesture(&mut std::io::stdout(), &id, &thread, "turn-gesture", &name);
+        call_tool(&mut std::io::stdout(), &id, &thread, "turn-call", tool, &arguments);
     });
 }
 
@@ -350,7 +376,7 @@ fn drop_call(calls: Calls, this_call: u64, thread: Value, ms: u64) {
 
 /// Passes `lines` (`role: words`) on as the call's transcript,
 /// [`realtime::script::GESTURE_MS`] into the call's script, from its own
-/// thread, as [`gesture_in_call`] does.
+/// thread, as [`tool_in_call`] does.
 fn transcript_in_call(opened: std::sync::Arc<std::sync::OnceLock<std::time::Instant>>, thread: Value, lines: String) {
     std::thread::spawn(move || {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
@@ -427,6 +453,9 @@ fn main() {
     // `show_surface` calls waiting for the client: request id -> the "show"
     // turn to finish with the answer (thread, turn).
     let mut shows: HashMap<String, (Value, String)> = HashMap::new();
+    // `end_call` calls waiting for the client: request id -> the "end_call"
+    // turn to finish with the answer, if any.
+    let mut ends: HashMap<String, Option<(Value, String)>> = HashMap::new();
     let mut asked = 0u32;
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
@@ -439,6 +468,8 @@ fn main() {
                 Some((camera_answered(&home, &msg), turn))
             } else if let Some((name, turn)) = gestures.remove(id) {
                 Some((gesture_answered(&home, &name, &msg), turn))
+            } else if let Some(turn) = ends.remove(id) {
+                Some((end_call_answered(&home, &msg), turn))
             } else {
                 shows.remove(id).map(|turn| (surface_answered(&home, &msg), Some(turn)))
             }
@@ -527,6 +558,13 @@ fn main() {
                     gestures.insert(ask, (name.trim().to_owned(), Some((thread, turn))));
                     continue;
                 }
+                if text.trim() == "end_call" {
+                    asked += 1;
+                    let ask = format!("end-call-{asked}");
+                    call_tool(&mut out, &ask, &thread, &turn, "end_call", &json!({}));
+                    ends.insert(ask, Some((thread, turn)));
+                    continue;
+                }
                 if text.starts_with("show") {
                     asked += 1;
                     let ask = format!("surface-{asked}");
@@ -608,7 +646,14 @@ fn main() {
                     asked += 1;
                     let ask = format!("gesture-{asked}");
                     gestures.insert(ask.clone(), (name.trim().to_owned(), None));
-                    gesture_in_call(peer.opened(), ask, thread.clone(), name.trim().to_owned());
+                    tool_in_call(peer.opened(), ask, thread.clone(), "gesture", json!({"name": name.trim()}));
+                }
+                // Told goodbye: the agent hangs up, while the droid speaks.
+                if let Some(peer) = call.as_ref().filter(|_| home.join("fake-end-call-in-call").exists()) {
+                    asked += 1;
+                    let ask = format!("end-call-{asked}");
+                    ends.insert(ask.clone(), None);
+                    tool_in_call(peer.opened(), ask, thread.clone(), "end_call", json!({}));
                 }
                 if let (Some(peer), Ok(lines)) = (&call, std::fs::read_to_string(home.join("fake-transcript-in-call"))) {
                     transcript_in_call(peer.opened(), thread.clone(), lines);

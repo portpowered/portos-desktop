@@ -373,8 +373,11 @@ impl Actor {
         self.tray = Some(crate::tray::Tray::beside(&paths.portos, &paths.portos_home));
         let camera = self.settings.sees().then(|| self.avatar.camera());
         let (gestures, surfaces) = (Some(self.avatar.gestures()), Some(self.avatar.surfaces()));
+        // The droid can hang up a call only when it has a voice.
+        let hang_up = self.settings.voice != Voice::Off;
         tokio::spawn(async move {
-            let brain = CodexBrain::start_with(&paths.codex, &paths.codex_home, events_tx, camera, gestures, surfaces, deadlines).await;
+            let brain =
+                CodexBrain::start_with(&paths.codex, &paths.codex_home, events_tx, camera, gestures, surfaces, hang_up, deadlines).await;
             let _ = start.send(Done::Brain(brain.map(Box::new))).await;
         });
         let mut tick = tokio::time::interval(TICK);
@@ -455,6 +458,17 @@ impl Actor {
                 // The peer going away does not end Codex's side of the call.
                 self.end_call();
                 self.handle(Event::CallEnded);
+            }
+            // End call: the session ends whatever it is doing (a turn is
+            // interrupted), as `end-session` ends it.
+            AvatarRequest::HangUp => {
+                eprintln!("agent: the user hung up");
+                if let Some(id) = self.machine.session().map(str::to_owned) {
+                    self.handle(Event::EndSession(id));
+                } else {
+                    self.end_call();
+                    self.handle(Event::CallEnded);
+                }
             }
             AvatarRequest::Call { sdp, reply } => {
                 let refused = if self.brain.is_none() {
@@ -574,6 +588,12 @@ impl Actor {
                     self.signed_in_early = false;
                     self.ask_login(done);
                 }
+            }
+            // The brain called `end_call`: the session ends once the
+            // droid's goodbye has played (the machine's ticks).
+            BrainEvent::HangUp => {
+                eprintln!("agent: the droid hangs up");
+                self.handle(Event::HangUp);
             }
             BrainEvent::Exited(why) => {
                 self.brain = None;
@@ -748,6 +768,7 @@ impl Actor {
         self.frame.camera = self.settings.sees();
         self.frame.camera_stills = self.settings.stills();
         self.frame.wake_word = self.wake_loop.is_some();
+        self.frame.sounds = self.settings.sounds;
         self.avatar.publish(self.frame.clone());
         let _ = self.paused.send(self.machine.session().is_some() || !matches!(state, State::Idle | State::Error(_)));
         let status = Status {
@@ -854,6 +875,7 @@ impl AgentPlugin {
             unattended: settings.unattended,
             name: settings.name.clone(),
             camera: settings.sees(),
+            voice: settings.voice != Voice::Off,
         };
         if settings.camera && !settings.sees() {
             eprintln!("agent: the camera needs a voice call (voice = \"off\"); it stays off");
