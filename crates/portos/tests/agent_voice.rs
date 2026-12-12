@@ -13,8 +13,9 @@
 //! - The subtitles show the reply's lines in order, each when its words are
 //!   heard; the cut reply's later lines never show. On a long GPT-Live
 //!   reply whose words run ahead of its voice ([`live_long_script`], with a
-//!   stand-in for the voice's level), each line shows within 250 ms of its
-//!   first word being heard.
+//!   stand-in for the voice's level), each line after the first shows as
+//!   the page hears the voice go on after the pause before it, or, where
+//!   the page's frames heard no such pause, a second after its words.
 //! - When the server cuts the droid off, the page says at once that the
 //!   voice stopped and the worker leaves `speaking` before the next reply.
 //!   The user merely starting to speak (a false trigger) cuts nothing.
@@ -73,6 +74,12 @@ const SAY_MS_PER_CHAR: f64 = 67.0;
 /// How far GPT-Live's words run ahead of its voice, as captions.js takes
 /// it until it hears the voice (`LEAD_MS`).
 const LIVE_LEAD_MS: f64 = 250.0;
+/// How long after its words a GPT-Live line shows when no pause before it
+/// is heard, as captions.js shows it (`MAX_LEAD_MS`).
+const LIVE_MAX_LEAD_MS: f64 = 1000.0;
+/// How long the voice is quiet for the page to hear it go on after a
+/// pause, as avatar.js takes it (`VOICE_PAUSE_MS`).
+const VOICE_PAUSE_MS: f64 = 120.0;
 
 /// Added to the page before its own scripts: records what the tests check
 /// in `window.__probe`, with `performance.now()` times. When it reads the
@@ -1104,7 +1111,10 @@ fn live_the_camera_tool_without_a_camera() {
 /// word is heard. When each word is heard: `__heard` (time, text). Each
 /// text the page sets on the subtitle strip, with when the page last told
 /// its subtitles the voice became audible again (`audible`) if it was in
-/// the same task: `__sets` (time, text, that time or null).
+/// the same task: `__sets` (time, text, that time or null). Each read of
+/// the analyser that got a level other than the read before it (loud or
+/// quiet): `__levels` (its frame's time, as the page's analyser loop
+/// gets it, the time of the read, loud).
 const LIVE_VOICE: &str = r#"
 (() => {
   const PER_CHAR = __PER_CHAR__;
@@ -1129,10 +1139,20 @@ const LIVE_VOICE: &str = r#"
     });
     return dc;
   };
+  // The time of the frame being drawn, as requestAnimationFrame passes it.
+  let frame = null;
+  const raf = window.requestAnimationFrame;
+  window.requestAnimationFrame = function (f) {
+    return raf.call(window, (t) => { frame = t; return f(t); });
+  };
+  window.__levels = [];
   const read = AnalyserNode.prototype.getFloatTimeDomainData;
   AnalyserNode.prototype.getFloatTimeDomainData = function (data) {
     read.call(this, data);
     if (loud > 0) for (let i = 0; i < data.length; i++) data[i] = 0.3 * Math.sin(i * 0.2);
+    const levels = window.__levels;
+    const on = loud > 0;
+    if (!levels.length || levels[levels.length - 1][2] !== on) levels.push([frame, performance.now(), on]);
   };
   // The page's subtitles, as captions.js defines them: each `audible`,
   // remembered until the page's task is done.
@@ -1173,6 +1193,7 @@ const LIVE_VOICE: &str = r#"
   });
   window.__probe.heard = window.__heard;
   window.__probe.sets = window.__sets;
+  window.__probe.levels = window.__levels;
 })();
 "#;
 
@@ -1187,6 +1208,15 @@ const LIVE_VOICE: &str = r#"
 /// word was heard and before the next line's (on a quiet machine, within
 /// 20 ms of it). The first line, with no voice heard yet, shows by the
 /// default lead (50 ms before its voice here).
+///
+/// The page hears a pause only in the frames it reads its voice analyser
+/// on. A busy machine may read none in a pause, its frames and the
+/// stand-in's timers held up together (CI's macOS runner did, once in a
+/// while, on the shortest pause here, 250 ms): the page then shows the line a
+/// second after its words arrive, as captions.js does when it hears no
+/// pause. That is allowed only if the analyser, read as the page reads it,
+/// heard the voice go on after no pause of `VOICE_PAUSE_MS` from that
+/// line's first word until it showed.
 #[test]
 fn live_subtitles_keep_up_with_a_long_reply() {
     let test = "live_subtitles_keep_up_with_a_long_reply";
@@ -1202,10 +1232,11 @@ fn live_subtitles_keep_up_with_a_long_reply() {
     assert!(lines.len() >= 4, "lines {lines:?}");
     // Each line as it first showed (with its first words): when, and when
     // the page heard the voice go on, if it showed then.
+    let sets: Vec<(f64, &str, Option<f64>)> =
+        p["sets"].as_array().unwrap().iter().map(|s| (s[0].as_f64().unwrap(), s[1].as_str().unwrap(), s[2].as_f64())).collect();
     let mut starts: Vec<(f64, Option<f64>)> = Vec::new();
     let mut last = "";
-    for s in p["sets"].as_array().unwrap() {
-        let (at, text, voiced) = (s[0].as_f64().unwrap(), s[1].as_str().unwrap(), s[2].as_f64());
+    for &(at, text, voiced) in &sets {
         if text.is_empty() {
             continue;
         }
@@ -1229,11 +1260,63 @@ fn live_subtitles_keep_up_with_a_long_reply() {
     // words' arrival plus the lead to start with.
     let due = event_at(p, "output_transcript.added", 0) + LIVE_LEAD_MS;
     assert!(starts[0].0 >= due - 50.0, "the first line at {}, due at {due}", starts[0].0);
-    for (k, (line, late, voiced)) in timing.iter().enumerate().skip(1) {
-        let voiced = voiced
-            .unwrap_or_else(|| panic!("{line:?} showed {late:.0} ms from its first word heard, not as the voice went on: {timing:?}"));
-        assert!((firsts[k]..firsts[k + 1]).contains(&voiced), "{line:?} showed on the voice of another line: {timing:?}");
+    // When the page's analyser heard the voice go on after a pause.
+    let levels: Vec<(f64, f64, bool)> = p["levels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| (l[0].as_f64().unwrap_or(f64::NAN), l[1].as_f64().unwrap(), l[2].as_bool().unwrap()))
+        .collect();
+    let onsets = voice_onsets(&levels);
+    assert!(!onsets.is_empty(), "the page's analyser never heard the voice: {levels:?}");
+    let mut word = 0;
+    for (k, (line, late, voiced)) in timing.iter().enumerate() {
+        let first = word;
+        word += line.split(' ').count();
+        if k == 0 {
+            continue;
+        }
+        if let Some(voiced) = voiced {
+            assert!((firsts[k]..firsts[k + 1]).contains(voiced), "{line:?} showed on the voice of another line: {timing:?}");
+            continue;
+        }
+        // Shown a second after its words, with no pause heard before it:
+        // none from when its first word was heard and the line before it
+        // showed whole (the page's next line was this one) until it showed.
+        let shown = starts[k].0;
+        let whole = sets.iter().find(|s| s.1 == lines[k - 1]).map_or(f64::INFINITY, |s| s.0);
+        if let Some(o) = onsets.iter().find(|o| (firsts[k].max(whole)..shown).contains(*o)) {
+            panic!(
+                "{line:?} showed {late:.0} ms from its first word heard, not as the voice went on ({:.0} ms from it): {timing:?}; the analyser's levels: {levels:?}",
+                o - firsts[k]
+            );
+        }
+        // Once the voice was heard at all; before, by the lead.
+        let arrived = event_at(p, "output_transcript.added", first);
+        let after = if onsets[0] < arrived { LIVE_MAX_LEAD_MS } else { LIVE_LEAD_MS };
+        assert!(shown >= arrived + after, "{line:?} showed {:.0} ms after its words, with no pause heard: {timing:?}", shown - arrived);
+        eprintln!("{line:?}: the page heard no pause before it (a slow frame); shown {:.0} ms after its words", shown - arrived);
     }
+}
+
+/// When the page's voice analyser, read each frame as `levels` tells
+/// (`__levels` of [`LIVE_VOICE`]), heard the voice go on after a pause of
+/// `VOICE_PAUSE_MS` or more by its frames' times, as avatar.js tells its
+/// subtitles (`audible`): the times of those reads.
+fn voice_onsets(levels: &[(f64, f64, bool)]) -> Vec<f64> {
+    let mut quiet_since = Some(f64::NEG_INFINITY);
+    let mut onsets = Vec::new();
+    for &(frame, at, loud) in levels {
+        if loud {
+            if quiet_since.is_some_and(|q| frame - q >= VOICE_PAUSE_MS) {
+                onsets.push(at);
+            }
+            quiet_since = None;
+        } else {
+            quiet_since.get_or_insert(frame);
+        }
+    }
+    onsets
 }
 
 /// The width and height in a JPEG's first start-of-frame segment.
