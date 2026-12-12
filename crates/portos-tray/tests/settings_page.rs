@@ -270,15 +270,20 @@ fn the_settings_window_shows_refuses_and_saves_the_droids_settings() {
     assert!(config.get("live_instructions").is_none() && config.get("model").is_none(), "{config:?}");
     assert_eq!(config["codex_instructions"], "Never shut down the computer.");
 
-    // Choose agent… opens the agents picker; Cancel closes the window.
+    // Choose agent… opens the agents picker; Cancel closes the window. The
+    // page posts each on its own request, so either may reach the tray first.
     eval(&mut page, "document.getElementById('choose-agent').click()");
     eval(&mut page, "document.getElementById('cancel').click()");
     let deadline = Instant::now() + Duration::from_secs(10);
-    while !tray.commands.lock().unwrap().contains(&SettingsCommand::Close) {
-        assert!(Instant::now() < deadline, "{:?}", tray.commands.lock().unwrap());
+    loop {
+        let commands = tray.commands.lock().unwrap();
+        if commands.contains(&SettingsCommand::ChooseAgent) && commands.contains(&SettingsCommand::Close) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{commands:?}");
+        drop(commands);
         std::thread::sleep(POLL);
     }
-    assert!(tray.commands.lock().unwrap().contains(&SettingsCommand::ChooseAgent));
 
     drop(page);
     drop(browser);
