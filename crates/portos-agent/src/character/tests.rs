@@ -140,11 +140,13 @@ fn framing_is_optional_and_read_as_fractions() {
 
 #[test]
 fn the_bundled_packs_frame_the_face() {
-    // Claudia and the tests' fake pack name where their chins are.
+    // Claudia and the tests' fake pack name where their chins are. Their
+    // manifests only: Claudia's art is in Git LFS, which CI does not fetch.
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for dir in [root.join("../../assets/agents/claudia"), root.join("tests/fixtures/character")] {
-        let p = check(&dir).unwrap();
-        let framing = p.manifest.frame.framing.unwrap_or_else(|| panic!("{}: no framing", dir.display()));
+        let text = std::fs::read_to_string(dir.join("character.json")).unwrap();
+        let m = parse(&serde_json::from_str(&text).unwrap()).unwrap();
+        let framing = m.frame.framing.unwrap_or_else(|| panic!("{}: no framing", dir.display()));
         assert!(framing.chin.is_some() && framing.bottom.is_some(), "{}", dir.display());
     }
 }
