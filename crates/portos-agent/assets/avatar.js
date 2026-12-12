@@ -307,7 +307,10 @@
     try {
       return await navigator.mediaDevices.getUserMedia({ audio });
     } catch (err) {
-      showNotice("Microphone blocked");
+      // Say what happened: blocked, missing or busy (another app holds it).
+      const name = err && err.name ? err.name : String(err);
+      console.warn("droid: the microphone did not open:", name);
+      showNotice(window.DroidCaptions.micNotice(name));
       throw err;
     }
   }

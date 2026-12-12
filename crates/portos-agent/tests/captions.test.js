@@ -258,5 +258,21 @@
     eq("reading time: chars / 17 s, clamped", [C.hold("ab"), C.hold("x".repeat(34)), C.hold("x".repeat(500))], [833, 2000, 7000]);
   }
 
+  // ---- The microphone's notice ----------------------------------------------
+
+  eq(
+    "microphone: says what happened",
+    ["NotAllowedError", "NotFoundError", "NotReadableError", "AbortError", "OverconstrainedError", undefined, "toString"].map(C.micNotice),
+    [
+      "Microphone blocked",
+      "No microphone",
+      "Microphone in use by another app",
+      "Microphone unavailable",
+      "Microphone unavailable",
+      "Microphone unavailable",
+      "Microphone unavailable",
+    ],
+  );
+
   return failures;
 })();

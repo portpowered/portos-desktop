@@ -14,6 +14,8 @@
 //   lines due within 2.5 s still show, then the strip empties.
 // - A barge-in cuts the reply that was playing: its later lines, and any of
 //   its words that still arrive, never show. What is on screen stays.
+//
+// Also the bubble's notice for a microphone that does not open (micNotice).
 "use strict";
 (function (root) {
   const ROW_CHARS = 42;
@@ -315,5 +317,17 @@
     };
   }
 
-  root.DroidCaptions = { create, chunk, sentences, hold, LINE_CHARS, SAY_MS_PER_CHAR, LINGER_MS };
+  // The bubble's notice when the microphone does not open, from the
+  // getUserMedia error's name: blocked (by the user or the system), missing,
+  // held by another app, or anything else.
+  const MIC_NOTICES = {
+    NotAllowedError: "Microphone blocked",
+    NotFoundError: "No microphone",
+    NotReadableError: "Microphone in use by another app",
+  };
+  function micNotice(name) {
+    return Object.prototype.hasOwnProperty.call(MIC_NOTICES, name) ? MIC_NOTICES[name] : "Microphone unavailable";
+  }
+
+  root.DroidCaptions = { create, chunk, sentences, hold, micNotice, LINE_CHARS, SAY_MS_PER_CHAR, LINGER_MS };
 })(typeof globalThis !== "undefined" ? globalThis : window);
