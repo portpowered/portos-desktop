@@ -26,6 +26,8 @@ use crate::portos::{self, Portos, Problem, Report, Stage};
 const FILES: &[(&str, &str, &[u8])] = &[
     ("/setup.html", "text/html; charset=utf-8", include_bytes!("../assets/setup.html")),
     ("/setup.js", "text/javascript", include_bytes!("../assets/setup.js")),
+    // Each agent's pose on its slide.
+    ("/poses.js", "text/javascript", include_bytes!("../assets/poses.js")),
     // The Droid settings window (`crate::settings`).
     ("/settings.html", "text/html; charset=utf-8", include_bytes!("../assets/settings.html")),
     ("/settings.js", "text/javascript", include_bytes!("../assets/settings.js")),
@@ -158,6 +160,7 @@ mod tests {
             "/",
             "/setup.html",
             "/setup.js",
+            "/poses.js",
             "/vrm.js",
             "/outline.js",
             "/tokens.css",

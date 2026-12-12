@@ -244,8 +244,9 @@ fn claudia_says_her_lines(page: &mut Cdp) {
     assert_eq!(text(page, "document.getElementById('agent-name').textContent"), "Claudia");
     assert_eq!(text(page, "document.querySelector('#dots [aria-selected=true]').getAttribute('aria-label')"), "Claudia");
     until(page, "document.getElementById('stage').dataset.ready === 'claudia'", Duration::from_secs(30));
-    let states = "window.fakeCharacter.states.every((s) => s.animation === 'Rest' || s.animation === 'Talk')";
-    assert_eq!(text(page, states), true, "idle, or speaking her line");
+    // She rests listening (her pose, poses.js), or speaks her line.
+    let states = "window.fakeCharacter.states.every((s) => s.animation === 'Ear' || s.animation === 'Talk')";
+    assert_eq!(text(page, states), true, "listening, or speaking her line");
     assert_eq!(text(page, "document.querySelectorAll('#stage .fake-character').length"), 1);
     assert_eq!(text(page, "document.getElementById('next').disabled"), false, "she can be chosen");
     // The first slide does not wait for the other characters: no model was
@@ -259,6 +260,7 @@ fn claudia_says_her_lines(page: &mut Cdp) {
     // Its × dismisses it and stops the line.
     text(page, &format!("{toast}.querySelector('.dismiss').click()"));
     until(page, "!document.querySelector('#toasts .toast')", Duration::from_secs(5));
+    until(page, "window.fakeCharacter.states.at(-1).animation === 'Ear'", Duration::from_secs(5));
     assert_eq!(text(page, "document.getElementById('player').paused"), true);
     assert_eq!(text(page, "document.getElementById('toast-live').textContent"), "");
 
@@ -593,12 +595,13 @@ fn the_setup_steps_after_the_agent_are_a_line_each() {
 
 /// A stand-in for Echo's VRM runtime (`vrm.js`): a canvas over the stage it
 /// is given, as the runtime's, drawn at once. It keeps what it was given:
-/// the model's JSON, the end of its binary chunk and the stage's size. As
+/// the model's JSON, the end of its binary chunk, the stage's size and
+/// each emote it was told to play, by agent, with where it would fetch it. As
 /// three.js does, it announces its scene to `__THREE_DEVTOOLS__` when made,
 /// and the model's `MToon` materials (a surface and its outline pass, with a
 /// rim) are added to it before the first frame.
 const FAKE_VRM: &str = r"
-window.fakeVrm = { models: [] };
+window.fakeVrm = { models: [], emotions: [] };
 window.echoVrm = {
   mount(o) {
     const canvas = document.createElement('canvas');
@@ -625,7 +628,9 @@ window.echoVrm = {
       scene.dispatchEvent(added);
       if (!gone) o.ready();
     });
-    return { state() {}, emotion() {}, mouth() {}, dispose() { gone = true; canvas.remove(); } };
+    const agent = o.stage.closest('.pane')?.dataset.agent;
+    const emotion = (name) => window.fakeVrm.emotions.push({ agent, name, url: name ? o.emote(name) : null });
+    return { state() {}, emotion, mouth() {}, dispose() { gone = true; canvas.remove(); } };
   },
 };
 ";
@@ -774,6 +779,98 @@ fn each_character_fills_the_space_down_to_the_dots_and_has_no_rim() {
     assert_eq!(text(&mut page, &format!("JSON.stringify({OUTLINE})")), OUTLINE_ON);
     page.call("Input.dispatchMouseEvent", away).unwrap();
     assert_eq!(text(&mut page, &format!("JSON.stringify({OUTLINE})")), OUTLINE_OFF);
+
+    drop(page);
+    drop(browser);
+}
+
+/// The last emote the fake runtime was told to play for `agent`, and its
+/// definition as the runtime would fetch it.
+fn last_emote(page: &mut Cdp, agent: &str) -> (String, Value) {
+    let last = format!("window.fakeVrm.emotions.filter((e) => e.agent === '{agent}').at(-1)");
+    let name = text(page, &format!("{last}?.name ?? null"));
+    let definition = text(page, &format!("(async (e) => e?.url ? (await fetch(e.url)).json() : null)({last})"));
+    (name.as_str().unwrap_or_default().to_owned(), definition)
+}
+
+#[test]
+fn each_vrm_agent_rests_in_its_own_pose() {
+    let Some(exe) = browser::find_or_skip("each_vrm_agent_rests_in_its_own_pose") else { return };
+    let th = TestHome::new();
+    let install = th.path().join("install").join("agents");
+    for id in ["vita", "shibu", "shino"] {
+        std::fs::create_dir_all(install.join(id)).unwrap();
+        std::fs::write(install.join(id).join("model.vrm"), rimmed_vrm()).unwrap();
+    }
+    let agents = Agents::new(Some(install));
+    let state = json!({"boot": {"stage": "ready"}, "agents": agents.page_state(&th.home)});
+    let cli = Cli { exe: workspace_bin("portos"), home_arg: Some(th.path().to_owned()), home: th.path().to_owned() };
+    let tray = Arc::new(Tray {
+        cli,
+        home: th.home.clone(),
+        agents,
+        boot: json!({}),
+        commands: Mutex::new(vec![]),
+        files: vec![("/vrm.js", "text/javascript", FAKE_VRM)],
+        state: Some(state),
+    });
+    let server = Server::start(tray);
+    let dir = th.path().join("browser");
+    let browser = Browser::launch(&exe, &dir.join("profile"), &dir.join("browser.log"), &[]);
+    let mut page = browser.page();
+    let size = json!({"width": 520, "height": 720, "deviceScaleFactor": 1, "mobile": false});
+    page.call("Emulation.setDeviceMetricsOverride", size).unwrap();
+    page.open_with(IPC, &format!("http://127.0.0.1:{}/setup.html?view=agents", server.port)).unwrap();
+    until(&mut page, "document.querySelectorAll('#dots button').length === 5", Duration::from_secs(30));
+
+    // Each VRM agent, when its slide shows, is put in its own pose: a looping
+    // emote that moves a little (a breath), its own bones.
+    let mut poses: Vec<(String, Value)> = vec![];
+    for (dot, id) in [(1, "vita"), (2, "shibu"), (3, "shino")] {
+        text(&mut page, &format!("document.querySelectorAll('#dots button')[{dot}].click()"));
+        until(&mut page, &format!("document.getElementById('stage').dataset.ready === '{id}'"), Duration::from_secs(30));
+        let pane = format!("document.querySelector('.pane[data-agent={id}]').dataset.pose");
+        until(&mut page, &format!("({pane} || '').startsWith('pose_')"), Duration::from_secs(10));
+        let (name, definition) = last_emote(&mut page, id);
+        assert_eq!(text(&mut page, &pane), name, "{id}: its pane names the pose it is in");
+        assert_eq!(definition["name"], name, "{id}");
+        assert_eq!(definition["loop"], true, "{id}: {definition}");
+        let keys = definition["keyframes"].as_array().unwrap();
+        assert!(keys.len() >= 2 && keys[0]["bones"] != keys[1]["bones"], "{id}: the pose does not move: {definition}");
+        assert!(keys[0]["bones"].get("rightUpperArm").is_some(), "{id}: the pose leaves the arms hanging: {definition}");
+        poses.push((name, keys[0]["bones"].clone()));
+    }
+    for (i, (name, bones)) in poses.iter().enumerate() {
+        for (other, other_bones) in &poses[i + 1..] {
+            assert_ne!(name, other, "two agents share a pose");
+            assert_ne!(bones, other_bones, "{name} and {other} stand the same");
+        }
+    }
+    let (shino, shino_bones) = poses[2].clone();
+
+    // A click plays a gesture, then she goes back to her pose.
+    text(&mut page, "document.getElementById('hi').click()");
+    let gesture = text(&mut page, "document.getElementById('carousel').dataset.emote");
+    assert_eq!(last_emote(&mut page, "shino").0, gesture.as_str().unwrap());
+    let back = format!("window.fakeVrm.emotions.filter((e) => e.agent === 'shino').at(-1).name === '{shino}'");
+    until(&mut page, &back, Duration::from_secs(10));
+
+    // With reduced motion she keeps her pose, held still: one frame, the
+    // same at each end, which also holds the bones the pose leaves out.
+    let reduce = json!({"features": [{"name": "prefers-reduced-motion", "value": "reduce"}]});
+    page.call("Emulation.setEmulatedMedia", reduce).unwrap();
+    let held = format!("{shino}_still");
+    until(&mut page, &format!("document.querySelector('.pane[data-agent=shino]').dataset.pose === '{held}'"), Duration::from_secs(10));
+    let (name, definition) = last_emote(&mut page, "shino");
+    assert_eq!(name, held);
+    assert_eq!(definition["loop"], false, "{definition}");
+    let keys = definition["keyframes"].as_array().unwrap();
+    assert!(keys.iter().all(|k| k["bones"] == keys[0]["bones"]), "the held pose moves: {definition}");
+    let bones = keys[0]["bones"].as_object().unwrap();
+    for (bone, r) in shino_bones.as_object().unwrap() {
+        assert_eq!(&bones[bone], r, "the held pose is not her pose: {bone}");
+    }
+    assert!(bones.contains_key("hips") && bones.contains_key("spine"), "the held pose lets her sway: {definition}");
 
     drop(page);
     drop(browser);
