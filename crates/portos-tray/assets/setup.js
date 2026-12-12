@@ -224,7 +224,7 @@
     }
     const pack = agent.format === "character";
     const box = document.createElement("div");
-    box.className = "view";
+    box.className = pack ? "view pack" : "view";
     pane.append(box);
     if (pack) {
       // Her still first, as the pack frames it; the live character after it

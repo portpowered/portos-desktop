@@ -128,6 +128,14 @@
   /* Narrower than the VRM runtime's wide framing (1.25:1 and wider puts the
      character to one side, for the droid's captions): centred here. */
   .pane .view { position: absolute; top: 0; bottom: 0; left: 50%; transform: translateX(-50%); aspect-ratio: 6 / 5; max-width: 100%; }
+  /* A pack takes its scale from the width and shows down from its face as
+     far as the height goes: a portrait shape shows it to the chest, its
+     edges faded where they cut the art. */
+  .pane .view.pack {
+    aspect-ratio: 3 / 4;
+    mask-image: linear-gradient(to right, transparent, #000 12%, #000 88%, transparent), linear-gradient(#000 78%, transparent);
+    mask-composite: intersect;
+  }
   .pane canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
   /* A pack's still, shown at once while its live character loads, as the
      pack frames it; it fades out when the character is drawn. */
