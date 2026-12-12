@@ -9,7 +9,8 @@
 //   setState(animation, {via}), setMouth(level), gesture(animation | null),
 //   resize(), setReducedMotion(on), destroy()
 // `load()` returns a handle shaped like the VRM runtime's (state, mouth,
-// emotion, dispose) plus level(), so the pages drive either the same way.
+// emotion, dispose) plus level(), so the pages drive either the same way,
+// and pause(), for a character kept out of sight.
 // Plain ES2020, no build step.
 "use strict";
 (() => {
@@ -105,6 +106,20 @@
 
   const reduceQuery = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
 
+  // While a pack makes its first drawing, the 2D canvases it makes out of
+  // the page are ones it reads back (it cuts its art into parts): asked for
+  // with `willReadFrequently`, they are read without a copy back from the
+  // GPU, which made Claudia's first drawing more than a second slower. The
+  // canvases it shows are not affected.
+  let preparing = 0;
+  const getContext = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function (kind, options) {
+    if (preparing > 0 && kind === "2d" && !this.isConnected && !(options && "willReadFrequently" in options)) {
+      options = { ...(options || {}), willReadFrequently: true };
+    }
+    return getContext.call(this, kind, options);
+  };
+
   // Loads the pack whose files `file(path)` gives URLs for, into `stage`.
   // `ready()` runs once its first frame is drawn; `failed(reason)` when it
   // cannot run (then the page shows its fallback). Rejects when the pack
@@ -121,7 +136,15 @@
     const gestures = manifest.gestures || {};
     let dead = false;
     let last = null; // the droid state last shown
+    let paused = false;
+    preparing++;
+    let prepared = false;
+    const done = () => {
+      if (!prepared) preparing--;
+      prepared = true;
+    };
     const fail = (reason) => {
+      done();
       if (dead) return;
       dead = true;
       if (reduceQuery) reduceQuery.removeEventListener?.("change", onReduce);
@@ -136,13 +159,17 @@
       cpu: !!cpu,
       fit: (width, height) => fit(manifest, width, height),
       ready: () => {
+        done();
         if (dead) return;
         framing(shapes(manifest));
         ready?.();
       },
       failed: fail,
     });
-    if (!character || typeof character.setState !== "function") throw new Error("the pack's mount returned no character");
+    if (!character || typeof character.setState !== "function") {
+      done();
+      throw new Error("the pack's mount returned no character");
+    }
     const guard = (f) => {
       if (dead) return undefined;
       try {
@@ -153,7 +180,7 @@
       }
     };
     function onReduce() {
-      guard(() => character.setReducedMotion?.(!!reduceQuery.matches));
+      guard(() => character.setReducedMotion?.(paused || !!reduceQuery?.matches));
     }
     reduceQuery?.addEventListener?.("change", onReduce);
     const onResize = () => guard(() => character.resize?.());
@@ -183,8 +210,15 @@
         const animation = name ? gestures[name] : null;
         guard(() => character.gesture(animation || null));
       },
+      // Out of sight: still, as with reduced motion, so it draws nothing
+      // until it is shown again.
+      pause(on) {
+        paused = !!on;
+        onReduce();
+      },
       inspect: () => guard(() => character.inspect?.()),
       dispose() {
+        done();
         if (!dead) framing(null);
         dead = true;
         reduceQuery?.removeEventListener?.("change", onReduce);

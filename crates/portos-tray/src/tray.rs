@@ -205,6 +205,9 @@ fn open_setup(target: &EventLoopWindowTarget<User>, proxy: &Proxy, agents: &Arc<
     let webview = WebViewBuilder::new_with_web_context(&mut context)
         .with_custom_protocol("portos".into(), move |_, request| serve(&agents, &request))
         .with_url(format!("{ORIGIN}setup.html?view={}", view.name()))
+        // A character says its first line when it comes into view (the
+        // page shows a play button where it may not).
+        .with_autoplay(true)
         .with_ipc_handler(move |request| proxy.send(User::PageCommand(request.body().clone())))
         // Only the page itself: links open in the browser.
         .with_navigation_handler(|to| to.starts_with(ORIGIN))
