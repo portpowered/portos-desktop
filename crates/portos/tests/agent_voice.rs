@@ -1274,13 +1274,13 @@ fn voice_onsets(levels: &[(f64, f64, bool)]) -> Vec<f64> {
     let mut quiet_since = Some(f64::NEG_INFINITY);
     let mut onsets = Vec::new();
     for &(frame, at, loud) in levels {
-        if !loud {
-            quiet_since.get_or_insert(frame);
-        } else {
+        if loud {
             if quiet_since.is_some_and(|q| frame - q >= VOICE_PAUSE_MS) {
                 onsets.push(at);
             }
             quiet_since = None;
+        } else {
+            quiet_since.get_or_insert(frame);
         }
     }
     onsets
