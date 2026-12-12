@@ -222,6 +222,10 @@
         <File Id="agents.claudia.portrait.png" Source="$(var.Stage)\agents\claudia\portrait.png" />
         <RegistryValue Root="HKCU" Key="Software\PortOS\Installer" Name="agents.claudia.portrait.png" Type="integer" Value="1" KeyPath="yes" />
       </Component>
+      <Component Directory="AgentsClaudiaFolder" Guid="6F0D2B8E-5C3A-4E71-9B2D-8A4C1E7F3D50">
+        <File Id="agents.claudia.poster.png" Source="$(var.Stage)\agents\claudia\poster.png" />
+        <RegistryValue Root="HKCU" Key="Software\PortOS\Installer" Name="agents.claudia.poster.png" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
       <Component Directory="AgentsVitaFolder" Guid="4A27068A-3019-4614-AB93-AADDD7BF3796">
         <File Id="agents.vita.model.vrm" Source="$(var.Stage)\agents\vita\model.vrm" />
         <RegistryValue Root="HKCU" Key="Software\PortOS\Installer" Name="agents.vita.model.vrm" Type="integer" Value="1" KeyPath="yes" />

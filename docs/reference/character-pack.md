@@ -11,6 +11,7 @@ my-character/
   character.json      the manifest
   character.js        the entry: a script that draws the character
   art.png             any other files the manifest lists
+  poster.png          optional: the character's still (below)
 ```
 
 Only the files the manifest lists are installed and served; anything else in the folder is ignored. Archives are not read: unpack one first.
@@ -25,7 +26,8 @@ Only the files the manifest lists are installed and served; anything else in the
   "entry": "character.js",
   "assets": [
     { "path": "character.js", "bytes": 229742, "sha256": "34f98a5f…" },
-    { "path": "portrait.png", "bytes": 2006615, "sha256": "e6aa71df…" }
+    { "path": "portrait.png", "bytes": 2006615, "sha256": "e6aa71df…" },
+    { "path": "poster.png", "bytes": 3306537, "sha256": "25f151a8…" }
   ],
   "frame": {
     "width": 1122, "height": 1402,
@@ -66,6 +68,12 @@ Both are optional, each more than the crop's top (`crop.y / height`) and at most
 The page works this out and gives it to the renderer as `options.fit` ([below](#the-script-interface)).
 
 Animation names are 1 to 64 letters, digits, `-`, `_` or spaces. Unknown fields are refused, so a typo is not silently ignored.
+
+### Poster
+
+The tray's Choose agent... shows a pack's still at once, then its live character once the script has drawn its first frame (a pack's first drawing can take a second). The still is the pack's poster: an asset listed as `poster.png`, a frame drawn by the pack's own renderer in the state the window rests the character in (Claudia's is `listening`), with a transparent background. It covers the crop (`frame.crop`, else the whole art), at any size of the crop's shape (at least twice the size the window shows it at, for sharp screens), and the window places it as it places the crop, so the live character takes over where the poster stands. A pack without a poster shows its first PNG, WebP or JPEG asset, as its art, placed by `frame`. For the switch not to show, the renderer's first frame must be the poster: start in the state you are given rather than moving into it from another, and draw the same at any scale.
+
+`scripts/character_poster.mjs` draws Claudia's poster (`node scripts/character_poster.mjs --agent claudia`) with her renderer and updates the sizes and SHA-256s in her manifest and the catalog; run it when her script or art changes. The poster is a file, not a manifest field: list it after the art, and an older Port OS, which shows a pack's first image, keeps showing the art.
 
 ### States
 

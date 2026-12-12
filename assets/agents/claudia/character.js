@@ -2962,7 +2962,9 @@ function setState(name,opts){
  if(via&&!reduced){if(activity!==via)startActivity(via,t);return}
  // Waking finishes first, unless she has to speak now.
  if(activity==='Waking'&&next!=='Speaking'&&!reduced&&t-activityTime<2.8)return;
- if(activity!==next)startActivity(next,t,reduced)
+ // Before her first frame nothing is on screen to move from: she starts in
+ // the state, as its still (her pack's poster.png) shows her.
+ if(activity!==next)startActivity(next,t,reduced||!started)
 }
 function playGesture(name){
  if(playing){

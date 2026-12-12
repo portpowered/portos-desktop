@@ -43,7 +43,7 @@ def fake_agents(into: Path) -> Path:
             (into / agent["id"]).mkdir()
             if agent["model"].get("format") == "character":
                 assets = []
-                for name in ("character.js", "portrait.png"):
+                for name in ("character.js", "portrait.png", "poster.png"):
                     part = f"{name} stand-in for {agent['id']}".encode()
                     (into / agent["id"] / name).write_bytes(part)
                     assets.append({"path": name, "bytes": len(part), "sha256": hashlib.sha256(part).hexdigest()})
@@ -118,7 +118,7 @@ class PackageTests(unittest.TestCase):
             expected.append(f"portos-tray{exe}")
             expected += ["agents/NOTICE.md", "agents/shibu/model.vrm", "agents/shino/model.vrm", "agents/vita/model.vrm"]
             # Claudia's character pack: its manifest and the files it lists.
-            expected += ["agents/claudia/character.json", "agents/claudia/character.js", "agents/claudia/portrait.png"]
+            expected += ["agents/claudia/character.json", "agents/claudia/character.js", "agents/claudia/portrait.png", "agents/claudia/poster.png"]
         expected += [p.name for p in REPO.glob("LICENSE*") if p.is_file()]
         if exe:
             expected.append("portosw.exe")
