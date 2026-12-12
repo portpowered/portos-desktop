@@ -29,6 +29,8 @@ pub enum Request {
     Setup,
     /// Open Choose agent, the setup page's agents (`--choose-agent`).
     Choose,
+    /// Open the Droid settings window (`--settings`).
+    Settings,
     /// Start at sign-in changed (`--start-at-sign-in on|off`): show it in
     /// the menu.
     SignIn,
@@ -46,6 +48,7 @@ impl Request {
             Self::Show => "show",
             Self::Setup => "setup",
             Self::Choose => "choose",
+            Self::Settings => "settings",
             Self::SignIn => "sign-in",
             Self::Ping => "ping",
             Self::Quit => "quit",
@@ -58,6 +61,7 @@ impl Request {
             "show" => Some(Self::Show),
             "setup" => Some(Self::Setup),
             "choose" => Some(Self::Choose),
+            "settings" => Some(Self::Settings),
             "sign-in" => Some(Self::SignIn),
             "ping" => Some(Self::Ping),
             "quit" => Some(Self::Quit),
@@ -181,7 +185,7 @@ mod tests {
 
     #[test]
     fn requests_are_one_word_lines() {
-        for r in [Request::Show, Request::Setup, Request::Choose, Request::SignIn, Request::Ping, Request::Quit] {
+        for r in [Request::Show, Request::Setup, Request::Choose, Request::Settings, Request::SignIn, Request::Ping, Request::Quit] {
             assert_eq!(Request::parse(&format!("{}\n", r.as_str())), Some(r));
         }
         assert_eq!(Request::parse("exit"), None);

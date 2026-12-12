@@ -6,6 +6,8 @@ use std::time::Duration;
 use portos_jsonrpc::{ErrorCode, RpcError, error_codes};
 use serde_json::{Value, json};
 
+use crate::editable;
+
 /// A typed error: `data.type` from the code, and `data.reason`.
 pub(crate) fn typed(code: ErrorCode, reason: &str, message: impl Into<String>) -> RpcError {
     RpcError::new(code, message).with_data("reason", json!(reason))
@@ -13,6 +15,20 @@ pub(crate) fn typed(code: ErrorCode, reason: &str, message: impl Into<String>) -
 
 pub(crate) fn invalid_config(reason: &str, message: impl Into<String>) -> RpcError {
     typed(error_codes::INVALID_CONFIG, reason, message)
+}
+
+/// A refused setting (`portos agent settings set`): `INVALID_PARAMS`, with
+/// `data.type`, `data.reason` and the setting in `data.key`.
+#[must_use]
+pub fn invalid_setting(e: editable::Invalid) -> RpcError {
+    typed(error_codes::INVALID_PARAMS, e.reason, e.message).with_data("type", json!("INVALID_PARAMS")).with_data("key", json!(e.key))
+}
+
+/// A text setting checked with [`editable::check`]; blank is not set.
+fn checked_text(config: &Value, key: &str) -> Result<Option<String>, RpcError> {
+    let Some(value) = config.get(key).filter(|v| !v.is_null()) else { return Ok(None) };
+    editable::check(key, value).map_err(|e| invalid_config(e.reason, e.message))?;
+    Ok(value.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned))
 }
 
 /// How the droid talks back.
@@ -78,6 +94,16 @@ pub struct Settings {
     /// The droid's window plays short sounds as a call starts, connects
     /// and ends (`sounds`, on by default).
     pub sounds: bool,
+    /// The persona and instructions for the voice (`live_instructions`):
+    /// GPT-Live's first developer item when a call starts, before the
+    /// droid's own rules.
+    pub live_instructions: Option<String>,
+    /// More instructions for the Codex brain (`codex_instructions`),
+    /// appended to its `AGENTS.md`.
+    pub codex_instructions: Option<String>,
+    /// Codex's reasoning effort (`codex_reasoning_effort`); `None` leaves it
+    /// to Codex.
+    pub reasoning_effort: Option<String>,
 }
 
 fn text(config: &Value, key: &str) -> Option<String> {
@@ -153,6 +179,9 @@ impl Settings {
             None => 0,
             Some(p) => u16::try_from(p).map_err(|_| invalid_config("AVATAR_PORT_INVALID", "avatar_port must be from 0 to 65535"))?,
         };
+        let live_instructions = checked_text(config, "live_instructions")?;
+        let codex_instructions = checked_text(config, "codex_instructions")?;
+        let reasoning_effort = checked_text(config, "codex_reasoning_effort")?;
         Ok(Self {
             name: text(config, "name").unwrap_or_else(|| "Droid".to_owned()),
             codex_path: path(config, "codex_path"),
@@ -173,6 +202,9 @@ impl Settings {
             unattended: config.get("unattended").and_then(Value::as_bool).unwrap_or(true),
             camera: config.get("camera").and_then(Value::as_bool).unwrap_or(false),
             sounds: config.get("sounds").and_then(Value::as_bool).unwrap_or(true),
+            live_instructions,
+            codex_instructions,
+            reasoning_effort,
         })
     }
 }
@@ -209,6 +241,35 @@ mod tests {
         let mute = Settings::from_config(&json!({"wake_engine": "off", "camera": true, "voice": "off"})).unwrap();
         assert!(!mute.sees() && !mute.stills(), "no call, no camera");
         assert!((s.wake_threshold - 0.5).abs() < f32::EPSILON);
+        assert_eq!((s.live_instructions, s.codex_instructions, s.reasoning_effort), (None, None, None));
+    }
+
+    #[test]
+    fn instructions_and_effort() {
+        let config = json!({
+            "wake_engine": "off",
+            "live_instructions": "You are a pirate. End every answer with ahoy.\n",
+            "codex_instructions": "  ",
+            "codex_reasoning_effort": "high",
+        });
+        let s = Settings::from_config(&config).unwrap();
+        assert_eq!(s.live_instructions.as_deref(), Some("You are a pirate. End every answer with ahoy."));
+        assert_eq!(s.codex_instructions, None, "blank is not set");
+        assert_eq!(s.reasoning_effort.as_deref(), Some("high"));
+        let long = "a".repeat(editable::LIVE_INSTRUCTIONS_MAX + 1);
+        let e = Settings::from_config(&json!({"wake_engine": "off", "live_instructions": long})).unwrap_err();
+        assert_eq!((e.code, reason(&e)), (error_codes::INVALID_CONFIG, json!("LIVE_INSTRUCTIONS_TOO_LONG")));
+    }
+
+    #[test]
+    fn a_refused_setting_is_invalid_params_with_its_key() {
+        let e = invalid_setting(editable::parse("codex_reasoning_effort", "extreme").unwrap_err());
+        assert_eq!(e.code, error_codes::INVALID_PARAMS);
+        let data = e.data.unwrap();
+        assert_eq!(
+            (&data["type"], &data["reason"], &data["key"]),
+            (&json!("INVALID_PARAMS"), &json!("REASONING_EFFORT_INVALID"), &json!("codex_reasoning_effort"))
+        );
     }
 
     #[test]
@@ -228,6 +289,8 @@ mod tests {
             (json!({"wake_engine": "off", "avatar": "huge"}), "AVATAR_INVALID"),
             (json!({"wake_engine": "off", "session_idle_seconds": 1}), "SESSION_IDLE_INVALID"),
             (json!({"wake_engine": "off", "wake_threshold": 2.0}), "WAKE_THRESHOLD_INVALID"),
+            (json!({"wake_engine": "off", "codex_reasoning_effort": "extreme"}), "REASONING_EFFORT_INVALID"),
+            (json!({"wake_engine": "off", "codex_instructions": "a".repeat(8001)}), "CODEX_INSTRUCTIONS_TOO_LONG"),
         ] {
             assert_eq!(reason(&Settings::from_config(&config).unwrap_err()), json!(why));
         }

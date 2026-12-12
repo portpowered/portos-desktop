@@ -26,6 +26,9 @@ use crate::portos::{self, Portos, Problem, Report, Stage};
 const FILES: &[(&str, &str, &[u8])] = &[
     ("/setup.html", "text/html; charset=utf-8", include_bytes!("../assets/setup.html")),
     ("/setup.js", "text/javascript", include_bytes!("../assets/setup.js")),
+    // The Droid settings window (`crate::settings`).
+    ("/settings.html", "text/html; charset=utf-8", include_bytes!("../assets/settings.html")),
+    ("/settings.js", "text/javascript", include_bytes!("../assets/settings.js")),
     ("/tokens.css", "text/css", include_bytes!("../../../assets/brand/tokens.css")),
     ("/fonts.css", "text/css", include_bytes!("../../../assets/brand/fonts.css")),
     ("/manrope.woff2", "font/woff2", include_bytes!("../../../assets/brand/manrope.woff2")),
@@ -150,7 +153,9 @@ mod tests {
     #[test]
     fn the_page_and_its_files_are_served() {
         let agents = Agents::new(None);
-        for path in ["/", "/setup.html", "/setup.js", "/vrm.js", "/tokens.css", "/agents/droid/line-1.webm"] {
+        for path in
+            ["/", "/setup.html", "/setup.js", "/vrm.js", "/tokens.css", "/agents/droid/line-1.webm", "/settings.html", "/settings.js"]
+        {
             let file = serve(path, &agents);
             assert_eq!(file.status, 200, "{path}");
             assert!(!file.body.is_empty(), "{path}");

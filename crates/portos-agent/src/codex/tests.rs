@@ -88,6 +88,42 @@ async fn a_call_speaks_in_the_chosen_voice() {
     brain.stop().await;
 }
 
+/// The `live_instructions` setting is GPT-Live's first developer item, before
+/// the droid's own rules, in each call from when it is set; the Realtime API
+/// gets none.
+#[tokio::test]
+async fn a_live_call_starts_with_the_persons_instructions_first() {
+    let home = tempfile::tempdir().unwrap();
+    let (tx, _rx) = mpsc::channel(8);
+    let server = avatar().await;
+    let brain = CodexBrain::start(&fake(), home.path(), tx, Some(server.camera()), Some(server.gestures()), None, false).await.unwrap();
+    assert_eq!(brain.call("v=0 offer", Voice::Live, None).await.unwrap(), "v=0 fake-answer");
+    brain.end_call().await;
+    let persona = "You are Captain Droid. End every answer with the word ahoy.";
+    brain.set_live_instructions(Some(persona.into())).await;
+    for voice in [Voice::Live, Voice::Realtime] {
+        assert_eq!(brain.call("v=0 offer", voice, None).await.unwrap(), "v=0 fake-answer");
+        brain.end_call().await;
+    }
+    brain.stop().await;
+    let starts: Vec<Value> = lines(home.path(), "realtime.jsonl", 3).await.iter().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let developer = |text: &str| json!({"role": "developer", "text": text});
+    assert_eq!(starts[0]["initialItems"], json!([developer(LIVE_GESTURE_RULE), developer(LIVE_CAMERA_RULE)]), "none set yet");
+    assert_eq!(starts[1]["initialItems"], json!([developer(persona), developer(LIVE_GESTURE_RULE), developer(LIVE_CAMERA_RULE)]));
+    assert_eq!(starts[2]["initialItems"], Value::Null, "the Realtime API takes none");
+}
+
+#[test]
+fn live_instructions_alone_start_the_items() {
+    let start = RealtimeStart::new("t", "v=0 offer");
+    let mut bare = call_params(&start, Voice::Live, None, (false, false, false));
+    with_live_instructions(&mut bare, Voice::Live, Some("Be brief."));
+    assert_eq!(bare["initialItems"], json!([{"role": "developer", "text": "Be brief."}]));
+    let mut blank = call_params(&start, Voice::Live, None, (false, false, false));
+    with_live_instructions(&mut blank, Voice::Live, Some("  "));
+    assert!(blank.get("initialItems").is_none());
+}
+
 /// `voice = "realtime"` refused by the stock Codex: a typed error that says
 /// what to do; GPT-Live still calls.
 #[tokio::test]

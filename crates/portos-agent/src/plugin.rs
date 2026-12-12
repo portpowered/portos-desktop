@@ -410,6 +410,7 @@ impl Actor {
         // A Codex that does not initialize in time, or exits as it starts
         // (seen under heavy load), is killed and started again, after 1, 2,
         // 5, then every 30 seconds, until one starts.
+        let live_instructions = self.settings.live_instructions.clone();
         let starter = tokio::spawn(async move {
             let mut attempt = 1;
             loop {
@@ -437,8 +438,9 @@ impl Actor {
                         tokio::time::sleep(wait).await;
                     }
                     brain => {
-                        if brain.is_ok() {
+                        if let Ok(brain) = &brain {
                             eprintln!("agent: codex started (attempt {attempt})");
+                            brain.set_live_instructions(live_instructions).await;
                         }
                         let _ = start.send(Done::Brain(brain.map(Box::new))).await;
                         return;
@@ -995,6 +997,8 @@ impl AgentPlugin {
             name: settings.name.clone(),
             camera: settings.sees(),
             voice: settings.voice != Voice::Off,
+            effort: settings.reasoning_effort.clone(),
+            instructions: settings.codex_instructions.clone(),
         };
         if settings.camera && !settings.sees() {
             eprintln!("agent: the camera needs a voice call (voice = \"off\"); it stays off");

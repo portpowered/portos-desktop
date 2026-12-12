@@ -20,7 +20,15 @@ pub struct HomeSpec {
     pub camera: bool,
     /// The droid has a voice, and the `end_call` tool to hang up its calls.
     pub voice: bool,
+    /// Codex's `model_reasoning_effort` (the `codex_reasoning_effort` setting).
+    pub effort: Option<String>,
+    /// The person's own instructions (the `codex_instructions` setting),
+    /// appended to `AGENTS.md` under [`INSTRUCTIONS_HEADING`].
+    pub instructions: Option<String>,
 }
+
+/// The heading over the `codex_instructions` setting in `AGENTS.md`.
+pub const INSTRUCTIONS_HEADING: &str = "## Your person's own instructions";
 
 fn quoted(s: &str) -> String {
     toml::Value::String(s.to_owned()).to_string()
@@ -30,13 +38,16 @@ fn quoted(s: &str) -> String {
 #[must_use]
 pub fn config_toml(spec: &HomeSpec) -> String {
     let (approval, sandbox) = if spec.unattended { ("never", "danger-full-access") } else { ("on-request", "workspace-write") };
-    let model = spec.model.as_ref().map_or_else(String::new, |m| {
+    let mut model = spec.model.as_ref().map_or_else(String::new, |m| {
         format!(
             "model = {}
 ",
             quoted(m)
         )
     });
+    if let Some(effort) = &spec.effort {
+        model = format!("{model}model_reasoning_effort = {}\n", quoted(effort));
+    }
     format!(
         "# Written by the Port OS agent plugin at every start; edit the instance config instead.
          approval_policy = {}
@@ -53,9 +64,24 @@ args = [\"--home\", {}, \"mcp\"]
     )
 }
 
-/// The droid's standing instructions.
+/// The droid's standing instructions: [`base_agents_md`], then the
+/// person's own (`codex_instructions`) under [`INSTRUCTIONS_HEADING`].
 #[must_use]
 pub fn agents_md(spec: &HomeSpec) -> String {
+    let base = base_agents_md(spec);
+    match spec.instructions.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+        Some(text) => format!(
+            "{base}\n{INSTRUCTIONS_HEADING}\n\nThe person you work for added these in your settings. Follow them; where they \
+             disagree with how your tools work, as said above, the tools' rules win.\n\n{text}\n"
+        ),
+        None => base,
+    }
+}
+
+/// What the droid is told without the person's own instructions: who it
+/// is, its tools, and how to use them. The tray's Droid settings shows it.
+#[must_use]
+pub fn base_agents_md(spec: &HomeSpec) -> String {
     let open = if cfg!(windows) {
         "`start \"\" chrome` (or `start \"\" <url>`) in a shell"
     } else if cfg!(target_os = "macos") {
@@ -146,6 +172,8 @@ mod tests {
             name: "Droid".into(),
             camera: false,
             voice: true,
+            effort: None,
+            instructions: None,
         }
     }
 
@@ -186,5 +214,26 @@ mod tests {
         let seeing = agents_md(&HomeSpec { camera: true, ..spec(true) });
         assert!(seeing.contains("## The camera") && seeing.contains("see through this computer's camera"));
         assert!(seeing.contains("`camera` tool") && seeing.contains("call `camera` exactly once"));
+        assert!(!md.contains(INSTRUCTIONS_HEADING));
+        assert_eq!(md, base_agents_md(&spec(true)));
+    }
+
+    #[test]
+    fn the_persons_instructions_come_last_and_the_effort_goes_to_codex() {
+        let dir = tempfile::tempdir().unwrap();
+        let theirs =
+            HomeSpec { instructions: Some("Call me captain.\nAnswer in French.".into()), effort: Some("high".into()), ..spec(true) };
+        write(dir.path(), &theirs).unwrap();
+        let md = std::fs::read_to_string(dir.path().join("AGENTS.md")).unwrap();
+        let (base, mine) = md.split_once(INSTRUCTIONS_HEADING).unwrap();
+        assert_eq!(base.trim_end(), base_agents_md(&theirs).trim_end(), "the droid's own instructions come first, unchanged");
+        assert!(mine.trim_end().ends_with("Call me captain.\nAnswer in French."), "{mine}");
+        let v: toml::Value = toml::from_str(&std::fs::read_to_string(dir.path().join("config.toml")).unwrap()).unwrap();
+        assert_eq!(v["model_reasoning_effort"].as_str(), Some("high"));
+        assert_eq!(v["model"].as_str(), Some("gpt-test"));
+        let v: toml::Value = toml::from_str(&config_toml(&spec(true))).unwrap();
+        assert!(v.get("model_reasoning_effort").is_none(), "Codex's own effort by default");
+        let blank = HomeSpec { instructions: Some("  \n".into()), ..spec(true) };
+        assert!(!agents_md(&blank).contains(INSTRUCTIONS_HEADING));
     }
 }

@@ -266,6 +266,23 @@ pub enum AgentCmd {
         #[arg(required = true, value_name = "WAV")]
         wavs: Vec<PathBuf>,
     },
+    /// Show or change the droid's settings: its voice, its instructions, Codex's model and effort, the camera.
+    Settings {
+        #[command(subcommand)]
+        cmd: Option<AgentSettingsCmd>,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum AgentSettingsCmd {
+    /// Show the droid's settings and their defaults (the default).
+    Show,
+    /// Change settings, each KEY=VALUE; an empty VALUE puts the default back. The droid restarts with them.
+    Set {
+        /// For example `live_instructions="You are a pirate."`, `codex_reasoning_effort=high` or `camera=on`.
+        #[arg(required = true, value_name = "KEY=VALUE")]
+        pairs: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]
