@@ -408,16 +408,16 @@ body.login #status {
 /* Talk (green, a handset) while the droid sleeps; End call (red, the
    handset down) from the click until the call is over. A real button:
    outside the drag strip, with a focus ring for the keyboard. Hidden while
-   signing in or setting up. */
+   signing in or setting up. In the bottom-right corner, clear of the
+   character's face and of the corner's resize grip. */
 #call {
   position: fixed;
-  left: 50%;
+  right: var(--space-4, 16px);
   bottom: var(--space-4, 16px);
   z-index: 3;
   box-sizing: border-box;
   width: var(--droid-call-size);
   height: var(--droid-call-size);
-  margin-left: calc(var(--droid-call-size) / -2);
   padding: 0;
   display: grid;
   place-items: center;
