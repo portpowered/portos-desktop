@@ -67,11 +67,15 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Codex is restarted and the call started on the fresh one well before
 /// the page would give up.
 const THREAD_START_TIMEOUT: Duration = Duration::from_secs(10);
-/// `initialize` must come within this. A fresh Codex answers it in under a
+/// `initialize` must come within this on the first attempt to start Codex,
+/// and within two, then three times this on the next ones
+/// ([`Deadlines::initialize_within`]). A fresh Codex answers it in under a
 /// second; on a machine whose CPU is saturated it once did not answer at
-/// all, and a fresh one started again did at once. One that has not
-/// answered in ten seconds is killed and started again ([`Deadlines::start_backoff`]).
-const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(10);
+/// all, and a fresh one started again did at once. On the user's machine,
+/// after a restart, Codex answered it 10 to 14 seconds after it was
+/// started: with ten seconds for every attempt, each was killed just before
+/// it would have answered, and the droid stayed stuck for three minutes.
+const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(20);
 /// The first wait before Codex is started again after a start that failed.
 const START_RETRY: Duration = Duration::from_secs(1);
 /// A click while Codex is starting waits for it this long at most: well
@@ -93,7 +97,8 @@ pub struct Deadlines {
     pub request: Duration,
     /// `thread/start`.
     pub thread_start: Duration,
-    /// `initialize`, as Codex starts.
+    /// `initialize`, as Codex starts the first time; later attempts wait
+    /// longer ([`Deadlines::initialize_within`]).
     pub initialize: Duration,
     /// The first wait before Codex is started again after a start that
     /// failed; the next waits are 2, 5, then 30 times as long.
@@ -127,6 +132,15 @@ impl Deadlines {
                 3 => 5,
                 _ => 30,
             }
+    }
+
+    /// How long attempt `attempt` (from 1) to start Codex waits for
+    /// `initialize`: 1, 2, then 3 times [`Deadlines::initialize`] (20 s,
+    /// 40 s, then 60 s). A Codex slower to start than one attempt allows is
+    /// not killed again and again: a later attempt waits for it.
+    #[must_use]
+    pub fn initialize_within(&self, attempt: u32) -> Duration {
+        self.initialize * attempt.clamp(1, 3)
     }
 
     /// The longest a voice call waits for Codex's answer: a `thread/start`
@@ -223,9 +237,9 @@ struct Launch {
 
 impl Launch {
     /// Starts `program app-server` and initializes it; its stderr goes to
-    /// ours. A Codex that does not initialize is killed, with what it
-    /// started.
-    async fn start(&self) -> Result<(CodexChild, CodexIo), RpcError> {
+    /// ours. A Codex that does not initialize within `initialize` is
+    /// killed, with what it started.
+    async fn start(&self, initialize: Duration) -> Result<(CodexChild, CodexIo), RpcError> {
         let program = &self.program;
         let launcher = ChildLauncher::new(program, self.client.clone()).pipe_stderr();
         let mut child = launcher.spawn(&self.codex_home, &user_home(), &[]).map_err(|e| match e {
@@ -247,7 +261,7 @@ impl Launch {
                 }
             });
         }
-        let initialized = match tokio::time::timeout(self.deadlines.initialize, client::initialize(&mut io, &self.client)).await {
+        let initialized = match tokio::time::timeout(initialize, client::initialize(&mut io, &self.client)).await {
             Ok(r) => r.map_err(|e| client_error("initialize", e)),
             Err(_) => Err(rpc_error("initialize", Error::Deadline)),
         };
@@ -383,7 +397,7 @@ impl CodexBrain {
         Self::start_with(program, codex_home, events, camera, gestures, surfaces, hang_up, Deadlines::default()).await
     }
 
-    /// [`CodexBrain::start`] with these deadlines.
+    /// [`CodexBrain::start`] with these deadlines, as its first attempt.
     #[allow(clippy::too_many_arguments)] // `start`'s, and the deadlines
     pub(crate) async fn start_with(
         program: &Path,
@@ -395,12 +409,29 @@ impl CodexBrain {
         hang_up: bool,
         deadlines: Deadlines,
     ) -> Result<CodexBrain, RpcError> {
+        Self::start_attempt(program, codex_home, events, camera, gestures, surfaces, hang_up, deadlines, 1).await
+    }
+
+    /// [`CodexBrain::start_with`] as attempt `attempt` (from 1) to start
+    /// Codex, which waits [`Deadlines::initialize_within`] for it.
+    #[allow(clippy::too_many_arguments)] // `start`'s, the deadlines and the attempt
+    pub(crate) async fn start_attempt(
+        program: &Path,
+        codex_home: &Path,
+        events: mpsc::Sender<BrainEvent>,
+        camera: Option<Camera>,
+        gestures: Option<Gestures>,
+        surfaces: Option<Surfaces>,
+        hang_up: bool,
+        deadlines: Deadlines,
+        attempt: u32,
+    ) -> Result<CodexBrain, RpcError> {
         if !program.is_file() {
             return Err(not_found(program, "no such file"));
         }
         let client = ClientInfo::new("portos_agent", "Port OS agent", env!("CARGO_PKG_VERSION"));
         let launch = Launch { program: program.to_owned(), codex_home: codex_home.to_owned(), client, deadlines };
-        let (child, io) = launch.start().await?;
+        let (child, io) = launch.start(deadlines.initialize_within(attempt)).await?;
         // Events reach the droid in order, through one task that may wait
         // for room; the IO's owner never does.
         let (forward, mut forwarded) = mpsc::unbounded_channel();
@@ -842,7 +873,7 @@ impl Owner {
         if let Some(old) = slot.child.take() {
             kill_tree(old).await;
         }
-        match self.launch.start().await {
+        match self.launch.start(self.launch.deadlines.initialize).await {
             Ok((child, io)) => {
                 slot.child = Some(child);
                 self.io = io;

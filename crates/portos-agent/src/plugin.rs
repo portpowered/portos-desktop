@@ -409,14 +409,16 @@ impl Actor {
         let hang_up = self.settings.voice != Voice::Off;
         // A Codex that does not initialize in time, or exits as it starts
         // (seen under heavy load), is killed and started again, after 1, 2,
-        // 5, then every 30 seconds, until one starts.
+        // 5, then every 30 seconds, until one starts. Each attempt waits
+        // longer for it (20, 40, then 60 seconds), so one slower to start
+        // than the first allows is not killed again and again.
         let live_instructions = self.settings.live_instructions.clone();
         let starter = tokio::spawn(async move {
             let mut attempt = 1;
             loop {
                 eprintln!("agent: starting codex (attempt {attempt})");
                 let (camera, gestures, surfaces) = (camera.clone(), gestures.clone(), surfaces.clone());
-                let brain = CodexBrain::start_with(
+                let brain = CodexBrain::start_attempt(
                     &paths.codex,
                     &paths.codex_home,
                     events_tx.clone(),
@@ -425,6 +427,7 @@ impl Actor {
                     surfaces,
                     hang_up,
                     deadlines,
+                    attempt,
                 )
                 .await;
                 match brain {

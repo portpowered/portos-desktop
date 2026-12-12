@@ -46,6 +46,11 @@ async fn droid() -> Fixture {
 
 /// Waits until the droid's status passes `pred`, or fails after 10 s.
 async fn until(droid: &Droid, what: &str, pred: impl Fn(&Status) -> bool) -> Status {
+    until_within(droid, Duration::from_secs(10), what, pred).await
+}
+
+/// [`until`], failing after `within`.
+async fn until_within(droid: &Droid, within: Duration, what: &str, pred: impl Fn(&Status) -> bool) -> Status {
     let mut w = droid.watch();
     let wait = async {
         loop {
@@ -55,9 +60,7 @@ async fn until(droid: &Droid, what: &str, pred: impl Fn(&Status) -> bool) -> Sta
             assert!(w.changed().await.is_ok(), "the droid stopped");
         }
     };
-    tokio::time::timeout(Duration::from_secs(10), wait)
-        .await
-        .unwrap_or_else(|_| panic!("timed out waiting for {what}; status: {:?}", droid.status()))
+    tokio::time::timeout(within, wait).await.unwrap_or_else(|_| panic!("timed out waiting for {what}; status: {:?}", droid.status()))
 }
 
 fn reason(e: &RpcError) -> Option<&str> {
@@ -666,10 +669,11 @@ async fn starting_droid(files: &[(&str, &str)], deadlines: Deadlines) -> (tempfi
 }
 
 /// Short deadlines for a Codex that does not start: `initialize` within
-/// 500 ms, then started again after 100, 200, 500 ms, then every 3 s.
+/// 250, 500, then 750 ms, started again after 100, 200, 500 ms, then
+/// every 3 s.
 fn starting(click: Duration) -> Deadlines {
     Deadlines {
-        initialize: Duration::from_millis(500),
+        initialize: Duration::from_millis(250),
         start_retry: Duration::from_millis(100),
         starting_click: click,
         ..Deadlines::default()
@@ -705,6 +709,30 @@ async fn a_codex_that_does_not_initialize_is_started_again_and_a_click_waits_for
     crate::codex::tests::gone(child, "its child").await;
 }
 
+/// A Codex slower to start than an attempt allows (on the user's machine,
+/// after a restart, Codex answered `initialize` 10 to 14 seconds after it
+/// was started, and the droid killed each one at 10 and started another
+/// just as slow, for three minutes): each attempt waits longer than the
+/// last, so a slow Codex still starts, on the second attempt here.
+#[tokio::test]
+async fn a_codex_slower_to_start_than_an_attempt_allows_starts_on_a_later_one() {
+    // Every Codex answers `initialize` 1.5 s after it is asked; the first
+    // attempt waits 1 s for it, the second 2 s.
+    let deadlines = Deadlines { initialize: Duration::from_secs(1), ..starting(Duration::from_secs(1)) };
+    let (dir, droid) = starting_droid(&[("fake-initialize-delay-ms", "1500")], deadlines).await;
+    let s = until(&droid, "Codex to start", |s| s.state == "idle").await;
+    assert_eq!(s.problem, None, "healthy");
+    let requests = crate::codex::tests::requests(&dir.path().join("codex"));
+    let started: Vec<u32> = requests.iter().filter(|(_, m)| m == "initialize").map(|(pid, _)| *pid).collect();
+    assert_eq!(started.len(), 2, "{requests:?}");
+    crate::codex::tests::gone(started[0], "the Codex given up on").await;
+    let reply = page_post(&droid, "/v1/wake", b"").await;
+    assert!(reply.starts_with("HTTP/1.1 204"), "{reply}");
+    until(&droid, "the click's session", |s| s.state == "listening" && s.session.is_some()).await;
+    let reply = page_post(&droid, "/v1/call", b"v=0 offer").await;
+    assert!(reply.starts_with("HTTP/1.1 200") && reply.ends_with("v=0 fake-answer"), "{reply}");
+}
+
 /// A Codex that never answers `initialize`: the droid keeps trying, 1, 2,
 /// 5, then every 30 seconds (shorter here), says so in its status and
 /// stays degraded; a click waits a while, then is refused with why. No
@@ -716,7 +744,10 @@ async fn a_codex_that_never_initializes_is_tried_again_and_a_click_is_refused_in
     assert!(reply.starts_with("HTTP/1.1 409") && reply.ends_with("Codex is still starting"), "{reply}");
 
     // Four attempts failed; the fifth waits 3 s, with no Codex running.
-    let s = until(&droid, "the fifth attempt", |s| s.caption.as_deref() == Some("Codex is starting (attempt 5)")).await;
+    // Each failed attempt waits longer and kills a Codex and its child
+    // (taskkill takes a second or two on Windows).
+    let fifth = |s: &Status| s.caption.as_deref() == Some("Codex is starting (attempt 5)");
+    let s = until_within(&droid, Duration::from_secs(30), "the fifth attempt", fifth).await;
     assert_eq!(s.state, "setup");
     assert!(s.problem.unwrap().starts_with("Codex is starting (attempt 5): codex did not answer initialize in time"));
     let home = dir.path().join("codex");
