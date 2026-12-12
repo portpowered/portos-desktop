@@ -100,7 +100,7 @@
   ok("the menu is there", !!list);
   if (!list) return failures;
   const items = [...list.querySelectorAll("button")];
-  const [choose, setup, signIn] = items;
+  const [choose, settings, setup, signIn] = items;
   const why = list.querySelector(".why");
   const calls = () => window.__trayCalls.splice(0);
   const disabled = () => items.map((b) => b.getAttribute("aria-disabled"));
@@ -111,6 +111,7 @@
     items.map((b) => [b.getAttribute("role"), b.textContent]),
     [
       ["menuitem", "Choose agent…"],
+      ["menuitem", "Settings…"],
       ["menuitem", "Setup…"],
       ["menuitemcheckbox", "Start at sign-in"],
     ],
@@ -125,7 +126,7 @@
   eq("open", [list.hidden, menu.getAttribute("aria-expanded")], [false, "true"]);
   eq("the first item has the focus", document.activeElement === choose, true);
   eq("the window is not told", sent(), []);
-  await until("the tray's status", () => disabled().join() === "false,false,false");
+  await until("the tray's status", () => disabled().join() === "false,false,false,false");
   eq("it asks the server for the tray", calls(), ["GET /v1/tray?t="]);
   eq("start at sign-in is off", signIn.getAttribute("aria-checked"), "false");
   eq("nothing to explain", why.textContent, "");
@@ -134,7 +135,9 @@
 
   // The keyboard moves through the items and Escape closes, back on the button.
   key(choose, "ArrowDown");
-  eq("↓ goes to Setup", document.activeElement === setup, true);
+  eq("↓ goes to Settings", document.activeElement === settings, true);
+  key(settings, "ArrowDown");
+  eq("↓ goes on to Setup", document.activeElement === setup, true);
   key(setup, "End");
   eq("End goes to the last item", document.activeElement === signIn, true);
   key(signIn, "ArrowDown");
@@ -157,10 +160,22 @@
   eq("Choose agent asks the tray", calls(), ["POST /v1/tray?t= choose-agent"]);
   eq("the focus is back on the button after it", document.activeElement === menu, true);
 
+  // Settings… opens the tray's Droid settings; ↓ reaches it (a button's
+  // Enter or Space is its click).
+  key(menu, "ArrowDown");
+  await until("the status", () => disabled().join() === "false,false,false,false");
+  key(choose, "ArrowDown");
+  eq("Settings has the focus", document.activeElement === settings, true);
+  calls();
+  settings.click();
+  await until("the menu to close", () => list.hidden);
+  eq("Settings asks the tray", calls(), ["POST /v1/tray?t= settings"]);
+  eq("the focus is back on the button after Settings", document.activeElement === menu, true);
+
   // A tray that fails says why, and the menu stays.
   window.__trayFail = "The Port OS tray failed: the running tray did not answer";
   menu.click();
-  await until("the status", () => disabled().join() === "false,false,false");
+  await until("the status", () => disabled().join() === "false,false,false,false");
   setup.click();
   await until("the failure", () => why.textContent !== "");
   eq("the failure shows", why.textContent, "The Port OS tray failed: the running tray did not answer");
@@ -180,11 +195,12 @@
   calls();
   menu.click();
   await until("the tray's reason", () => why.textContent === "The Port OS tray isn't running");
-  eq("Choose agent and Setup are off", disabled(), ["true", "true", "false"]);
+  eq("Choose agent, Settings and Setup are off", disabled(), ["true", "true", "true", "false"]);
   eq("start at sign-in shows on", signIn.getAttribute("aria-checked"), "true");
-  eq("the items say why", choose.getAttribute("aria-describedby"), why.id);
+  eq("the items say why", [choose, settings].map((b) => b.getAttribute("aria-describedby")), [why.id, why.id]);
   calls();
   choose.click();
+  settings.click();
   eq("an item that is off does nothing", [calls(), list.hidden], [[], false]);
   key(choose, "Escape");
 
@@ -192,7 +208,7 @@
   window.__tray = { available: false, running: false, startAtSignIn: null, reason: "The Port OS tray isn't installed here" };
   menu.click();
   await until("not installed", () => why.textContent === "The Port OS tray isn't installed here");
-  eq("all items are off", disabled(), ["true", "true", "true"]);
+  eq("all items are off", disabled(), ["true", "true", "true", "true"]);
   key(document.activeElement, "Escape");
   eq("closed", list.hidden, true);
 

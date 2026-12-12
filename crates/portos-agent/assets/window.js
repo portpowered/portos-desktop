@@ -108,6 +108,7 @@
       return b;
     };
     const choose = item("menuitem", "Choose agent…", "choose-agent");
+    const settings = item("menuitem", "Settings…", "settings");
     const setup = item("menuitem", "Setup…", "setup");
     const signIn = item("menuitemcheckbox", "Start at sign-in", "start-at-sign-in");
     signIn.setAttribute("aria-checked", "false");
@@ -115,7 +116,7 @@
     why.className = "why";
     why.id = "droid-menu-why";
     why.setAttribute("role", "none");
-    const items = [choose, setup, signIn];
+    const items = [choose, settings, setup, signIn];
     for (const b of items) {
       b.setAttribute("aria-describedby", why.id);
       list.appendChild(b);
@@ -128,8 +129,7 @@
       status = s;
       const running = !!(s && s.running);
       const signInKnown = !!(s && s.available && typeof s.startAtSignIn === "boolean");
-      choose.setAttribute("aria-disabled", String(!running));
-      setup.setAttribute("aria-disabled", String(!running));
+      for (const b of [choose, settings, setup]) b.setAttribute("aria-disabled", String(!running));
       signIn.setAttribute("aria-disabled", String(!signInKnown));
       signIn.setAttribute("aria-checked", String(signInKnown && s.startAtSignIn));
       why.textContent = note || (s && s.reason) || "";
