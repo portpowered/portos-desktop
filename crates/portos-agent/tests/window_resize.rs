@@ -140,6 +140,9 @@ fn claudia_is_never_blank_while_the_window_resizes() {
         }
     };
     viewport(&mut page, 360, 480);
+    // Motion on (CI's machines may ask for reduced motion, under which she
+    // holds still): her dozing animation is what drew late.
+    page.call("Emulation.setEmulatedMedia", json!({"features": [{"name": "prefers-reduced-motion", "value": "no-preference"}]})).unwrap();
     page.eval(CHARACTERS).unwrap();
     page.eval(browser::CANVAS_PROBE).unwrap();
     let load = LOAD_CLAUDIA.replace("MANIFEST", &json!(CLAUDIA_MANIFEST).to_string()).replace("SCRIPT", &json!(CLAUDIA).to_string());
