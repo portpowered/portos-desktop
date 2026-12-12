@@ -91,10 +91,11 @@ const VOICE_PAUSE_MS: f64 = 120.0;
 /// is also tagged with the event the page was handling then (`event`, an
 /// index into `events`; `null` for a timer or anything else): a check can
 /// then tell that the page acted as it handled an event, however long its
-/// thread took to get there or to lay the line out.
+/// thread took to get there or to lay the line out. `out` counts the
+/// speaking flags the page has sent that the worker has not yet answered.
 const PROBE: &str = r#"
 (() => {
-  const p = (window.__probe = { media: [], speaking: [], events: [], subtitles: [], frames: [] });
+  const p = (window.__probe = { media: [], speaking: [], events: [], subtitles: [], frames: [], out: 0 });
   const now = () => performance.now();
   const starts = ["output_audio_buffer.started", "output_transcript.added"];
   let read = false;
@@ -129,8 +130,12 @@ const PROBE: &str = r#"
   md.getUserMedia = (c) => { p.media.push(JSON.parse(JSON.stringify(c))); return gum(c); };
   const fetch0 = window.fetch;
   window.fetch = (u, o) => {
-    if (String(u).startsWith("/v1/speaking")) p.speaking.push({ at: now(), on: String(o && o.body) === "1", event: handling });
-    return fetch0(u, o);
+    if (!String(u).startsWith("/v1/speaking")) return fetch0(u, o);
+    p.speaking.push({ at: now(), on: String(o && o.body) === "1", event: handling });
+    p.out++;
+    const r = fetch0(u, o);
+    r.finally(() => p.out--).catch(() => undefined);
+    return r;
   };
   const channel = RTCPeerConnection.prototype.createDataChannel;
   const onmessage = Object.getOwnPropertyDescriptor(RTCDataChannel.prototype, "onmessage");
@@ -248,8 +253,11 @@ const NO_CAMERA: &str = r#"
 
 /// Added to the page before its own scripts: records each gesture the page
 /// plays in `window.__gestures.played` (its name, the running animations,
-/// whether the VRM character shows) and, while one plays, a sample of the
-/// eyes' movement and the voice's level each frame.
+/// whether the VRM character shows, the length the page gave it
+/// (`--gesture-ms`) and the eyes' gesture keyframes) and, while one plays,
+/// a sample of the eyes' movement and the voice's level each frame, with
+/// how far the eyes' gesture animation had got (`t`, ms; `pending` until
+/// the page's rendering has started it: until then the eyes rest).
 const GESTURE_PROBE: &str = r#"
 (() => {
   const g = (window.__gestures = { frames: 0, played: [], samples: [], emotions: [], fetched: [], mouths: [], states: [], mounted: false });
@@ -268,8 +276,10 @@ const GESTURE_PROBE: &str = r#"
     const sample = () => {
       if (!body.dataset.gesture) { sampling = false; return; }
       const cs = getComputedStyle(eyes);
+      const a = eyes.getAnimations().find((a) => String(a.animationName).startsWith("gesture-"));
       g.samples.push({ at: now(), name: body.dataset.gesture, translate: cs.translate, rotate: cs.rotate, scale: cs.scale,
-        transform: cs.transform, level: Number(stage.style.getPropertyValue("--level") || 0) });
+        transform: cs.transform, level: Number(stage.style.getPropertyValue("--level") || 0),
+        t: a ? a.currentTime : null, pending: a ? a.pending : null });
       requestAnimationFrame(sample);
     };
     new MutationObserver(() => {
@@ -280,7 +290,10 @@ const GESTURE_PROBE: &str = r#"
         return;
       }
       const animations = document.getAnimations().filter((a) => a.animationName).map((a) => ({ name: a.animationName, state: a.playState }));
-      g.played.push({ at: now(), name, count: Number(body.dataset.gestures), animations, vrm: body.classList.contains("vrm") });
+      const a = eyes.getAnimations().find((a) => String(a.animationName).startsWith("gesture-"));
+      const keyframes = a ? a.effect.getKeyframes().map((k) => ({ offset: k.offset, translate: k.translate, rotate: k.rotate, scale: k.scale })) : [];
+      g.played.push({ at: now(), name, count: Number(body.dataset.gestures), animations, vrm: body.classList.contains("vrm"),
+        ms: eyes.style.getPropertyValue("--gesture-ms"), keyframes });
       if (!sampling) { sampling = true; requestAnimationFrame(sample); }
     }).observe(body, { attributes: true, attributeFilter: ["data-gesture"] });
   });
@@ -670,12 +683,14 @@ fn voice_call_with(
         }
         std::thread::sleep(Duration::from_millis(100));
     };
-    // Back to listening once the droid stops talking.
+    // Back to listening once the droid stops talking: once the worker has
+    // every speaking flag the page sent (none `out`), it listens.
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut seen = Vec::new();
     loop {
+        let out = page.eval("window.__probe.out").unwrap_or(Value::Null);
         let now = state(h);
-        if now == "listening" {
+        if now == "listening" && out == 0 {
             break;
         }
         if seen.last() != Some(&now) {
@@ -683,7 +698,14 @@ fn voice_call_with(
         }
         if Instant::now() > deadline {
             let p = page.eval("window.__probe || null").unwrap_or(Value::Null);
-            panic!("timed out waiting for the droid to listen again: its states {seen:?}; the page's speaking flags {}", p["speaking"]);
+            let log = page.eval("window.__log || null").unwrap_or(Value::Null);
+            panic!(
+                "timed out waiting for the droid to listen again: its states {seen:?}; the page's speaking flags {} ({} unanswered); \
+                 page log: {log}\ndaemon log:\n{}",
+                p["speaking"],
+                p["out"],
+                std::fs::read_to_string(h.join("daemon.log")).unwrap_or_default()
+            );
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -1083,11 +1105,37 @@ fn live_subtitles_barge_in_the_camera_tool_and_a_text_reply() {
     assert_eq!(seen.text_reply.as_deref(), Some("You said: Your build passed"));
 }
 
+/// The speaking flag the page sends as on for the droid's last reply
+/// (every on after the first) reaches the worker 3 s late, as from a page
+/// held up: the off the page sends as the reply ends (1.5 s later in the
+/// fake script; on a loaded runner, within a millisecond) would overtake it
+/// if the page did not wait for its answer, and the worker would think the
+/// droid still talks. A held flag counts as `out` in [`PROBE`]; the first
+/// reply's flags, which the barge-in checks time, go as usual.
+const SPEAKING_ON_LATE: &str = r#"
+(() => {
+  const f = window.fetch;
+  let ons = 0;
+  window.fetch = (u, o) => {
+    if (!String(u).startsWith("/v1/speaking") || String(o && o.body) !== "1" || ons++ === 0) return f(u, o);
+    window.__probe.out++;
+    return new Promise((resolve) => setTimeout(resolve, 3000)).then(() => {
+      window.__probe.out--;
+      return f(u, o);
+    });
+  };
+})();
+"#;
+
 /// `camera = true` on a computer with no camera: the call goes on with the
-/// voice only, and the brain's `camera` tool gets the typed error.
+/// voice only, and the brain's `camera` tool gets the typed error. The
+/// speaking flags reach the worker in the order the page sent them, even
+/// when one is late ([`SPEAKING_ON_LATE`]): the droid listens again once the
+/// script's last word is said.
 #[test]
 fn live_the_camera_tool_without_a_camera() {
-    let Some(seen) = voice_call("live_the_camera_tool_without_a_camera", Voice::Live, true, false, NO_CAMERA, None) else { return };
+    let late = [NO_CAMERA, SPEAKING_ON_LATE].join("\n");
+    let Some(seen) = voice_call("live_the_camera_tool_without_a_camera", Voice::Live, true, false, &late, None) else { return };
     check_subtitles_and_barge_in(&seen.probe, Voice::Live);
     assert!(
         seen.threads.lines().all(|l| l.ends_with("tools: show_surface,update_surface,close_surface,camera,gesture,end_call")),
@@ -1372,6 +1420,19 @@ fn live_gestures_the_droid_says_it_makes() {
     check_subtitles_and_barge_in(&seen.probe, Voice::Live);
 }
 
+/// Whether a gesture's keyframes (`played[].keyframes`) move the eyes: one
+/// of the properties a gesture animates differs between them.
+fn moves(keyframes: &Value) -> bool {
+    let frames = keyframes.as_array().map_or_default(Vec::as_slice);
+    ["translate", "rotate", "scale"].iter().any(|p| frames.iter().any(|f| f[p] != frames[0][p]))
+}
+
+/// Whether the eyes were out of their rest in a sample (`samples[]`).
+fn eyes_moved(sample: &Value) -> bool {
+    let off = |p: &str, rest: &[&str]| sample[p].as_str().is_some_and(|v| v != "none" && !rest.contains(&v));
+    off("translate", &["0px", "0px 0px"]) || off("rotate", &["0deg"]) || off("scale", &["1"])
+}
+
 /// The gesture the brain showed mid-reply played while the droid spoke, on
 /// the eyes, with the voice's own movement of them still applied; the
 /// subtitles and speaking flag (checked by the caller) went on as usual.
@@ -1397,13 +1458,23 @@ fn check_gesture_while_speaking(seen: &Seen, name: &str) {
     let (started, cut) = (event_at(p, "output_audio_buffer.started", 0), event_at(p, "output_audio_buffer.cleared", 0));
     assert!((started..cut).contains(&at), "gesture at {at}, speech from {started} to {cut}");
     assert!(speaking(p).iter().any(|(t, on, _)| *on && *t < at), "not speaking when the gesture started: {p}");
-    // It moved the eyes, and ended on time (a nod is 1.1 s).
+    // It played its own length (a nod is 1.1 s): the page gave the eyes'
+    // animation that length, and ended the gesture no sooner. Its end is the
+    // page's timer, which fires when the page is free: no bound on how late.
     let ms = portos_agent::gestures::builtins().into_iter().find(|b| b.name == name).unwrap().duration_ms as f64;
+    assert_eq!(played[0]["ms"], format!("{ms}ms"), "{g}");
     let ended = played[0]["ended"].as_f64().unwrap_or_else(|| panic!("the gesture never ended: {g}"));
-    assert!((ms - 50.0..ms + 500.0).contains(&(ended - at)), "played {} ms, not about {ms}", ended - at);
+    assert!(ended - at >= ms - 50.0, "played {} ms, not {ms}", ended - at);
+    // It moved the eyes: its keyframes do, and so did the eyes once the page
+    // had the animation under way. Until the page's rendering starts it
+    // (`pending`) the eyes rest; a starved page (a loaded macOS runner drew
+    // two frames in a whole nod) may sample none of it under way.
     let samples = g["samples"].as_array().unwrap();
-    let moved = samples.iter().filter(|s| s["translate"] != "none" && s["translate"] != "0px").count();
-    assert!(moved >= 3, "the eyes did not move: {g}");
+    assert!(moves(&played[0]["keyframes"]), "the gesture's keyframes do not move the eyes: {g}");
+    let under_way = |s: &&Value| s["pending"] == false && s["t"].as_f64().is_some_and(|t| t > 0.05 * ms && t < 0.95 * ms);
+    if samples.iter().any(|s| under_way(&s)) {
+        assert!(samples.iter().filter(under_way).any(eyes_moved), "the eyes did not move: {g}");
+    }
     // The voice (VOICE_LEVEL) kept the mouth open all through it (it ended
     // before the cut), and its bounce of the eyes (`transform`, from the
     // level) was not replaced by the gesture's movement.
@@ -1414,10 +1485,11 @@ fn check_gesture_while_speaking(seen: &Seen, name: &str) {
         "the voice's movement was lost during the gesture: {bounced:?}"
     );
     eprintln!(
-        "gesture {name}: started {:.0} ms into the reply, played {:.0} ms, {} samples, {} with voice",
+        "gesture {name}: started {:.0} ms into the reply, played {:.0} ms, {} samples, {} under way, {} with voice",
         at - started,
         ended - at,
         samples.len(),
+        samples.iter().filter(under_way).count(),
         bounced.len()
     );
 }
@@ -1524,10 +1596,15 @@ fn each_gesture_plays_on_the_page() {
     fetched.sort();
     expected.sort();
     assert_eq!(fetched, expected, "{g}");
-    // The last played its length, then the character went back to its state.
+    // The last played its length, then the character went back to its state:
+    // the page gave it its own length and ended it no sooner. Its end is the
+    // page's timer, which fires when the page is free (a loaded runner once
+    // took 2.2 s over the 1.4 s): no bound on how late.
     let last = played.last().unwrap();
+    let ms = builtins.iter().find(|b| b.name == "thumbs_up").unwrap().duration_ms;
+    assert_eq!(last["ms"], format!("{ms}ms"), "{g}");
     let length = last["ended"].as_f64().unwrap() - last["at"].as_f64().unwrap();
-    assert!((1350.0..1900.0).contains(&length), "thumbs_up played {length} ms, not about 1400");
+    assert!(length >= ms as f64 - 50.0, "thumbs_up played {length} ms, not {ms}");
     eprintln!("gestures: {} played, {each:?} each from start-session to the page playing it", played.len());
 
     // With no session the character sleeps (Echo's "sleeping" pose); the
@@ -1843,7 +1920,19 @@ fn live_end_call_while_connecting_cancels_the_call() {
     screenshot(&mut page, "talk-eyes");
     page.eval("document.getElementById('stage').click(), true").unwrap();
     wait_for(Duration::from_secs(30), "the call to be asked for", || (page.eval("window.__status.calls").ok()? == 1).then_some(()));
-    assert_eq!(shown(&mut page).last().map(String::as_str), Some("Connecting…"));
+    // Still connecting: the answer is 3 s away. A call that failed here
+    // says why (the page's log has the call's error: "the droid didn't
+    // answer" is the page's request to the worker failing, not a timeout).
+    let pill = shown(&mut page);
+    if pill.last().map(String::as_str) != Some("Connecting…") {
+        let log = page.eval("window.__log").unwrap_or(Value::Null);
+        let tail = |file: &str| {
+            let text = std::fs::read_to_string(h.join(file)).unwrap_or_default();
+            let lines: Vec<&str> = text.lines().collect();
+            lines[lines.len().saturating_sub(40)..].join("\n")
+        };
+        panic!("not connecting: {pill:?}\npage log: {log}\ndaemon log:\n{}\nbrowser log:\n{}", tail("daemon.log"), tail("browser.log"));
+    }
     assert_eq!(page.eval(BUTTON_NAME).unwrap(), "End call");
     screenshot(&mut page, "connecting-eyes");
 

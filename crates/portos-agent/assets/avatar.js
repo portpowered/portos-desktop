@@ -814,8 +814,30 @@
     c.since = 0;
     clearInterval(c.again);
     if (on) duckChime();
-    if (on) c.again = setInterval(() => post("/v1/speaking", "1", "text/plain"), SPEAKING_AGAIN_MS);
-    post("/v1/speaking", on ? "1" : "0", "text/plain");
+    if (on) c.again = setInterval(() => postSpeaking(true), SPEAKING_AGAIN_MS);
+    postSpeaking(on);
+  }
+
+  // The speaking flag goes to the worker one post at a time, in order. Each
+  // post has its own connection, so two sent at once (a reply of one word:
+  // on, then off a millisecond later) could reach the worker the other way
+  // round, and it would think the droid still talks until the flag went
+  // stale. A flag set while a post is out is sent once it is answered; only
+  // the last such flag matters.
+  let speakingOut = false;
+  let speakingNext = null;
+  function postSpeaking(on) {
+    if (speakingOut) {
+      speakingNext = on;
+      return;
+    }
+    speakingOut = true;
+    post("/v1/speaking", on ? "1" : "0", "text/plain").then(() => {
+      speakingOut = false;
+      const next = speakingNext;
+      speakingNext = null;
+      if (next !== null) postSpeaking(next);
+    });
   }
 
   // The server cut the droid off because the user talked over it (it
@@ -1130,14 +1152,14 @@
     if (!s.aloud || !("speechSynthesis" in window) || call) return;
     const u = new SpeechSynthesisUtterance(String(s.text || ""));
     let open = false;
-    u.onstart = () => post("/v1/speaking", "1", "text/plain");
+    u.onstart = () => postSpeaking(true);
     u.onboundary = () => {
       open = !open;
       setMouth(open ? "open" : "half", open ? 0.5 : 0.2);
     };
     u.onend = u.onerror = () => {
       setMouth("closed", 0);
-      post("/v1/speaking", "0", "text/plain");
+      postSpeaking(false);
     };
     speechSynthesis.cancel();
     speechSynthesis.speak(u);
