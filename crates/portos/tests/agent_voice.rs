@@ -406,6 +406,7 @@ const FIXTURE_CHARACTER: &str = "character = \"fixture\"\n";
 
 /// `[config]` line for [`home_with_droid`]: the droid is Claudia, the
 /// default character pack (`assets/agents/claudia`), installed the same way.
+/// Her art is in Git LFS, which CI does not fetch: only screenshots use her.
 const CLAUDIA_CHARACTER: &str = "character = \"claudia\"\n";
 
 /// A home with the droid on the fake Codex, no window: `voice` is its
@@ -1476,7 +1477,7 @@ fn shown(page: &mut browser::Cdp) -> Vec<String> {
     s["shown"].as_array().unwrap().iter().filter_map(|s| s["text"].as_str().map(str::to_owned)).collect()
 }
 
-/// The call button with Claudia on GPT-Live: a real button below the
+/// The call button on GPT-Live (with a character pack): a real button below the
 /// character, outside it and the window's drag strip, named Talk while the
 /// droid sleeps. Pressed from the keyboard it wakes the droid as a click
 /// does (the wake sound, then the connect chime once the call is up), and
@@ -1486,7 +1487,8 @@ fn shown(page: &mut browser::Cdp) -> Vec<String> {
 #[test]
 fn live_the_call_button_talks_and_ends_the_call() {
     let Some(exe) = browser::find_or_skip("live_the_call_button_talks_and_ends_the_call") else { return };
-    let th = home_with_droid("live", false, CLAUDIA_CHARACTER);
+    let shots = std::env::var_os("PORTOS_SCREENSHOTS").is_some();
+    let th = home_with_droid("live", false, if shots { CLAUDIA_CHARACTER } else { FIXTURE_CHARACTER });
     let h = th.path();
     let (_daemon, _browser, mut page, codex) = open_droid(&th, &exe);
     let button = page
@@ -1495,7 +1497,7 @@ fn live_the_call_button_talks_and_ends_the_call() {
         )
         .unwrap();
     assert_eq!(button, json!(["BUTTON", "button", "Talk", false, false, false]));
-    wait_for(Duration::from_secs(30), "Claudia", || {
+    wait_for(Duration::from_secs(30), "the character", || {
         page.eval("document.body.dataset.character === 'ready'").ok()?.as_bool()?.then_some(())
     });
     // The keyboard reaches it (the first stop), and shows where it is.
