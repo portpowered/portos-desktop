@@ -12,6 +12,10 @@ Each release also calls out every change to permissions, data retention, network
 - **The Droid settings and setup windows can be maximized.** Both have the usual minimize, maximize and close buttons (on macOS, the green button makes them full screen), and the setup and Choose agent window can now be made bigger too, never smaller than its 520 × 720. Their content stays centred, at most 640 px (settings) or 720 px (setup) wide, with Save and Cancel at the bottom.
 - **Droid window: the call button sits in the bottom-right corner.** It was centred at the bottom, where it covered the character's mouth (Claudia's, or a VRM character cropped to the head). It stays clear of the corner's resize grip.
 
+### Fixed
+
+- **The droid no longer stays stuck starting Codex after a restart.** On a busy machine Codex can take 10 to 14 seconds to answer its first request, `initialize`; the droid gave every attempt 10 seconds, so it killed each Codex just before it answered and started another just as slow, and the droid stayed on **Codex is starting (attempt N)** for minutes. Now the first attempt waits 20 seconds, the second 40 and each later one 60. A Codex that does not answer at all is still killed and started again. See [the agent guide](docs/guides/agent-avatar.md).
+
 ## [0.7.0] - 2026-12-12
 
 ### Added

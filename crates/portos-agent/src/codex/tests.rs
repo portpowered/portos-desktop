@@ -467,7 +467,7 @@ fn quick() -> Deadlines {
 }
 
 /// The fake's `requests.log`: each request's process and method.
-fn requests(home: &Path) -> Vec<(u32, String)> {
+pub(crate) fn requests(home: &Path) -> Vec<(u32, String)> {
     let text = std::fs::read_to_string(home.join("requests.log")).unwrap_or_default();
     text.lines().filter_map(|l| l.split_once(' ')).map(|(pid, method)| (pid.parse().unwrap(), method.to_owned())).collect()
 }
@@ -583,6 +583,13 @@ async fn a_codex_that_does_not_initialize_is_killed_and_may_start_later() {
     let (tx, _rx) = mpsc::channel(8);
     let Err(e) = CodexBrain::start(&home.path().join("no-codex"), home.path(), tx, None, None, None, false).await else { panic!() };
     assert!(!may_start_later(&e));
+}
+
+#[test]
+fn each_attempt_to_start_codex_waits_20_40_then_60_seconds_for_it() {
+    let d = Deadlines::default();
+    let waits: Vec<u64> = (1..=5).map(|n| d.initialize_within(n).as_secs()).collect();
+    assert_eq!(waits, [20, 40, 60, 60, 60]);
 }
 
 #[test]

@@ -81,6 +81,9 @@
 //!   `CODEX_HOME/hung.log`, so a test can check that both are killed.
 //! - With `CODEX_HOME/fake-hang-initialize` (holding a number N), the same
 //!   for the next N `initialize` requests: a Codex that never starts.
+//! - With `CODEX_HOME/fake-initialize-delay-ms` (holding a number), every
+//!   `initialize` is answered that many milliseconds late: a Codex that is
+//!   slow to start, as one was for 10 to 14 seconds on the user's machine.
 //! - A realtime start with a real SDP offer (the droid's page) is answered
 //!   by a fake realtime peer on loopback ([`portos_testkit::realtime`]): it
 //!   plays the barge-in script on the `oai-events` data channel and appends
@@ -513,7 +516,11 @@ fn main() {
             continue;
         }
         match method {
-            "initialize" => send(&mut out, &json!({"id": id, "result": {"userAgent": "portos-fake-codex/0"}})),
+            "initialize" => {
+                let delay = std::fs::read_to_string(home.join("fake-initialize-delay-ms")).ok().and_then(|t| t.trim().parse().ok());
+                std::thread::sleep(std::time::Duration::from_millis(delay.unwrap_or(0)));
+                send(&mut out, &json!({"id": id, "result": {"userAgent": "portos-fake-codex/0"}}));
+            }
             "account/read" => {
                 let account = if home.join("fake-signed-out").exists() { Value::Null } else { json!({"type": "apiKey"}) };
                 send(&mut out, &json!({"id": id, "result": {"account": account, "requiresOpenaiAuth": true}}));
