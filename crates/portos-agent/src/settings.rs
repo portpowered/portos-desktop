@@ -75,6 +75,9 @@ pub struct Settings {
     /// (`voice = "realtime"`) the page also shows the model a frame when the
     /// user starts speaking. Off by default. See [`Settings::sees`].
     pub camera: bool,
+    /// The droid's window plays short sounds as a call starts, connects
+    /// and ends (`sounds`, on by default).
+    pub sounds: bool,
 }
 
 fn text(config: &Value, key: &str) -> Option<String> {
@@ -169,6 +172,7 @@ impl Settings {
             session_idle: Duration::from_secs(idle),
             unattended: config.get("unattended").and_then(Value::as_bool).unwrap_or(true),
             camera: config.get("camera").and_then(Value::as_bool).unwrap_or(false),
+            sounds: config.get("sounds").and_then(Value::as_bool).unwrap_or(true),
         })
     }
 }
@@ -192,6 +196,8 @@ mod tests {
         assert_eq!(s.session_idle, Duration::from_secs(30));
         assert!(s.unattended);
         assert!(!s.camera);
+        assert!(s.sounds);
+        assert!(!Settings::from_config(&json!({"wake_engine": "off", "sounds": false})).unwrap().sounds);
         assert_eq!(s.voice_name, None, "GPT-Live's account voice");
         let named = Settings::from_config(&json!({"wake_engine": "off", "voice_name": "juniper"})).unwrap();
         assert_eq!(named.voice_name.as_deref(), Some("juniper"));

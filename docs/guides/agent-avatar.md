@@ -67,11 +67,15 @@ The plugin rewrites `config.toml` and `AGENTS.md` in the droid's Codex home ever
 
 ## 2. Talk to it
 
-Say the wake word, or click the character. The droid starts a session and listens. While a session is open, the window owns the microphone and the wake word is not heard. The session ends after `session_idle_seconds` (30 by default) without speech or replies. It does not run out while the window's voice call is being set up, and counts from when the call is up. A window that does not ask for its call within that time finds the session over: wake the droid again.
+Say the wake word, click the character, or press **Talk**, the round green button with a phone at the bottom of the window. The droid starts a session and listens. While a session is open, the window owns the microphone and the wake word is not heard. The session ends after `session_idle_seconds` (30 by default) without speech or replies. It does not run out while the window's voice call is being set up, and counts from when the call is up. A window that does not ask for its call within that time finds the session over: wake the droid again.
 
 The window is small, frameless and stays on top. A faint grip marks the strip along its top: drag the strip to move the window. Hovering the strip shows a bar with three buttons at its right, **⋯** (the Port OS menu), **–** (minimize) and **✕** (close); they are also reachable with Tab, which shows the bar, and are labelled for screen readers. The strip covers only the top 22 pixels, so clicking the character still wakes the droid. Closing the window does not stop the droid, and the droid does not open it again by itself: the tray's **Open droid** (or clicking the tray icon, `show-avatar`) opens it again, as does `portos instances restart agent`.
 
 The **⋯** menu has the tray's actions: **Choose agent…** and **Setup…** open the tray's window at its agents or its setup, and **Start at sign-in** turns starting Port OS at sign-in on or off (a tick shows it is on). Enter, Space or ↓ opens it, the arrow keys, Home and End move through it, and Escape closes it; a click outside only closes it. The droid runs the `portos-tray` beside `portos` for this (`--choose-agent`, `--setup`, `--start-at-sign-in`, `--status`; see [the tray launcher](cli.md#the-tray-launcher-portos-tray)). Choose agent and Setup need the tray to be running, and the droid never starts one itself; where there is no tray (Linux, a build from source) or none runs, the items are greyed out and the menu says why: **The Port OS tray isn't installed here** or **The Port OS tray isn't running**. A tray that fails says why in the menu too.
+
+**The call button.** At the bottom of the window, a round button starts and ends calls. While the droid sleeps or waits it is green with a phone and is named **Talk**. From the click (or the wake word) until the session ends it is red with the phone turned down and is named **End call**. That includes **Connecting…**, so a call that is slow to connect can be cancelled. End call hangs up on the page, tells the worker (`POST /v1/ended` with `hang-up`), and the worker ends the session at once, even while the droid is thinking or speaking. The pill then says **Call ended** and the droid goes back to sleep. The button is a real button: Tab reaches it, it shows a focus ring, Enter or Space presses it, and screen readers read its name. It does not drag the window, and it does not animate with **reduce motion** set. It is hidden while the droid sets up or signs in.
+
+**Sounds.** The window plays short tones, like Echo's, so that you can hear when a call starts and ends: a rising two-note tone (750 Hz, then 1000 Hz) when you click or say the wake word, a short chime when the call connects, and a falling tone (1000 Hz, then 750 Hz) when the call ends for any reason. A call that fails plays a lower falling tone (500 Hz, then 375 Hz). The chime fades out as soon as the droid starts talking, so it never covers the droid's first words. The tones are quiet, are made in the page (there are no sound files), and play only on this computer: they are not sent into the call. To turn them off, set `sounds = false` ([settings](#5-settings)).
 
 A small pill under the window strip says what the droid is doing:
 
@@ -84,7 +88,7 @@ A small pill under the window strip says what the droid is doing:
 | **Listening** | In a session, while you can talk. |
 | **Thinking** | The droid is working on what you said. |
 | **Speaking** | The droid is talking, or showing its reply. |
-| **Call ended** | For 2.5 seconds after the session ends. |
+| **Call ended** | For 2.5 seconds after the session ends, or after you press End call. |
 | **Couldn't connect: …** | For 8 seconds when the call fails, with the reason (the microphone, Codex's answer, a connection that failed). |
 | The reason | For 8 seconds when the droid cannot take a click: **Codex isn't ready** (Codex is starting, missing or stopped), **Sign in to ChatGPT first**, or **Couldn't reach the droid** (its worker is not running). |
 
@@ -134,6 +138,10 @@ The droid plays each gesture at most once a reply, and only from words that name
 To add a gesture, or change a built-in one, put a definition in Echo's emote format (format 1: a `name`, a `description` the brain reads, `duration_ms` from 300 to 8000, and 2 to 32 `keyframes` from 0 to `duration_ms`) in a file named `<name>.json` in an `emotes` folder beside the droid's `vrm` file (a character pack plays only the gestures its manifest maps). Names are lowercase letters, digits and `_`. The brain sees the folder's gestures when its next conversation starts; a file that is not a valid definition of its name is skipped, and the worker logs why. The eyes play a small hop for a gesture of their own.
 
 With no window open the tool answers [`NO_AVATAR_PAGE`](../reference/errors.md#no_avatar_page), and a name that is no gesture [`UNKNOWN_GESTURE`](../reference/errors.md#unknown_gesture); the droid says so.
+
+### Hanging up
+
+Say goodbye, or ask the droid to hang up or end the call, and it says a short goodbye and hangs up itself. Its Codex brain has an `end_call` tool. On GPT-Live (`live`) the call starts with a rule that tells GPT-Live to hand hanging up to the brain. When the tool is called, the worker waits until the droid has stopped speaking for a second, so the goodbye is heard, but never more than 6 seconds. Then it ends the session as End call does: the pill says **Call ended** and the falling tone plays. The tool is offered only when `voice` is `live` or `realtime`. In a text request (a Port OS message, or `voice = "off"`) there is no call: the tool answers that there is nothing to hang up and hangs up nothing.
 
 ### Surfaces
 

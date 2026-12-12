@@ -36,6 +36,13 @@
 //!   voice, a call whose transcript asks for a wave and a nod, and whose
 //!   droid answers without refusing, plays both on the page, in order, with
 //!   no `gesture` tool call.
+//! - The call button: Talk (pressed from the keyboard) wakes the droid as a
+//!   click does, and End call hangs up: the worker ends the session, also
+//!   while the call still connects (the page never connects it). The
+//!   droid's `end_call` tool hangs up too, once its goodbye has played.
+//!   The page's sounds play at each step: the wake, the call connecting,
+//!   the call ending. With `PORTOS_SCREENSHOTS` set to a folder, the button
+//!   tests save `call-button-*.png` there (Claudia, and the eyes).
 //!
 //! With no browser, the tests fail in CI (`CI` set) and are skipped
 //! elsewhere. Needs `cargo build --workspace` first.
@@ -397,16 +404,27 @@ impl Voice {
 /// does.
 const FIXTURE_CHARACTER: &str = "character = \"fixture\"\n";
 
+/// `[config]` line for [`home_with_droid`]: the droid is Claudia, the
+/// default character pack (`assets/agents/claudia`), installed the same way.
+/// Her art is in Git LFS, which CI does not fetch: only screenshots use her.
+const CLAUDIA_CHARACTER: &str = "character = \"claudia\"\n";
+
 /// A home with the droid on the fake Codex, no window: `voice` is its
 /// setting, and `extra` more `[config]` lines ([`FIXTURE_CHARACTER`] among
 /// them, the fake character pack).
 fn home_with_droid(voice: &str, camera: bool, extra: &str) -> TestHome {
     let th = TestHome::new();
-    let extra = if extra.contains(FIXTURE_CHARACTER) {
+    let pack = [
+        (FIXTURE_CHARACTER, fixture_pack()),
+        (CLAUDIA_CHARACTER, Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/agents/claudia")),
+    ]
+    .into_iter()
+    .find(|(line, _)| extra.contains(line));
+    let extra = if let Some((line, pack)) = pack {
         let dest = th.home.instance_data_dir("agent").join(portos_agent::character::DATA_DIR);
         std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
-        portos_agent::character::install(&portos_agent::character::check(&fixture_pack()).unwrap(), &dest).unwrap();
-        extra.replace(FIXTURE_CHARACTER, &format!("character = {}\n", toml::Value::String(dest.display().to_string())))
+        portos_agent::character::install(&portos_agent::character::check(&pack).unwrap(), &dest).unwrap();
+        extra.replace(line, &format!("character = {}\n", toml::Value::String(dest.display().to_string())))
     } else {
         extra.to_owned()
     };
@@ -882,7 +900,7 @@ fn the_tool_saw(seen: &Seen) {
     let media = seen.probe["media"].as_array().unwrap();
     assert!(media.first().is_some_and(|c| c["video"].is_object() && c["audio"].is_object()), "{media:?}");
     assert!(
-        seen.threads.lines().all(|l| l.ends_with("tools: show_surface,update_surface,close_surface,camera,gesture")),
+        seen.threads.lines().all(|l| l.ends_with("tools: show_surface,update_surface,close_surface,camera,gesture,end_call")),
         "threads: {}",
         seen.threads
     );
@@ -1015,7 +1033,7 @@ fn live_the_camera_tool_without_a_camera() {
     let Some(seen) = voice_call("live_the_camera_tool_without_a_camera", Voice::Live, true, false, NO_CAMERA, None) else { return };
     check_subtitles_and_barge_in(&seen.probe, Voice::Live);
     assert!(
-        seen.threads.lines().all(|l| l.ends_with("tools: show_surface,update_surface,close_surface,camera,gesture")),
+        seen.threads.lines().all(|l| l.ends_with("tools: show_surface,update_surface,close_surface,camera,gesture,end_call")),
         "threads: {}",
         seen.threads
     );
@@ -1087,7 +1105,7 @@ fn check_gesture_while_speaking(seen: &Seen, name: &str) {
     let g = &seen.gestures;
     assert_eq!(seen.gesture_answers, [json!({"name": name, "success": true, "reason": null})]);
     assert!(
-        seen.threads.lines().all(|l| l.ends_with("tools: show_surface,update_surface,close_surface,gesture")),
+        seen.threads.lines().all(|l| l.ends_with("tools: show_surface,update_surface,close_surface,gesture,end_call")),
         "threads: {}",
         seen.threads
     );
@@ -1359,6 +1377,249 @@ fn live_a_call_codex_drops_then_a_click_calls_again() {
     // The failure is not followed by "Call ended".
     let last = shown.iter().rposition(|s| *s == failed).unwrap();
     assert!(!shown[last..].contains(&"Call ended"), "{shown:?}");
+}
+
+// ---- The call button -----------------------------------------------------------
+
+/// Records the call button's accessible name each time it changes (`""`
+/// while hidden), the page's sounds (`droid-earcon`) and what it posts to
+/// `/v1/ended`, in `window.__button`.
+const BUTTON_PROBE: &str = r#"
+(() => {
+  const b = (window.__button = { names: [], earcons: [], ended: [] });
+  const now = () => performance.now();
+  window.addEventListener("droid-earcon", (e) => b.earcons.push({ at: now(), kind: e.detail.kind, played: e.detail.played }));
+  const f = window.fetch;
+  window.fetch = (u, o) => {
+    if (String(u).startsWith("/v1/ended")) b.ended.push({ at: now(), body: String((o && o.body) || "") });
+    return f(u, o);
+  };
+  document.addEventListener("DOMContentLoaded", () => {
+    const el = document.getElementById("call");
+    if (!el) return;
+    let last = null;
+    const record = () => {
+      const name = el.hidden ? "" : el.getAttribute("aria-label");
+      if (name !== last) b.names.push(name);
+      last = name;
+    };
+    new MutationObserver(record).observe(el, { attributes: true });
+    record();
+  });
+})();
+"#;
+
+/// The call button's accessible name now.
+const BUTTON_NAME: &str = "document.getElementById('call').getAttribute('aria-label')";
+
+/// The droid's page, open on a daemon running it, with the probes: the
+/// daemon, the browser, the page and the fake Codex's home. With
+/// `PORTOS_SCREENSHOTS` set, the page is the window's size (360 by 480)
+/// over a dark desktop.
+fn open_droid(th: &TestHome, exe: &Path) -> (Kill, Browser, browser::Cdp, PathBuf) {
+    let h = th.path();
+    let daemon = start_daemon(h);
+    wait_for(Duration::from_secs(30), "the droid", || (state(h) == "idle").then_some(()));
+    let codex = th.home.instance_data_dir("agent").join("codex");
+    std::fs::create_dir_all(&codex).unwrap();
+    let url = std::fs::read_to_string(th.home.instance_data_dir("agent").join("avatar-url")).unwrap();
+    let extra: Vec<OsString> = vec![format!("--use-file-for-fake-audio-capture={}", microphone(h).display()).into()];
+    let browser = Browser::launch(exe, &h.join("browser-profile"), &h.join("browser.log"), &extra);
+    let mut page = browser.page();
+    if std::env::var_os("PORTOS_SCREENSHOTS").is_some() {
+        page.call("Emulation.setDeviceMetricsOverride", json!({"width": 360, "height": 480, "deviceScaleFactor": 2, "mobile": false}))
+            .unwrap();
+        page.call("Emulation.setDefaultBackgroundColorOverride", json!({"color": {"r": 38, "g": 50, "b": 56, "a": 1}})).unwrap();
+    }
+    page.open_with(&[PROBE, STATUS_PROBE, BUTTON_PROBE].join("\n"), url.trim()).unwrap();
+    wait_for(Duration::from_secs(60), "the page", || {
+        let p = page.eval("window.__probe || null").ok()?;
+        p["frames"].as_array().is_some_and(|f| !f.is_empty()).then_some(())
+    });
+    (daemon, browser, page, codex)
+}
+
+/// Saves the page as `call-button-<name>.png` in `PORTOS_SCREENSHOTS`, if
+/// set.
+fn screenshot(page: &mut browser::Cdp, name: &str) {
+    let Some(dir) = std::env::var_os("PORTOS_SCREENSHOTS") else { return };
+    let shot = page.call("Page.captureScreenshot", json!({"format": "png"})).unwrap();
+    let png = base64::engine::general_purpose::STANDARD.decode(shot["data"].as_str().unwrap()).unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(Path::new(&dir).join(format!("call-button-{name}.png")), png).unwrap();
+}
+
+/// Presses `key` (`Tab`, `Enter` or ` `), as the keyboard does.
+fn press(page: &mut browser::Cdp, key: &str) {
+    let (code, vk, text) = match key {
+        "Tab" => ("Tab", 9, ""),
+        "Enter" => ("Enter", 13, "\r"),
+        _ => ("Space", 32, " "),
+    };
+    for kind in ["keyDown", "keyUp"] {
+        let mut event = json!({"type": kind, "key": key, "code": code, "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk});
+        if kind == "keyDown" && !text.is_empty() {
+            event["text"] = json!(text);
+        }
+        page.call("Input.dispatchKeyEvent", event).unwrap();
+    }
+}
+
+/// The kinds of the sounds the page played, in order.
+fn earcons(page: &mut browser::Cdp) -> Vec<String> {
+    let b = page.eval("window.__button").unwrap();
+    b["earcons"].as_array().unwrap().iter().map(|e| e["kind"].as_str().unwrap().to_owned()).collect()
+}
+
+/// The status pill's texts, in order.
+fn shown(page: &mut browser::Cdp) -> Vec<String> {
+    let s = page.eval("window.__status").unwrap();
+    s["shown"].as_array().unwrap().iter().filter_map(|s| s["text"].as_str().map(str::to_owned)).collect()
+}
+
+/// The call button on GPT-Live (with a character pack): a real button below the
+/// character, outside it and the window's drag strip, named Talk while the
+/// droid sleeps. Pressed from the keyboard it wakes the droid as a click
+/// does (the wake sound, then the connect chime once the call is up), and
+/// is named End call from then on. End call hangs up: the page tells the
+/// worker (`/v1/ended`, `hang-up`), the session ends, the pill says the
+/// call ended (with the falling sound) and the button is Talk again.
+#[test]
+fn live_the_call_button_talks_and_ends_the_call() {
+    let Some(exe) = browser::find_or_skip("live_the_call_button_talks_and_ends_the_call") else { return };
+    let shots = std::env::var_os("PORTOS_SCREENSHOTS").is_some();
+    let th = home_with_droid("live", false, if shots { CLAUDIA_CHARACTER } else { FIXTURE_CHARACTER });
+    let h = th.path();
+    let (_daemon, _browser, mut page, codex) = open_droid(&th, &exe);
+    let button = page
+        .eval(
+            "(() => { const b = document.getElementById('call'); return [b.tagName, b.type, b.getAttribute('aria-label'),              document.getElementById('stage').contains(b), b.closest('#droid-frame') !== null, b.hidden]; })()",
+        )
+        .unwrap();
+    assert_eq!(button, json!(["BUTTON", "button", "Talk", false, false, false]));
+    wait_for(Duration::from_secs(30), "the character", || {
+        page.eval("document.body.dataset.character === 'ready'").ok()?.as_bool()?.then_some(())
+    });
+    // The keyboard reaches it (the first stop), and shows where it is.
+    press(&mut page, "Tab");
+    let ring = page
+        .eval("(() => { const b = document.getElementById('call'); return [document.activeElement === b, getComputedStyle(b).outlineStyle]; })()")
+        .unwrap();
+    assert_eq!(ring, json!([true, "solid"]));
+    screenshot(&mut page, "talk-claudia");
+
+    press(&mut page, "Enter");
+    assert_eq!(page.eval(BUTTON_NAME).unwrap(), "End call", "End call from the press on");
+    wait_for(Duration::from_secs(30), "the call", || calls(&codex).iter().any(|l| l.starts_with("v3")).then_some(()));
+    wait_for(Duration::from_secs(30), "the call up", || shown(&mut page).iter().any(|s| s == "Listening").then_some(()));
+    wait_for(Duration::from_secs(10), "the connect chime", || (earcons(&mut page).len() == 2).then_some(()));
+    assert_ne!(state(h), "idle");
+    assert_eq!(page.eval(BUTTON_NAME).unwrap(), "End call");
+    page.eval("document.activeElement.blur(), true").unwrap();
+    screenshot(&mut page, "end-call-claudia");
+
+    page.eval("document.getElementById('call').click(), true").unwrap();
+    assert_eq!(page.eval(BUTTON_NAME).unwrap(), "Talk", "Talk again once hung up");
+    wait_for(Duration::from_secs(10), "the session to end", || (state(h) == "idle").then_some(()));
+    let b = page.eval("window.__button").unwrap();
+    let ended: Vec<&str> = b["ended"].as_array().unwrap().iter().filter_map(|e| e["body"].as_str()).collect();
+    assert_eq!(ended, ["hang-up"], "{b}");
+    assert_eq!(earcons(&mut page), ["wake", "connect", "end"]);
+    assert!(b["earcons"].as_array().unwrap().iter().all(|e| e["played"] == true), "{b}");
+    let names: Vec<&str> = b["names"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert_eq!(names, ["Talk", "End call", "Talk"], "{b}");
+    let shown = shown(&mut page);
+    assert_eq!(shown.iter().filter(|s| *s == "Call ended").count(), 1, "{shown:?}");
+    assert!(std::fs::read_to_string(h.join("daemon.log")).unwrap().contains("agent: the user hung up"));
+    // One call: the hung-up session was not called again.
+    assert_eq!(calls(&codex).iter().filter(|l| l.starts_with("v3")).count(), 1);
+}
+
+/// End call while the call still connects (Codex slow to answer, as when
+/// the user's droid hung on Connecting…): the page stops, the worker ends
+/// the session, and the late answer connects nothing. No connect chime, no
+/// Listening; the pill says the call ended. The eyes, with the sounds off
+/// (`sounds = false`): announced, not played.
+#[test]
+fn live_end_call_while_connecting_cancels_the_call() {
+    let Some(exe) = browser::find_or_skip("live_end_call_while_connecting_cancels_the_call") else { return };
+    let th = home_with_droid("live", false, "sounds = false\n");
+    let h = th.path();
+    let (_daemon, _browser, mut page, codex) = open_droid(&th, &exe);
+    std::fs::write(codex.join("fake-call-delay-ms"), "3000").unwrap();
+    screenshot(&mut page, "talk-eyes");
+    page.eval("document.getElementById('stage').click(), true").unwrap();
+    wait_for(Duration::from_secs(30), "the call to be asked for", || (page.eval("window.__status.calls").ok()? == 1).then_some(()));
+    assert_eq!(shown(&mut page).last().map(String::as_str), Some("Connecting…"));
+    assert_eq!(page.eval(BUTTON_NAME).unwrap(), "End call");
+    screenshot(&mut page, "connecting-eyes");
+
+    page.eval("document.getElementById('call').focus(), true").unwrap();
+    press(&mut page, " ");
+    assert_eq!(page.eval(BUTTON_NAME).unwrap(), "Talk");
+    assert_eq!(shown(&mut page).last().map(String::as_str), Some("Call ended"));
+    wait_for(Duration::from_secs(10), "the session to end", || (state(h) == "idle").then_some(()));
+    // The late answer comes, and connects nothing.
+    wait_for(Duration::from_secs(30), "Codex's late answer", || {
+        let log = page.eval("window.__log").ok()?;
+        log.as_array()?.iter().any(|l| l["k"] == "call answered").then_some(())
+    });
+    let log = page.eval("window.__log").unwrap();
+    assert!(!log.as_array().unwrap().iter().any(|l| l["k"] == "answer set"), "{log}");
+    assert_eq!(state(h), "idle");
+    let shown = shown(&mut page);
+    assert!(!shown.iter().any(|s| s == "Listening"), "{shown:?}");
+    let b = page.eval("window.__button").unwrap();
+    assert_eq!(earcons(&mut page), ["wake", "end"], "{b}");
+    assert!(b["earcons"].as_array().unwrap().iter().all(|e| e["played"] == false), "{b}");
+    let ended: Vec<&str> = b["ended"].as_array().unwrap().iter().filter_map(|e| e["body"].as_str()).collect();
+    assert_eq!(ended, ["hang-up"], "{b}");
+}
+
+/// The droid hangs up (the fake Codex calls `end_call` mid-reply, as the
+/// agent does when told goodbye): the tool answers that the call is ending,
+/// and the session ends only once the voice has been quiet for a second,
+/// not while the droid speaks. GPT-Live was told it can hang up. The page
+/// sounds the call ending.
+#[test]
+fn live_the_droid_hangs_up_after_its_goodbye() {
+    let Some(exe) = browser::find_or_skip("live_the_droid_hangs_up_after_its_goodbye") else { return };
+    let th = home_with_droid("live", false, "");
+    let h = th.path();
+    let (_daemon, _browser, mut page, codex) = open_droid(&th, &exe);
+    std::fs::write(codex.join("fake-end-call-in-call"), "").unwrap();
+    page.eval("document.getElementById('call').click(), true").unwrap();
+    wait_for(Duration::from_secs(30), "end_call", || (!jsonl(&codex, "end_call.jsonl").is_empty()).then_some(()));
+    let answer = &jsonl(&codex, "end_call.jsonl")[0];
+    assert_eq!(answer["success"], true, "{answer}");
+    assert!(answer["text"].as_str().unwrap().contains("call is ending"), "{answer}");
+    wait_for(Duration::from_secs(20), "the session to end", || (state(h) == "idle").then_some(()));
+
+    let p = page.eval("window.__probe").unwrap();
+    let frames = p["frames"].as_array().unwrap();
+    let spoke = frames.iter().position(|f| f["state"] == "speaking").expect("the droid spoke");
+    let idle_at = frames[spoke..].iter().find(|f| f["state"] == "idle").expect("the session ended")["at"].as_f64().unwrap();
+    // The voice was quiet as the session ended, and had been for a second.
+    let flags: Vec<(f64, bool)> = p["speaking"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| (s["at"].as_f64().unwrap(), s["on"] == true))
+        .filter(|(at, _)| *at < idle_at)
+        .collect();
+    let (last_at, last_on) = *flags.last().expect("the speaking flag");
+    assert!(!last_on, "ended while the droid spoke: {flags:?}, idle at {idle_at}");
+    assert!(idle_at - last_at >= 950.0, "ended {} ms after the voice stopped", idle_at - last_at);
+    assert!(flags.iter().any(|(_, on)| *on), "{flags:?}");
+
+    assert_eq!(earcons(&mut page), ["wake", "connect", "end"]);
+    let b = page.eval("window.__button").unwrap();
+    assert!(!b["ended"].as_array().unwrap().iter().any(|e| e["body"] == "hang-up"), "the user did not hang up: {b}");
+    assert!(std::fs::read_to_string(h.join("daemon.log")).unwrap().contains("agent: the droid hangs up"));
+    let threads = std::fs::read_to_string(codex.join("threads.log")).unwrap();
+    assert!(threads.lines().next().unwrap().contains("end_call"), "{threads}");
+    let start = &jsonl(&codex, "realtime.jsonl")[0];
+    assert!(told(start, "end_call tool"), "{start}");
 }
 
 // ---- Character packs ---------------------------------------------------------

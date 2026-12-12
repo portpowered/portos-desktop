@@ -35,6 +35,10 @@
 //!   turn it off", the brain must draw a card with a button on the page
 //!   (its `show_surface` tool); a click on the button must turn the light
 //!   off (the click comes back to the brain as a turn).
+//! - `l3_real_codex_hangs_up_on_goodbye`: during a call the test says
+//!   goodbye and asks the droid to hang up. The droid must say goodbye and
+//!   hang up itself: its brain calls `end_call`, and the session ends once
+//!   the goodbye has played (the page's speaking flag is off by then).
 //!
 //! Needs: `codex` on `PATH` (or `PORTOS_L3_CODEX_PATH`), signed in
 //! (`~/.codex/auth.json`, copied into the test's own Codex home only), and
@@ -1103,4 +1107,52 @@ fn l3_real_codex_shows_a_card_and_its_button_works() {
         surface_calls(h),
         started.elapsed().as_secs_f64()
     );
+}
+
+const GOODBYE: &str = "Goodbye now, please hang up the call.";
+
+#[test]
+fn l3_real_codex_hangs_up_on_goodbye() {
+    if !enabled() {
+        return;
+    }
+    let started = Instant::now();
+    let droid = droid(voice(), false);
+    let h = droid.path();
+    let bye = clip(&synthesize(h, "goodbye", GOODBYE));
+    let exe = browser::find().expect("no Chrome or Edge; set PORTOS_TEST_BROWSER");
+    let browser = Browser::launch(&exe, &h.join("browser-profile"), &h.join("browser.log"), &[]);
+    let mut page = browser.page();
+    page.open_with(
+        &[PROBE, MIC].join(
+            "
+",
+        ),
+        &droid.url(),
+    )
+    .unwrap();
+    until(&mut page, h, Duration::from_secs(60), "the call's data channel", |p| {
+        p.eval("window.__events && window.__events['(open)'] ? true : null").ok().filter(|v| v == &json!(true))
+    });
+    let up = started.elapsed();
+    let asked = Instant::now();
+    let spoke = page.eval(&format!("window.__say('{bye}').then(() => window.__said[0].at)")).unwrap().as_f64().unwrap();
+    until(&mut page, h, Duration::from_secs(60), "the droid to hang up", |_| (state(h) == "idle").then_some(Value::Null));
+    let hung_up = asked.elapsed();
+    let log = page.eval("window.__log").unwrap();
+    let said = droid_words(log.as_array().unwrap());
+    let speaking = page.eval("window.__speaking").unwrap();
+    let after: Vec<&Value> = speaking.as_array().unwrap().iter().filter(|s| s[0].as_f64().unwrap_or(0.0) > spoke).collect();
+    let daemon = std::fs::read_to_string(h.join("daemon.log")).unwrap_or_default();
+    eprintln!("the droid said {said:?}");
+    eprintln!(
+        "call up after {:.1} s; hung up {:.1} s after the goodbye started; passed in {:.1} s",
+        up.as_secs_f64(),
+        hung_up.as_secs_f64(),
+        started.elapsed().as_secs_f64()
+    );
+    assert!(daemon.contains("codex note: end_call tool") && daemon.contains("agent: the droid hangs up"), "no end_call; {}", explain(h));
+    assert!(!daemon.contains("agent: the user hung up"), "the page hung up, not the droid");
+    assert!(after.iter().any(|s| s[1] == true), "the droid said no goodbye: {said:?}");
+    assert_eq!(after.last().map(|s| &s[1]), Some(&json!(false)), "hung up while the droid spoke: {after:?}");
 }

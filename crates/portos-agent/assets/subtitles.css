@@ -8,7 +8,8 @@
   position: fixed;
   left: var(--space-6, 24px);
   right: var(--space-6, 24px);
-  bottom: var(--space-4, 16px);
+  /* Above the call button (avatar.css). */
+  bottom: calc(var(--space-4, 16px) + var(--droid-call-space, 0px));
   z-index: 2;
   box-sizing: border-box;
   width: fit-content;
