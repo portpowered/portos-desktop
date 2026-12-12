@@ -3,6 +3,11 @@ on a loopback port that speaks enough CASTV2 for a sender (receiver status,
 volume, launching and stopping apps, and one media session), and a fake
 mDNS responder for ``_googlecast._tcp.local``.
 
+Its Default Media Receiver behaves like Google's (CAF): it quits, stopping
+what it plays, when its last sender closes its virtual connection with a
+``CLOSE``, and when the media it plays ends. A sender whose socket closes
+without a ``CLOSE`` leaves it running.
+
 ``test-only-cert.pem`` and ``test-only-key.pem`` are a self-signed pair made
 for these tests only; they protect nothing.
 
@@ -16,7 +21,7 @@ import ssl
 import struct
 import threading
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 HERE = Path(__file__).resolve().parent
 RECEIVER = "urn:x-cast:com.google.cast.receiver"
@@ -82,6 +87,9 @@ class FakeCast:
         self.media: Optional[Dict[str, Any]] = None
         self.commands: List[Tuple[str, Dict[str, Any]]] = []
         self.connections = 0
+        self.open = 0  # connections not yet closed
+        self.senders: Dict[str, Set[int]] = {}  # destination -> connections with a virtual connection to it
+        self.closes: List[str] = []  # the destination of every virtual-connection CLOSE
         self.refuse_next: Optional[str] = None  # answer the next command with this error type
         self.drop_next = False  # close the connection instead of answering the next command
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -123,6 +131,14 @@ class FakeCast:
             self.app = self._app(app_id, name, media=media_state is not None)
             self.media = {"mediaSessionId": 7, "playerState": media_state, "currentTime": 12.5, "media": {"metadata": {"title": title}}} if media_state else None
 
+    def finish_media(self) -> None:
+        """The media plays to its end: the session closes, and the Default
+        Media Receiver quits with it."""
+        with self.lock:
+            self.media = None
+            if self.app and self.app["appId"] == DEFAULT_MEDIA_RECEIVER:
+                self.app = None
+
     def _app(self, app_id: str, name: str, media: bool = True) -> Dict[str, Any]:
         namespaces = [{"name": "urn:x-cast:com.google.cast.debugoverlay"}] + ([{"name": MEDIA}] if media else [])
         return {"appId": app_id, "displayName": name, "sessionId": f"session-{app_id}", "transportId": f"transport-{app_id}", "namespaces": namespaces, "isIdleScreen": False}
@@ -143,6 +159,8 @@ class FakeCast:
             return
         with self.lock:
             self.connections += 1
+            self.open += 1
+            client = self.connections
         pinged = False
         try:
             while True:
@@ -156,6 +174,9 @@ class FakeCast:
                 f = _fields(body)
                 source, destination, namespace = (f[k].decode() for k in (2, 3, 4))
                 payload = json.loads(f[6])
+                if namespace == CONNECTION:
+                    self._virtual_connection(client, destination, payload.get("type"))
+                    continue
                 if not pinged and namespace != CONNECTION:
                     # A heartbeat the sender must answer before it gets its reply.
                     sock.sendall(_frame("receiver-0", source, HEARTBEAT, {"type": "PING"}))
@@ -170,6 +191,24 @@ class FakeCast:
             return
         finally:
             sock.close()
+            with self.lock:
+                # A socket closed without a CLOSE ends its virtual
+                # connections, but no app takes it as its sender leaving.
+                for clients in self.senders.values():
+                    clients.discard(client)
+                self.open -= 1
+
+    def _virtual_connection(self, client: int, destination: str, kind: Any) -> None:
+        with self.lock:
+            clients = self.senders.setdefault(destination, set())
+            if kind == "CONNECT":
+                clients.add(client)
+            elif kind == "CLOSE":
+                self.closes.append(destination)
+                clients.discard(client)
+                app = self.app
+                if not clients and app and app["transportId"] == destination and app["appId"] == DEFAULT_MEDIA_RECEIVER:
+                    self.app, self.media = None, None
 
     @staticmethod
     def _read(sock: ssl.SSLSocket, n: int) -> Optional[bytes]:
@@ -191,10 +230,14 @@ class FakeCast:
     def _handle(self, destination: str, namespace: str, p: Dict[str, Any]) -> Any:
         kind = p.get("type")
         with self.lock:
-            if namespace in (CONNECTION, HEARTBEAT):
+            if namespace == HEARTBEAT:
                 return None
+            if kind == "GET_STATUS" and namespace == RECEIVER:
+                return self._receiver_status()
+            if namespace == MEDIA and not (self.app and destination == self.app["transportId"]):
+                return None  # No app has this transport: nothing answers.
             if kind == "GET_STATUS":
-                return self._receiver_status() if namespace == RECEIVER else self._media_status()
+                return self._media_status()
             self.commands.append((namespace, {k: v for k, v in p.items() if k != "requestId"}))
             if self.drop_next:
                 self.drop_next = False

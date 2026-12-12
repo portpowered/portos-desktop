@@ -29,7 +29,8 @@ sys.path.insert(0, str(PLUGIN))
 sys.dont_write_bytecode = True
 
 import cast_discovery  # noqa: E402
-from fake_cast import RECEIVER, MEDIA, FakeCast, FakeResponder  # noqa: E402
+import castv2  # noqa: E402
+from fake_cast import CONNECTION, DEFAULT_MEDIA_RECEIVER, RECEIVER, MEDIA, FakeCast, FakeResponder  # noqa: E402
 
 PREFIX = "port1/systems/zero/capability-interfaces/"
 
@@ -148,6 +149,22 @@ class CastTests(unittest.TestCase):
     def commands(self, device, namespace=None):
         return [(ns, p) for ns, p in device.commands if namespace in (None, ns)]
 
+    def settled(self, device):
+        """Waits until the device has read everything sent to it and every
+        connection to it has closed, so its state is the one the plugin left."""
+        self.wait_for(lambda: device.open == 0)
+        return device
+
+    def wait_for(self, condition):
+        deadline = time.monotonic() + 10
+        while not condition():
+            self.assertLess(time.monotonic(), deadline, "timed out")
+            time.sleep(0.01)
+
+    def playing(self, w, native):
+        attrs = w.call("attributes/query", {"instanceId": "cast", "nativeId": native})["result"]["attributes"]
+        return attrs["playback-state"]["value"], attrs["now-playing"]
+
     def test_a_device_becomes_a_speaker_and_media_player_route(self):
         tv = self.device(volume=0.25)
         w, [native] = self.started(tv)
@@ -240,6 +257,61 @@ class CastTests(unittest.TestCase):
         self.ok(w.dispatch(native, "media-player/play-uri", {"uri": "https://example.com/radio", "sourceType": "LIVE_STREAM"}))
         self.assertEqual([p["type"] for _, p in tv.commands], ["LAUNCH", "LOAD", "LOAD"])
         self.assertEqual(tv.commands[-1][1]["media"]["streamType"], "LIVE")
+
+    def test_play_uri_leaves_the_media_receiver_playing_until_stopped(self):
+        tv = self.device()
+        w, [native] = self.started(tv)
+        self.ok(w.dispatch(native, "media-player/play-uri", {"uri": "https://example.com/clip.mp3", "title": "A clip"}))
+        self.settled(tv)
+        self.assertEqual((tv.app["appId"], tv.media["playerState"]), (DEFAULT_MEDIA_RECEIVER, "PLAYING"), "the receiver still plays once the plugin has gone")
+        transport = tv.app["transportId"]
+        self.assertNotIn(transport, tv.closes, "the plugin left the receiver's virtual connection to end with the socket")
+        self.assertEqual(set(tv.closes), {"receiver-0"})
+        # Reading it, as `portos devices show` does, sees it playing and leaves it playing.
+        state, now = self.playing(w, native)
+        self.assertEqual((state, now["active"], now["appId"], now["name"]), ("PLAYING", True, DEFAULT_MEDIA_RECEIVER, "A clip"))
+        self.settled(tv)
+        self.assertEqual(tv.media["playerState"], "PLAYING")
+        # Pause and play keep it running too.
+        self.ok(w.dispatch(native, "media-player/pause"))
+        self.assertEqual(self.settled(tv).media["playerState"], "PAUSED")
+        self.ok(w.dispatch(native, "media-player/play"))
+        self.assertEqual(self.settled(tv).media["playerState"], "PLAYING")
+        self.assertNotIn(transport, tv.closes)
+        # Stop ends it: the receiver, which shows nothing but its media, quits.
+        self.ok(w.dispatch(native, "media-player/stop"))
+        self.assertEqual(tv.commands[-1], (RECEIVER, {"type": "STOP", "sessionId": "session-CC1AD845"}))
+        self.assertIsNone(self.settled(tv).app)
+        self.assertEqual(self.playing(w, native), ("STOPPED", {"active": False}))
+
+    def test_media_that_played_to_its_end_reads_as_stopped(self):
+        tv = self.device()
+        w, [native] = self.started(tv)
+        self.ok(w.dispatch(native, "media-player/play-uri", {"uri": "https://example.com/clip.mp3"}))
+        self.assertEqual(self.playing(w, native)[0], "PLAYING")
+        tv.finish_media()
+        self.assertEqual(self.playing(w, native), ("STOPPED", {"active": False}))
+        self.assertEqual(w.routes()[native]["availability"], "ready")
+        self.assertEqual([p["type"] for _, p in tv.commands], ["LAUNCH", "LOAD"], "reading sent no command")
+
+    def test_the_fake_media_receiver_quits_when_its_last_sender_closes(self):
+        # What the plugin must not do, shown on the fake so the tests above
+        # are not passing on a receiver that never quits.
+        tv = self.device()
+        tv.run_app(app_id=DEFAULT_MEDIA_RECEIVER, name="Default Media Receiver")
+        transport = tv.app["transportId"]
+        a, b = castv2.Connection("127.0.0.1", tv.port, 3), castv2.Connection("127.0.0.1", tv.port, 3)
+        self.addCleanup(a.close)
+        self.addCleanup(b.close)
+        a.join(transport)
+        b.join(transport)
+        self.wait_for(lambda: len(tv.senders.get(transport, ())) == 2)
+        a._send(transport, CONNECTION, {"type": "CLOSE"})
+        self.wait_for(lambda: tv.closes.count(transport) == 1)
+        self.assertIsNotNone(tv.app, "another sender is still connected")
+        b._send(transport, CONNECTION, {"type": "CLOSE"})
+        self.wait_for(lambda: tv.app is None)
+        self.assertIsNone(tv.media)
 
     def test_a_refused_command_changed_nothing_and_a_lost_answer_is_outcome_unknown(self):
         tv = self.device()

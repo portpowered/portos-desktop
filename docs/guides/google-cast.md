@@ -69,7 +69,7 @@ Without a daemon, each command starts the plugin, finds the devices, runs and st
 | `media-player` | `play`, `pause`, `stop`, `play-uri` (`{"uri": "https://...", "title"?, "sourceType"?: "FILE" or "LIVE_STREAM", "offsetInMilliseconds"?}`) | `playback-state` (`PLAYING`, `PAUSED`, `STOPPED`, `LOADING`), `now-playing` (`active`, and the app, title and position when something plays) |
 
 - `play`, `pause` and `stop` act on whatever is playing, also when it was started from a phone. `play` and `pause` with nothing playing fail with `CONFLICT` and send nothing; `stop` with nothing playing succeeds. `stop` on an app that plays nothing, such as a game, closes the app.
-- `play-uri` starts Google's Default Media Receiver on the device and plays the URL in it. The URL must be `https://` and must not carry a user name or password. The device fetches it itself, so it must be reachable from the device.
+- `play-uri` starts Google's Default Media Receiver on the device and plays the URL in it. The URL must be `https://` and must not carry a user name or password. The device fetches it itself, so it must be reachable from the device. It plays until it ends or you `stop` it, which closes the Default Media Receiver; once it has ended, the device reports `STOPPED` and nothing playing.
 - A device with a fixed volume, such as one connected to an amplifier over optical, has no `speaker` interface.
 
 Each device says what kind of device it is: a Chromecast or Google TV Streamer is a `STREAMING_DEVICE`, a device with video out (a TV with Chromecast built in) a `TELEVISION`, and anything else a `SPEAKER`. Port OS Cloud uses it when you share the instance. A device given in `hosts` is always a `SPEAKER`, because only mDNS says what it is.

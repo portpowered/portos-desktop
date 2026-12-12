@@ -3,7 +3,11 @@ length-prefixed protobuf ``CastMessage`` frames with JSON payloads.
 Standard library only; blocking calls, which the worker runs on a thread.
 
 Each call opens its own connection, does one job and closes it, so there is
-no session to keep alive or to lose.
+no session to keep alive or to lose. Closing it ends the virtual connection
+to the platform but not the one to an app: a ``CLOSE`` tells an app that its
+sender left on purpose, and the Default Media Receiver then quits, stopping
+what it plays. An app's virtual connection ends with the socket, as other
+Cast senders leave it. A command meant to end playback sends ``STOP``.
 
 Cast devices present a certificate of their own, not one a public
 authority signs, so the connection is encrypted but the device is not
@@ -147,11 +151,13 @@ class Connection:
         self.close()
 
     def close(self) -> None:
-        for destination in reversed(self.connected):
-            try:
-                self.sock.sendall(encode(SENDER, destination, CONNECTION, {"type": "CLOSE"}))
-            except OSError:
-                break
+        """Closes the platform's virtual connection, then the socket. No
+        ``CLOSE`` goes to an app (see the module's notes): the Default Media
+        Receiver quits when its last sender closes, stopping playback."""
+        try:
+            self.sock.sendall(encode(SENDER, PLATFORM, CONNECTION, {"type": "CLOSE"}))
+        except OSError:
+            pass
         try:
             self.sock.close()
         except OSError:
@@ -273,11 +279,15 @@ def set_volume(host: str, port: int, timeout: float, level: Optional[float] = No
 def media_command(host: str, port: int, timeout: float, kind: str) -> bool:
     """Sends PLAY, PAUSE or STOP to the foreground app's media session.
     False when there is no media session to send it to (nothing is sent).
-    STOP with no media session stops the foreground app instead."""
+    STOP with no media session, or on the Default Media Receiver (which
+    shows nothing but its media), stops the foreground app instead."""
     with Connection(host, port, timeout) as c:
         app = foreground_app(c.receiver_status())
         if app is None:
             return False
+        if kind == "STOP" and app.get("appId") == DEFAULT_MEDIA_RECEIVER and app.get("sessionId"):
+            c.request(PLATFORM, RECEIVER, {"type": "STOP", "sessionId": app["sessionId"]}, command=True)
+            return True
         media = c.media_status(app)
         if media is None or "mediaSessionId" not in media:
             if kind == "STOP" and app.get("sessionId"):
