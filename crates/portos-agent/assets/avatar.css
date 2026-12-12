@@ -375,11 +375,6 @@ body[data-gesture="thinking"] .eyes {
   opacity: 1;
 }
 
-/* Sleeping or waiting: quieter, with a dim dot. */
-#status[data-kind="idle"] {
-  color: var(--droid-muted);
-}
-
 #status[data-kind="failed"] {
   white-space: normal;
   border-radius: var(--radius-2xl, 16px);

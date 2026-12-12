@@ -184,18 +184,17 @@
   .hi { position: absolute; inset: 0 12%; z-index: 1; padding: 0; border: 0; border-radius: var(--radius-2xl); background: none; cursor: pointer; }
   .viewport.dragging .hi { cursor: grabbing; }
   .hi:focus-visible { outline-offset: -2px; }
-  /* Subtle chevrons for the mouse, on hover only: the keys, a swipe and the
-     dots move the carousel too. */
+  /* Chevrons on each side, always shown (hidden only at the first and last
+     agent): the keys, a swipe and the dots move the carousel too. */
   .chev {
     position: absolute; top: 50%; z-index: 2; width: 32px; height: 32px; padding: 0; margin-top: -16px;
     border: 0; border-radius: 50%; display: grid; place-items: center; font-size: 20px; line-height: 1;
     background: rgb(255 255 255 / 0.9); color: var(--color-foreground); box-shadow: 0 1px 4px rgb(0 0 0 / 0.18);
-    opacity: 0; transition: opacity 0.15s;
+    transition: background 0.15s;
   }
   .chev.prev { left: 2px; }
   .chev.next { right: 2px; }
-  .viewport:hover .chev { opacity: 1; }
-  @media (hover: none) { .chev { display: none; } }
+  .chev:hover { background: #fff; }
   .dots { display: flex; justify-content: center; gap: 0; }
   .dots button { width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%; background: none; display: grid; place-items: center; }
   .dots button::before {
