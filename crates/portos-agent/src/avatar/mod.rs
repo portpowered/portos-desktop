@@ -973,7 +973,8 @@ async fn command(stream: &mut TcpStream, shared: &Shared, head: &mut Head) -> Do
 const TRAY_TIMEOUT: Duration = Duration::from_secs(35);
 
 /// `GET /v1/tray`: 200 with the [`crate::tray::TrayStatus`] JSON. `POST
-/// /v1/tray` with `choose-agent`, `setup` or `start-at-sign-in on|off`: 200
+/// /v1/tray` with `choose-agent`, `settings`, `setup` or
+/// `start-at-sign-in on|off`: 200
 /// with the status after it, 409 with the reason when it did not happen
 /// (no tray, none running), 400 for another body, 503 when the worker is
 /// gone or the tray does not answer.

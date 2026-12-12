@@ -278,8 +278,8 @@ fn an_upgraded_bundle_replaces_the_home_copy_of_the_droid() {
 }
 
 /// `--choose-agent` hands its request to the tray already running for the
-/// home, and `--status` (with the home in `PORTOS_HOME`, as the droid's
-/// window menu runs it) sees that tray. A stand-in listens on the tray's
+/// home, and `--settings` and `--status` (with the home in `PORTOS_HOME`, as
+/// the droid's window menu runs them) reach that tray. A stand-in listens on the tray's
 /// endpoint and holds its lock, so no real tray starts.
 #[cfg(any(windows, target_os = "macos"))]
 #[test]
@@ -315,11 +315,13 @@ fn choose_agent_and_status_reach_the_running_tray() {
     let tray = workspace_bin("portos-tray");
     let o = Command::new(&tray).arg("--home").arg(th.path()).arg("--choose-agent").stdin(Stdio::null()).output().unwrap();
     assert!(o.status.success(), "{}", text(&o));
+    let o = Command::new(&tray).arg("--settings").env("PORTOS_HOME", th.path()).stdin(Stdio::null()).output().unwrap();
+    assert!(o.status.success(), "{}", text(&o));
     let o = Command::new(&tray).arg("--status").env("PORTOS_HOME", th.path()).stdin(Stdio::null()).output().unwrap();
     assert!(o.status.success(), "{}", text(&o));
     let v: Value = serde_json::from_slice(&o.stdout).unwrap();
     assert_eq!(v["running"], true, "{v}");
     assert!(v["startAtSignIn"].is_boolean(), "{v}");
-    assert_eq!(*got.lock().unwrap(), ["choose", "ping"]);
+    assert_eq!(*got.lock().unwrap(), ["choose", "settings", "ping"]);
     stop.cancel();
 }

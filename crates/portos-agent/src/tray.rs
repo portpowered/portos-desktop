@@ -1,8 +1,9 @@
 //! The Port OS tray's actions, for the droid window's menu: Choose agent,
-//! Setup and Start at sign-in. The droid runs the `portos-tray` beside
-//! `portos` (where the packages put it) for the droid's home, with
-//! `--status`, `--choose-agent`, `--setup` or `--start-at-sign-in on|off`;
-//! the tray forwards the first two to the running tray. The home goes in
+//! Settings, Setup and Start at sign-in. The droid runs the `portos-tray`
+//! beside `portos` (where the packages put it) for the droid's home, with
+//! `--status`, `--choose-agent`, `--settings`, `--setup` or
+//! `--start-at-sign-in on|off`; the tray forwards `--choose-agent`,
+//! `--settings` and `--setup` to the running tray. The home goes in
 //! `PORTOS_HOME`, not `--home`, so a Start at sign-in it turns on is the one
 //! the installer writes.
 
@@ -18,7 +19,7 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Why the menu's items are off: no tray beside `portos`.
 pub const NOT_INSTALLED: &str = "The Port OS tray isn't installed here";
-/// Why Choose agent and Setup are off: no tray runs for the home.
+/// Why Choose agent, Settings and Setup are off: no tray runs for the home.
 pub const NOT_RUNNING: &str = "The Port OS tray isn't running";
 
 /// The `portos-tray` for a home.
@@ -32,17 +33,20 @@ pub struct Tray {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayAction {
     ChooseAgent,
+    /// The Droid settings window.
+    Settings,
     Setup,
     StartAtSignIn(bool),
 }
 
 impl TrayAction {
-    /// The request body: `choose-agent`, `setup`, `start-at-sign-in on` or
-    /// `start-at-sign-in off`.
+    /// The request body: `choose-agent`, `settings`, `setup`,
+    /// `start-at-sign-in on` or `start-at-sign-in off`.
     #[must_use]
     pub fn parse(body: &str) -> Option<Self> {
         match body.trim() {
             "choose-agent" => Some(Self::ChooseAgent),
+            "settings" => Some(Self::Settings),
             "setup" => Some(Self::Setup),
             "start-at-sign-in on" => Some(Self::StartAtSignIn(true)),
             "start-at-sign-in off" => Some(Self::StartAtSignIn(false)),
@@ -53,6 +57,7 @@ impl TrayAction {
     fn args(self) -> &'static [&'static str] {
         match self {
             Self::ChooseAgent => &["--choose-agent"],
+            Self::Settings => &["--settings"],
             Self::Setup => &["--setup"],
             Self::StartAtSignIn(true) => &["--start-at-sign-in", "on"],
             Self::StartAtSignIn(false) => &["--start-at-sign-in", "off"],
@@ -66,7 +71,7 @@ impl TrayAction {
 pub struct TrayStatus {
     /// A tray is installed and answers.
     pub available: bool,
-    /// It runs for this home: Choose agent and Setup work.
+    /// It runs for this home: Choose agent, Settings and Setup work.
     pub running: bool,
     /// Whether Port OS starts at sign-in; `None` where it cannot.
     pub start_at_sign_in: Option<bool>,
@@ -106,15 +111,16 @@ impl Tray {
         }
     }
 
-    /// Does `action`, then says what the menu can do now. Choose agent and
-    /// Setup need a running tray: the droid never starts one itself.
+    /// Does `action`, then says what the menu can do now. Choose agent,
+    /// Settings and Setup need a running tray: the droid never starts one
+    /// itself.
     ///
     /// # Errors
     /// Why it did not happen, for the menu to show.
     pub async fn act(&self, action: TrayAction) -> Result<TrayStatus, String> {
         let before = self.status().await;
         let usable = match action {
-            TrayAction::ChooseAgent | TrayAction::Setup => before.running,
+            TrayAction::ChooseAgent | TrayAction::Settings | TrayAction::Setup => before.running,
             TrayAction::StartAtSignIn(_) => before.start_at_sign_in.is_some(),
         };
         if !usable {

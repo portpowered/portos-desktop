@@ -563,7 +563,7 @@ fn status_and_body(reply: &str) -> (&str, &str) {
 }
 
 /// The window's menu (`/v1/tray`) runs the `portos-tray` beside `portos`
-/// for the droid's home: Choose agent and Setup only when a tray runs,
+/// for the droid's home: Choose agent, Settings and Setup only when a tray runs,
 /// Start at sign-in whenever the tray can, and a tray that fails says why.
 #[tokio::test]
 async fn the_window_menu_runs_the_tray_beside_portos() {
@@ -574,9 +574,11 @@ async fn the_window_menu_runs_the_tray_beside_portos() {
     let want = json!({"available": true, "running": false, "startAtSignIn": false, "reason": crate::tray::NOT_RUNNING});
     assert_eq!(serde_json::from_str::<Value>(body).unwrap(), want);
 
-    // No tray runs: Choose agent says so, and starts none.
-    let reply = page_post(&droid, "/v1/tray", b"choose-agent").await;
-    assert!(reply.starts_with("HTTP/1.1 409") && reply.ends_with(crate::tray::NOT_RUNNING), "{reply}");
+    // No tray runs: Choose agent and Settings say so, and start none.
+    for action in ["choose-agent", "settings"] {
+        let reply = page_post(&droid, "/v1/tray", action.as_bytes()).await;
+        assert!(reply.starts_with("HTTP/1.1 409") && reply.ends_with(crate::tray::NOT_RUNNING), "{action}: {reply}");
+    }
     // Start at sign-in needs no running tray.
     let reply = page_post(&droid, "/v1/tray", b"start-at-sign-in on").await;
     let (line, body) = status_and_body(&reply);
@@ -584,13 +586,13 @@ async fn the_window_menu_runs_the_tray_beside_portos() {
     assert_eq!(serde_json::from_str::<Value>(body).unwrap()["startAtSignIn"], json!(true), "{reply}");
 
     std::fs::write(home.join("fake-tray-running"), "").unwrap();
-    for action in ["choose-agent", "setup", "start-at-sign-in off"] {
+    for action in ["choose-agent", "settings", "setup", "start-at-sign-in off"] {
         let reply = page_post(&droid, "/v1/tray", action.as_bytes()).await;
         assert!(reply.starts_with("HTTP/1.1 200"), "{action}: {reply}");
     }
     let log = std::fs::read_to_string(home.join("fake-tray.log")).unwrap();
     let acted: Vec<&str> = log.lines().filter(|l| *l != "--status").collect();
-    assert_eq!(acted, ["--start-at-sign-in on", "--choose-agent", "--setup", "--start-at-sign-in off"]);
+    assert_eq!(acted, ["--start-at-sign-in on", "--choose-agent", "--settings", "--setup", "--start-at-sign-in off"]);
 
     std::fs::write(home.join("fake-tray-fail"), "").unwrap();
     let reply = page_post(&droid, "/v1/tray", b"setup").await;
@@ -608,8 +610,10 @@ async fn the_window_menu_without_a_tray_says_it_is_not_installed() {
     let (_, body) = status_and_body(&reply);
     let want = json!({"available": false, "running": false, "startAtSignIn": null, "reason": crate::tray::NOT_INSTALLED});
     assert_eq!(serde_json::from_str::<Value>(body).unwrap(), want);
-    let reply = page_post(&droid, "/v1/tray", b"setup").await;
-    assert!(reply.starts_with("HTTP/1.1 409") && reply.ends_with(crate::tray::NOT_INSTALLED), "{reply}");
+    for action in ["settings", "setup"] {
+        let reply = page_post(&droid, "/v1/tray", action.as_bytes()).await;
+        assert!(reply.starts_with("HTTP/1.1 409") && reply.ends_with(crate::tray::NOT_INSTALLED), "{action}: {reply}");
+    }
 }
 
 /// A character pack the droid does not load (from a folder Port OS did not

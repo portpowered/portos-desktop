@@ -8,8 +8,8 @@
 //!   `fake-tray-running` exists, starting at sign-in while
 //!   `fake-tray-sign-in` exists;
 //! - `--start-at-sign-in on|off` creates or removes `fake-tray-sign-in`;
-//! - `--choose-agent` and `--setup` succeed, or fail with a message on
-//!   stderr while `fake-tray-fail` exists.
+//! - `--choose-agent`, `--settings` and `--setup` succeed, or fail with a
+//!   message on stderr while `fake-tray-fail` exists.
 
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -42,11 +42,11 @@ fn main() -> ExitCode {
             let _ = std::fs::remove_file(&sign_in);
             ExitCode::SUCCESS
         }
-        ["--choose-agent" | "--setup"] if home.join("fake-tray-fail").exists() => {
+        ["--choose-agent" | "--settings" | "--setup"] if home.join("fake-tray-fail").exists() => {
             eprintln!("the running tray did not answer");
             ExitCode::FAILURE
         }
-        ["--choose-agent" | "--setup"] => ExitCode::SUCCESS,
+        ["--choose-agent" | "--settings" | "--setup"] => ExitCode::SUCCESS,
         _ => {
             eprintln!("portos-fake-tray: unexpected arguments {args:?}");
             ExitCode::from(2)
