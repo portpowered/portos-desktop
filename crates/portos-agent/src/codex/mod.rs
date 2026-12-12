@@ -67,6 +67,16 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Codex is restarted and the call started on the fresh one well before
 /// the page would give up.
 const THREAD_START_TIMEOUT: Duration = Duration::from_secs(10);
+/// `initialize` must come within this. A fresh Codex answers it in under a
+/// second; on a machine whose CPU is saturated it once did not answer at
+/// all, and a fresh one started again did at once. One that has not
+/// answered in ten seconds is killed and started again ([`Deadlines::start_backoff`]).
+const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(10);
+/// The first wait before Codex is started again after a start that failed.
+const START_RETRY: Duration = Duration::from_secs(1);
+/// A click while Codex is starting waits for it this long at most: well
+/// within the page's 10 seconds for a click to get its session.
+const STARTING_CLICK: Duration = Duration::from_secs(8);
 /// A Codex being stopped, and what it started, must be gone within this.
 const SHUTDOWN_WITHIN: Duration = Duration::from_secs(5);
 /// Agent turns can run tools for a long time (a build, a hand-off).
@@ -83,15 +93,42 @@ pub struct Deadlines {
     pub request: Duration,
     /// `thread/start`.
     pub thread_start: Duration,
+    /// `initialize`, as Codex starts.
+    pub initialize: Duration,
+    /// The first wait before Codex is started again after a start that
+    /// failed; the next waits are 2, 5, then 30 times as long.
+    pub start_retry: Duration,
+    /// How long a click while Codex is starting waits for it.
+    pub starting_click: Duration,
 }
 
 impl Default for Deadlines {
     fn default() -> Self {
-        Deadlines { request: REQUEST_TIMEOUT, thread_start: THREAD_START_TIMEOUT }
+        Deadlines {
+            request: REQUEST_TIMEOUT,
+            thread_start: THREAD_START_TIMEOUT,
+            initialize: INITIALIZE_TIMEOUT,
+            start_retry: START_RETRY,
+            starting_click: STARTING_CLICK,
+        }
     }
 }
 
 impl Deadlines {
+    /// The wait before Codex is started again after `failed` starts in a
+    /// row failed: 1, 2, 5, then 30 times [`Deadlines::start_retry`] (1 s,
+    /// 2 s, 5 s, then every 30 s).
+    #[must_use]
+    pub fn start_backoff(&self, failed: u32) -> Duration {
+        self.start_retry
+            * match failed {
+                0 | 1 => 1,
+                2 => 2,
+                3 => 5,
+                _ => 30,
+            }
+    }
+
     /// The longest a voice call waits for Codex's answer: a `thread/start`
     /// that does not come, a restart (the old Codex stopped, the new one
     /// initialized), `thread/start` again, then the call's start.
@@ -105,6 +142,15 @@ impl Deadlines {
 pub const CODEX_TIMEOUT: &str = "CODEX_TIMEOUT";
 /// Codex did not answer the voice call in time.
 pub const CALL_TIMEOUT: &str = "CALL_TIMEOUT";
+
+/// Whether a Codex that did not start may start if tried again: it did not
+/// answer `initialize` in time, or exited as it started (both seen on a
+/// machine under load). A missing program or a refusal stays as it is.
+#[must_use]
+pub fn may_start_later(e: &RpcError) -> bool {
+    let reason = e.data.as_ref().and_then(|d| d.get("reason")).and_then(Value::as_str);
+    matches!(reason, Some(CODEX_TIMEOUT | "CODEX_EXITED"))
+}
 
 /// Whether `e` says Codex did not answer in time: it has wedged.
 fn timed_out(e: &RpcError) -> bool {
@@ -177,7 +223,8 @@ struct Launch {
 
 impl Launch {
     /// Starts `program app-server` and initializes it; its stderr goes to
-    /// ours. Dropped on failure, the child is killed.
+    /// ours. A Codex that does not initialize is killed, with what it
+    /// started.
     async fn start(&self) -> Result<(CodexChild, CodexIo), RpcError> {
         let program = &self.program;
         let launcher = ChildLauncher::new(program, self.client.clone()).pipe_stderr();
@@ -200,7 +247,17 @@ impl Launch {
                 }
             });
         }
-        client::initialize(&mut io, &self.client).await.map_err(|e| client_error("initialize", e))?;
+        let initialized = match tokio::time::timeout(self.deadlines.initialize, client::initialize(&mut io, &self.client)).await {
+            Ok(r) => r.map_err(|e| client_error("initialize", e)),
+            Err(_) => Err(rpc_error("initialize", Error::Deadline)),
+        };
+        if let Err(e) = initialized {
+            // Killed while its pipes are open: one that saw them close
+            // would exit first, leaving what it started behind.
+            kill_tree(child).await;
+            drop(io);
+            return Err(e);
+        }
         Ok((child, io))
     }
 }
@@ -1153,4 +1210,4 @@ fn turn_error(e: TurnError, elapsed: Duration) -> RpcError {
 pub const REALTIME_VOICES: &[&str] = &["alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse", "marin", "cedar"];
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

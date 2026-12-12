@@ -397,8 +397,13 @@ async fn page_post(droid: &Droid, path: &str, body: &[u8]) -> String {
 /// Sends a `method` request with `body` to the avatar page's `path`; the
 /// raw response.
 async fn page_request(droid: &Droid, method: &str, path: &str, body: &[u8]) -> String {
+    request_to(droid.url().unwrap(), method, path, body).await
+}
+
+/// Sends a `method` request with `body` to `path` of the avatar page at
+/// `url`; the raw response.
+async fn request_to(url: &str, method: &str, path: &str, body: &[u8]) -> String {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-    let url = droid.url().unwrap().to_owned();
     let (host, token) = url.trim_start_matches("http://").split_once("/?t=").unwrap();
     let mut stream = tokio::net::TcpStream::connect(host).await.unwrap();
     let head = format!("{method} {path}?t={token} HTTP/1.1\r\nHost: {host}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
@@ -630,4 +635,93 @@ async fn a_pack_it_does_not_load_is_a_problem_not_a_failure() {
     let droid = Droid::start(settings(), paths, None).await.unwrap();
     let s = until(&droid, "idle", |s| s.state == "idle").await;
     assert!(s.problem.unwrap_or_default().contains("--trust"));
+}
+
+/// A droid on the fake Codex (`voice = "live"`) whose Codex home has
+/// `files`, not waited on: it may still be starting Codex.
+async fn starting_droid(files: &[(&str, &str)], deadlines: Deadlines) -> (tempfile::TempDir, Droid) {
+    let dir = tempfile::tempdir().unwrap();
+    let codex_home = dir.path().join("codex");
+    std::fs::create_dir_all(&codex_home).unwrap();
+    for (name, contents) in files {
+        std::fs::write(codex_home.join(name), contents).unwrap();
+    }
+    let paths = Paths {
+        codex_home,
+        codex: workspace_bin("portos-fake-codex"),
+        portos: dir.path().join("portos"),
+        portos_home: dir.path().join("home"),
+        avatar_window: dir.path().join("no-window"),
+        avatar_data: dir.path().join("webview"),
+        character: Ok(None),
+    };
+    let settings =
+        Settings::from_config(&json!({"avatar": "none", "wake_engine": "off", "session_idle_seconds": 30, "voice": "live"})).unwrap();
+    let droid = Droid::start_with(settings, paths, None, deadlines).await.unwrap();
+    (dir, droid)
+}
+
+/// Short deadlines for a Codex that does not start: `initialize` within
+/// 500 ms, then started again after 100, 200, 500 ms, then every 3 s.
+fn starting(click: Duration) -> Deadlines {
+    Deadlines {
+        initialize: Duration::from_millis(500),
+        start_retry: Duration::from_millis(100),
+        starting_click: click,
+        ..Deadlines::default()
+    }
+}
+
+/// A Codex that does not answer `initialize` (as on the user's machine
+/// under heavy load, which left the droid degraded until the instance was
+/// restarted): the droid kills it, with what it started, and starts a
+/// fresh one by itself. A click while it does waits, and goes through once
+/// Codex is up.
+#[tokio::test]
+async fn a_codex_that_does_not_initialize_is_started_again_and_a_click_waits_for_it() {
+    let (dir, droid) = starting_droid(&[("fake-hang-initialize", "1")], starting(Duration::from_secs(8))).await;
+    let s = droid.status();
+    assert_eq!((s.state.as_str(), s.problem), ("setup", None), "the first start is not a problem");
+    let url = droid.url().unwrap().to_owned();
+    let click = tokio::spawn(async move { request_to(&url, "POST", "/v1/wake", b"").await });
+    let s = until(&droid, "the second attempt", |s| s.caption.as_deref() == Some("Codex is starting (attempt 2)")).await;
+    let problem = s.problem.unwrap();
+    assert!(problem.starts_with("Codex is starting (attempt 2): codex did not answer initialize in time"), "{problem}");
+
+    let reply = click.await.unwrap();
+    assert!(reply.starts_with("HTTP/1.1 204"), "{reply}");
+    let s = until(&droid, "the click's session", |s| s.state == "listening" && s.session.is_some()).await;
+    assert_eq!(s.problem, None, "healthy again");
+    let reply = page_post(&droid, "/v1/call", b"v=0 offer").await;
+    assert!(reply.starts_with("HTTP/1.1 200") && reply.ends_with("v=0 fake-answer"), "{reply}");
+
+    let home = dir.path().join("codex");
+    let [(pid, child)] = crate::codex::tests::hung(&home, 1).await[..] else { panic!("one hung Codex") };
+    crate::codex::tests::gone(pid, "the Codex that did not initialize").await;
+    crate::codex::tests::gone(child, "its child").await;
+}
+
+/// A Codex that never answers `initialize`: the droid keeps trying, 1, 2,
+/// 5, then every 30 seconds (shorter here), says so in its status and
+/// stays degraded; a click waits a while, then is refused with why. No
+/// Codex it gave up on is left running.
+#[tokio::test]
+async fn a_codex_that_never_initializes_is_tried_again_and_a_click_is_refused_in_time() {
+    let (dir, droid) = starting_droid(&[("fake-hang-initialize", "1000")], starting(Duration::from_secs(1))).await;
+    let reply = page_post(&droid, "/v1/wake", b"").await;
+    assert!(reply.starts_with("HTTP/1.1 409") && reply.ends_with("Codex is still starting"), "{reply}");
+
+    // Four attempts failed; the fifth waits 3 s, with no Codex running.
+    let s = until(&droid, "the fifth attempt", |s| s.caption.as_deref() == Some("Codex is starting (attempt 5)")).await;
+    assert_eq!(s.state, "setup");
+    assert!(s.problem.unwrap().starts_with("Codex is starting (attempt 5): codex did not answer initialize in time"));
+    let home = dir.path().join("codex");
+    let hung = crate::codex::tests::hung(&home, 4).await;
+    assert_eq!(hung.len(), 4, "{hung:?}");
+    for (pid, child) in hung {
+        crate::codex::tests::gone(pid, "a Codex that did not initialize").await;
+        crate::codex::tests::gone(child, "its child").await;
+    }
+    let e = droid.handle().start_session(None, Origin::User).await.unwrap_err();
+    assert_eq!(reason(&e), Some("AGENT_NOT_READY"));
 }

@@ -268,6 +268,7 @@ async fn events_stream_latest_frame() {
         camera_stills: false,
         wake_word: false,
         sounds: true,
+        starting: true,
         session: None,
         say: None,
         show: None,
@@ -279,6 +280,7 @@ async fn events_stream_latest_frame() {
     assert_eq!(first["caption_spoken"], false);
     assert_eq!(first["login"]["code"], "AB-12");
     assert_eq!(first["sounds"], true);
+    assert_eq!(first["starting"], true);
 
     server.publish(Frame { state: "listening".into(), voice: true, camera: true, session: Some("s1".into()), ..Frame::default() });
     let next = events.frame().await;

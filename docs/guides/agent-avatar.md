@@ -83,14 +83,14 @@ A small pill under the window strip says what the droid is doing:
 |---|---|
 | **Sleeping · click to talk** | Idle, with no session and no wake word. |
 | **Waiting · say the wake word or click** | Idle, with no session, while the wake word listens. |
-| **Connecting…** | From the click or the wake word until the voice call is up (with `voice = "off"`, until the session opens). |
+| **Connecting…** | From the click or the wake word until the voice call is up (with `voice = "off"`, until the session opens). **Connecting… (Codex is starting)** while the click waits for Codex to start. |
 | **Connecting… (Codex is slow)** | When Codex has not answered the call after 5 seconds; it usually answers in one or two. The droid may be restarting a Codex that stopped answering (see [Troubleshooting](#troubleshooting)). |
 | **Listening** | In a session, while you can talk. |
 | **Thinking** | The droid is working on what you said. |
 | **Speaking** | The droid is talking, or showing its reply. |
 | **Call ended** | For 2.5 seconds after the session ends, or after you press End call. |
 | **Couldn't connect: …** | For 8 seconds when the call fails, with the reason (the microphone, Codex's answer, a connection that failed). |
-| The reason | For 8 seconds when the droid cannot take a click: **Codex isn't ready** (Codex is starting, missing or stopped), **Sign in to ChatGPT first**, or **Couldn't reach the droid** (its worker is not running). |
+| The reason | For 8 seconds when the droid cannot take a click: **Codex isn't ready** (Codex is missing or stopped), **Codex is still starting** (a click waited 8 seconds for Codex to start), **Sign in to ChatGPT first**, or **Couldn't reach the droid** (its worker is not running). |
 
 It is a polite live region, so screen readers read each change. It is hidden while the droid sets up or has an error (the caption says why). During sign-in it is hidden: the sign-in card says what to do. A click after a failed call tries again. The worker logs a click, wake word or call it refuses, with the reason (`agent: wake ignored: …`, `agent: voice call refused: …`, `portos logs`).
 
@@ -296,5 +296,6 @@ Interface 1.0 has no interactive components and no message for a user's action. 
 - Hanging up the voice call, or ending the session, while the droid works on a text request stops that request ([`TURN_CANCELLED`](../reference/errors.md#turn_cancelled)); it may have done part of it.
 - Codex's own messages appear in the daemon's log, prefixed `codex:` (`portos logs`).
 - A Codex that has stopped answering (seen after hours on a busy machine) is restarted by the droid. When Codex does not answer starting a conversation within 10 seconds, or another request (reading the account, starting or ending a call, sending a turn) within 30, the droid kills that `codex app-server`, with any process it started, and starts a fresh one; the log says `agent: codex did not answer <method>; restarting it`, then `agent: codex restarted`. A call waits for this and is started on the fresh Codex, so a click still connects, only later; if the fresh Codex does not answer either, the call fails with [`CODEX_TIMEOUT`](../reference/errors.md#codex_timeout) and the next click tries a third. The conversation so far is lost with the old Codex. A turn that was already sent is never sent again ([`CODEX_LOST`](../reference/errors.md#codex_lost)). If Codex does not start again, the instance shows it as stopped; `portos instances restart agent` starts it.
+- A Codex that does not start is started again, without a restart of the instance. Under heavy load, a fresh `codex app-server` once never answered its first request, `initialize`, and the droid stayed degraded until the instance was restarted. Now, when Codex does not answer `initialize` within 10 seconds, or exits as it starts, the droid kills it, with any process it started, and tries again after 1 second, then 2, then 5, then every 30 seconds until one starts. The log says `agent: starting codex (attempt N)`, then `agent: codex did not start (attempt N): <why>; trying again in <ms> ms`, or `agent: codex started (attempt N)`. Meanwhile the window's caption and `portos instances list` say **Codex is starting (attempt N)**, with the last reason, and the instance is `degraded`; it is healthy again by itself once Codex starts. A click meanwhile shows **Connecting… (Codex is starting)** and waits for Codex, up to 8 seconds, then goes through; if Codex is still not up by then, the window says **Codex is still starting** and the next click tries again. A missing Codex is not tried again: `portos agent doctor` says why.
 
 Every reason the plugin reports is in the [error reference](../reference/errors.md#agent-droid).

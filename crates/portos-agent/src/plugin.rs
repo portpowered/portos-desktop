@@ -23,7 +23,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::avatar::{AvatarRequest, AvatarServer, Frame, Say};
-use crate::codex::{BrainEvent, CodexBrain, Deadlines, Login, TURN_CANCELLED, home};
+use crate::codex::{BrainEvent, CodexBrain, Deadlines, Login, TURN_CANCELLED, home, may_start_later};
 use crate::machine::{Effect, Event, Machine, MachineError, Origin, State};
 use crate::said::{Role, Said};
 use crate::settings::{AvatarMode, Settings, Voice, typed};
@@ -249,6 +249,10 @@ impl Droid {
             paused: paused_tx,
             wake_loop,
             tray: None,
+            starting: Some((1, None)),
+            held: Vec::new(),
+            starting_click: deadlines.starting_click,
+            starter: None,
         };
         actor.handle(Event::SetupNeeded("Starting Codex".into()));
         let task = tokio::spawn(actor.run(paths, deadlines, cmds, requests, wakes));
@@ -313,6 +317,12 @@ fn window_command(program: &Path, url: &str, data: &Path, camera: bool) -> std::
 
 enum Done {
     Brain(Result<Box<CodexBrain>, RpcError>),
+    /// A start of Codex failed, and it is tried again: this is the next
+    /// attempt, and why the last one failed.
+    Starting {
+        attempt: u32,
+        why: String,
+    },
     Signed(Result<Option<Login>, RpcError>),
     Turn {
         session: String,
@@ -355,7 +365,29 @@ struct Actor {
     wake_loop: Option<wake::WakeLoop>,
     /// The `portos-tray` beside `portos`, for the window's menu.
     tray: Option<crate::tray::Tray>,
+    /// Codex is starting: the attempt (1 for the first), and why the last
+    /// one failed once one has.
+    starting: Option<(u32, Option<String>)>,
+    /// Clicks waiting for Codex to start: each one's deadline and reply.
+    held: Vec<(Instant, oneshot::Sender<Result<(), String>>)>,
+    /// How long a click waits for Codex to start.
+    starting_click: Duration,
+    /// The task starting Codex; stopped with the droid.
+    starter: Option<AbortOnDrop>,
 }
+
+/// A task stopped when this is dropped.
+struct AbortOnDrop(JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Why a click waiting for Codex to start is refused, once it has waited
+/// [`Deadlines::starting_click`].
+const STILL_STARTING: &str = "Codex is still starting";
 
 impl Actor {
     async fn run(
@@ -375,11 +407,46 @@ impl Actor {
         let (gestures, surfaces) = (Some(self.avatar.gestures()), Some(self.avatar.surfaces()));
         // The droid can hang up a call only when it has a voice.
         let hang_up = self.settings.voice != Voice::Off;
-        tokio::spawn(async move {
-            let brain =
-                CodexBrain::start_with(&paths.codex, &paths.codex_home, events_tx, camera, gestures, surfaces, hang_up, deadlines).await;
-            let _ = start.send(Done::Brain(brain.map(Box::new))).await;
+        // A Codex that does not initialize in time, or exits as it starts
+        // (seen under heavy load), is killed and started again, after 1, 2,
+        // 5, then every 30 seconds, until one starts.
+        let starter = tokio::spawn(async move {
+            let mut attempt = 1;
+            loop {
+                eprintln!("agent: starting codex (attempt {attempt})");
+                let (camera, gestures, surfaces) = (camera.clone(), gestures.clone(), surfaces.clone());
+                let brain = CodexBrain::start_with(
+                    &paths.codex,
+                    &paths.codex_home,
+                    events_tx.clone(),
+                    camera,
+                    gestures,
+                    surfaces,
+                    hang_up,
+                    deadlines,
+                )
+                .await;
+                match brain {
+                    Err(e) if may_start_later(&e) => {
+                        let wait = deadlines.start_backoff(attempt);
+                        eprintln!("agent: codex did not start (attempt {attempt}): {}; trying again in {} ms", e.message, wait.as_millis());
+                        attempt += 1;
+                        if start.send(Done::Starting { attempt, why: e.message }).await.is_err() {
+                            return;
+                        }
+                        tokio::time::sleep(wait).await;
+                    }
+                    brain => {
+                        if brain.is_ok() {
+                            eprintln!("agent: codex started (attempt {attempt})");
+                        }
+                        let _ = start.send(Done::Brain(brain.map(Box::new))).await;
+                        return;
+                    }
+                }
+            }
         });
+        self.starter = Some(AbortOnDrop(starter));
         let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -390,8 +457,12 @@ impl Actor {
                     let _ = self.wake(Origin::Wake, &done_tx);
                 }
                 Some(event) = events.recv() => self.brain_event(event, &done_tx),
-                Some(d) = done.recv() => self.done(d, &done_tx),
+                Some(d) = done.recv() => {
+                    self.done(d, &done_tx);
+                    self.settle_clicks(&done_tx);
+                }
                 _ = tick.tick() => {
+                    self.settle_clicks(&done_tx);
                     if self.calls_pending > 0 {
                         self.handle(Event::Activity);
                     }
@@ -435,6 +506,11 @@ impl Actor {
                     Err(MachineError::NotReady)
                 };
                 let _ = reply.send(started);
+            }
+            // A click while Codex is starting waits for it, a while.
+            AvatarRequest::Wake { reply } if self.codex_starting() => {
+                eprintln!("agent: a click waits for codex to start");
+                self.held.push((Instant::now() + self.starting_click, reply));
             }
             AvatarRequest::Wake { reply } => {
                 let _ = reply.send(self.wake(Origin::User, done));
@@ -615,12 +691,18 @@ impl Actor {
                 }
                 self.handle(Event::Activity);
             }
+            Done::Starting { attempt, why } => {
+                self.starting = Some((attempt, Some(why)));
+                self.handle(Event::SetupNeeded(format!("Codex is starting (attempt {attempt})")));
+            }
             Done::Brain(Ok(brain)) => {
+                self.starting = None;
                 self.brain = Some(Arc::from(brain));
                 self.signed_in_early = false;
                 self.ask_login(done);
             }
             Done::Brain(Err(e)) => {
+                self.starting = None;
                 self.problems.push(e.message.clone());
                 self.handle(Event::Failed(format!("Codex is not available: {}", e.message)));
             }
@@ -667,6 +749,15 @@ impl Actor {
         }
     }
 
+    /// Why the droid is degraded: Codex failing to start (while it is tried
+    /// again), then the other problems.
+    fn problem(&self) -> Option<String> {
+        let starting =
+            self.starting.as_ref().and_then(|(attempt, why)| Some(format!("Codex is starting (attempt {attempt}): {}", why.as_ref()?)));
+        let all: Vec<&str> = starting.as_deref().into_iter().chain(self.problems.iter().map(String::as_str)).collect();
+        (!all.is_empty()).then(|| all.join("; "))
+    }
+
     /// Checks the account; signs in with a device code when signed out.
     fn ask_login(&self, done: &mpsc::Sender<Done>) {
         let Some(brain) = self.brain.clone() else { return };
@@ -686,6 +777,33 @@ impl Actor {
             && let Some(brain) = self.brain.clone()
         {
             tokio::spawn(async move { brain.end_call().await });
+        }
+    }
+
+    /// Codex is starting, or the droid is reading whether it is signed in:
+    /// a click waits for it rather than being refused.
+    fn codex_starting(&self) -> bool {
+        self.starting.is_some() || (self.brain.is_some() && self.login.is_none() && matches!(self.machine.state(), State::Setup(_)))
+    }
+
+    /// Answers the clicks waiting for Codex: each is taken (or refused, as
+    /// any click) once Codex is up, or refused once it has waited too long.
+    fn settle_clicks(&mut self, done: &mpsc::Sender<Done>) {
+        if self.held.is_empty() {
+            return;
+        }
+        if !self.codex_starting() {
+            for (_, reply) in std::mem::take(&mut self.held) {
+                let _ = reply.send(self.wake(Origin::User, done));
+            }
+            return;
+        }
+        let now = Instant::now();
+        let (late, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.held).into_iter().partition(|(by, _)| *by <= now);
+        self.held = waiting;
+        for (_, reply) in late {
+            eprintln!("agent: wake ignored: {STILL_STARTING}");
+            let _ = reply.send(Err(STILL_STARTING.to_owned()));
         }
     }
 
@@ -769,6 +887,7 @@ impl Actor {
         self.frame.camera_stills = self.settings.stills();
         self.frame.wake_word = self.wake_loop.is_some();
         self.frame.sounds = self.settings.sounds;
+        self.frame.starting = self.codex_starting();
         self.avatar.publish(self.frame.clone());
         let _ = self.paused.send(self.machine.session().is_some() || !matches!(state, State::Idle | State::Error(_)));
         let status = Status {
@@ -777,7 +896,7 @@ impl Actor {
             origin: self.machine.origin().map(|o| o.as_str().to_owned()),
             caption: self.frame.caption.clone(),
             login: self.login.clone(),
-            problem: (!self.problems.is_empty()).then(|| self.problems.join("; ")),
+            problem: self.problem(),
         };
         self.status.send_if_modified(|s| {
             let changed = *s != status;

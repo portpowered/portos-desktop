@@ -340,6 +340,7 @@
   let current = null; // the worker's session, from its last frame
   let voiceOn = false; // the worker makes a call for each session
   let wakeWord = false; // a wake word listens
+  let starting = false; // Codex is starting: a click waits for it
   let connecting = 0; // a click is waiting for its session (a timer)
   let hold = null; // {text, kind, session, timer}: an ended or failed call
   let statusClear = 0;
@@ -379,7 +380,7 @@
 
   function liveStatus() {
     if (current && current === hungUp) return ["Call ended", "ended"];
-    if (!current) return connecting ? ["Connecting…", "busy"] : idleStatus();
+    if (!current) return connecting ? [starting ? "Connecting… (Codex is starting)" : "Connecting…", "busy"] : idleStatus();
     if (state === "thinking") return ["Thinking", "live"];
     if (state === "speaking") return ["Speaking", "live"];
     if (state !== "listening") return null;
@@ -419,7 +420,8 @@
       callButton.setAttribute("aria-label", name);
       callButton.title = name;
     }
-    callButton.hidden = state === "setup";
+    // Setting up hides it, but not while Codex starts: a click waits.
+    callButton.hidden = state === "setup" && !starting && !connecting;
   }
 
   // ---- Caption and sign-in -------------------------------------------------
@@ -1181,6 +1183,7 @@
     current = session;
     voiceOn = frame.voice === true;
     wakeWord = frame.wake_word === true;
+    starting = frame.starting === true;
     if (!session) refused = hungUp = null;
     maybeCall();
     renderStatus();

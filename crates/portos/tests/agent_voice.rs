@@ -1417,11 +1417,22 @@ const BUTTON_NAME: &str = "document.getElementById('call').getAttribute('aria-la
 /// `PORTOS_SCREENSHOTS` set, the page is the window's size (360 by 480)
 /// over a dark desktop.
 fn open_droid(th: &TestHome, exe: &Path) -> (Kill, Browser, browser::Cdp, PathBuf) {
+    open_droid_ready(th, exe, true)
+}
+
+/// [`open_droid`]; with `idle` false, the page opens without waiting for
+/// the droid to be ready.
+fn open_droid_ready(th: &TestHome, exe: &Path, idle: bool) -> (Kill, Browser, browser::Cdp, PathBuf) {
     let h = th.path();
     let daemon = start_daemon(h);
-    wait_for(Duration::from_secs(30), "the droid", || (state(h) == "idle").then_some(()));
+    if idle {
+        wait_for(Duration::from_secs(30), "the droid", || (state(h) == "idle").then_some(()));
+    }
     let codex = th.home.instance_data_dir("agent").join("codex");
     std::fs::create_dir_all(&codex).unwrap();
+    wait_for(Duration::from_secs(30), "the page's address", || {
+        th.home.instance_data_dir("agent").join("avatar-url").is_file().then_some(())
+    });
     let url = std::fs::read_to_string(th.home.instance_data_dir("agent").join("avatar-url")).unwrap();
     let extra: Vec<OsString> = vec![format!("--use-file-for-fake-audio-capture={}", microphone(h).display()).into()];
     let browser = Browser::launch(exe, &h.join("browser-profile"), &h.join("browser.log"), &extra);
@@ -1730,4 +1741,43 @@ fn realtime_a_character_packs_mouth_moves_with_the_voice() {
     assert!(animations.contains(&"Talk") && animations.contains(&"Ear"), "{c}");
     assert!(c["loudest"].as_f64().unwrap() > 0.3, "the mouth opened with the voice: {c}");
     assert!(c["mouthSamples"].as_u64().unwrap() > 20, "frame by frame: {c}");
+}
+
+/// A click while Codex does not start (it never answers `initialize`, as
+/// on the user's machine under heavy load): the button shows (Talk) though
+/// the droid is setting up, the pill says the click is connecting while
+/// Codex starts, and after 8 s the click is refused with why. Codex is
+/// killed and started again meanwhile.
+#[test]
+fn live_a_click_while_codex_starts_waits_then_says_why() {
+    let Some(exe) = browser::find_or_skip("live_a_click_while_codex_starts_waits_then_says_why") else { return };
+    let th = home_with_droid(
+        "live",
+        false,
+        "sounds = false
+",
+    );
+    let h = th.path();
+    let codex = th.home.instance_data_dir("agent").join("codex");
+    std::fs::create_dir_all(&codex).unwrap();
+    std::fs::write(codex.join("fake-hang-initialize"), "1000").unwrap();
+    let (_daemon, _browser, mut page, _) = open_droid_ready(&th, &exe, false);
+    wait_for(Duration::from_secs(30), "the button", || (page.eval("document.getElementById('call').hidden").ok()? == false).then_some(()));
+    assert_eq!(page.eval(BUTTON_NAME).unwrap(), "Talk");
+    assert_eq!(state(h), "setup");
+
+    page.eval("document.getElementById('stage').click(), true").unwrap();
+    wait_for(Duration::from_secs(5), "the click to connect", || {
+        shown(&mut page).iter().any(|s| s == "Connecting… (Codex is starting)").then_some(())
+    });
+    assert_eq!(page.eval(BUTTON_NAME).unwrap(), "End call");
+    wait_for(Duration::from_secs(15), "the click to be refused", || {
+        shown(&mut page).iter().any(|s| s == "Codex is still starting").then_some(())
+    });
+    assert_eq!(page.eval(BUTTON_NAME).unwrap(), "Talk");
+    wait_for(Duration::from_secs(30), "a second attempt", || {
+        let log = std::fs::read_to_string(h.join("daemon.log")).ok()?;
+        log.contains("agent: codex did not start (attempt 1): codex did not answer initialize in time").then_some(())
+    });
+    assert_eq!(state(h), "setup");
 }

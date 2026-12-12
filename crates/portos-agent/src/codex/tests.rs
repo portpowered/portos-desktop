@@ -427,7 +427,7 @@ fn a_surface_tool_answers_the_typed_error() {
 
 /// Deadlines short enough for a test to wait out a hung `thread/start`.
 fn quick() -> Deadlines {
-    Deadlines { request: Duration::from_secs(30), thread_start: Duration::from_secs(2) }
+    Deadlines { request: Duration::from_secs(30), thread_start: Duration::from_secs(2), ..Deadlines::default() }
 }
 
 /// The fake's `requests.log`: each request's process and method.
@@ -442,7 +442,7 @@ fn asked(requests: &[(u32, String)], pid: u32) -> Vec<&str> {
 }
 
 /// The fake's `hung.log`: each hung process and the child it started.
-async fn hung(home: &Path, n: usize) -> Vec<(u32, u32)> {
+pub(crate) async fn hung(home: &Path, n: usize) -> Vec<(u32, u32)> {
     let lines = lines(home, "hung.log", n).await;
     lines.iter().map(|l| l.split_once(' ').map(|(a, b)| (a.parse().unwrap(), b.parse().unwrap())).unwrap()).collect()
 }
@@ -460,7 +460,7 @@ async fn alive(pid: u32) -> bool {
 }
 
 /// Waits until process `pid` has exited, or fails after 10 s.
-async fn gone(pid: u32, what: &str) {
+pub(crate) async fn gone(pid: u32, what: &str) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     while alive(pid).await {
         assert!(tokio::time::Instant::now() < deadline, "{what} (pid {pid}) is still running");
@@ -522,4 +522,36 @@ async fn a_codex_that_hangs_again_fails_the_call_with_the_typed_error() {
         gone(child, "a wedged Codex's child").await;
     }
     brain.stop().await;
+}
+
+/// A Codex that does not answer `initialize` (as on the user's machine
+/// under heavy load) fails to start with the typed error that says it may
+/// start if tried again, and is killed, with what it started.
+#[tokio::test]
+async fn a_codex_that_does_not_initialize_is_killed_and_may_start_later() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join("fake-hang-initialize"), "1").unwrap();
+    let (tx, _rx) = mpsc::channel(8);
+    let deadlines = Deadlines { initialize: Duration::from_millis(500), ..Deadlines::default() };
+    let Err(e) = CodexBrain::start_with(&fake(), home.path(), tx, None, None, None, false, deadlines).await else {
+        panic!("Codex started")
+    };
+    assert_eq!((e.code, reason(&e)), (error_codes::TIMEOUT, Some(CODEX_TIMEOUT)));
+    assert!(e.message.contains("initialize"), "{}", e.message);
+    assert!(may_start_later(&e));
+    let [(pid, child)] = hung(home.path(), 1).await[..] else { panic!("one hung Codex") };
+    gone(pid, "the Codex that did not initialize").await;
+    gone(child, "its child").await;
+
+    // A missing Codex will not start later.
+    let (tx, _rx) = mpsc::channel(8);
+    let Err(e) = CodexBrain::start(&home.path().join("no-codex"), home.path(), tx, None, None, None, false).await else { panic!() };
+    assert!(!may_start_later(&e));
+}
+
+#[test]
+fn codex_is_started_again_after_1_2_5_then_every_30_seconds() {
+    let d = Deadlines::default();
+    let waits: Vec<u64> = (1..=6).map(|n| d.start_backoff(n).as_secs()).collect();
+    assert_eq!(waits, [1, 2, 5, 30, 30, 30]);
 }
