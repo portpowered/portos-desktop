@@ -308,7 +308,7 @@ Type `UNAVAILABLE`. Codex answered a request (such as reading the account, start
 
 #### `CODEX_TIMEOUT`
 
-Type `TIMEOUT`. Codex did not answer a request in time (30 seconds), such as reading the account or starting a thread. Nothing was asked of the agent. A turn that was already sent is reported as [`CODEX_LOST`](#codex_lost) instead.
+Type `TIMEOUT`. Codex did not answer a request in time, such as reading the account (30 seconds) or starting a thread (10 seconds). Nothing was asked of the agent. A turn that was already sent is reported as [`CODEX_LOST`](#codex_lost) instead. The droid takes a Codex that does not answer as stuck: it restarts it, and asks a fresh Codex once more to read the account or start the thread before it reports this error. Try again: the next request goes to a fresh Codex.
 
 #### `CODEX_LOST`
 
@@ -344,7 +344,7 @@ Type `UNAVAILABLE`. `voice = "realtime"` (the Realtime API) needs Echo's patched
 
 #### `CALL_TIMEOUT`
 
-Type `TIMEOUT`. Codex did not answer the voice call within 30 seconds. Click the droid to try again.
+Type `TIMEOUT`. Codex did not answer the voice call within 30 seconds. The droid restarts that Codex. Click the droid to try again.
 
 #### `AGENT_BUSY`
 

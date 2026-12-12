@@ -63,6 +63,14 @@
 //! - A realtime start on a thread whose call is still up first closes that
 //!   call, as Codex does (`thread/realtime/closed`, reason
 //!   `transport_closed`, for the same thread, before the new call's SDP).
+//! - Each request is appended to `CODEX_HOME/requests.log` as `<pid>
+//!   <method>`, so a test can tell which process got it.
+//! - With `CODEX_HOME/fake-hang-thread-start` (holding a number N), the next
+//!   N `thread/start` requests, counted across processes (each one lowers
+//!   the number in the file), are never answered, as by a wedged Codex.
+//!   Each such process first starts a child of its own (`portos-fake-codex
+//!   idle`, which only waits) and appends `<pid> <child pid>` to
+//!   `CODEX_HOME/hung.log`, so a test can check that both are killed.
 //! - A realtime start with a real SDP offer (the droid's page) is answered
 //!   by a fake realtime peer on loopback ([`portos_testkit::realtime`]): it
 //!   plays the barge-in script on the `oai-events` data channel and appends
@@ -71,7 +79,10 @@
 //!   hangs the peer up.
 //!
 //! Run as `portos-fake-codex app-server`; `--version` prints
-//! `codex-cli 0.0.0-portos`.
+//! `codex-cli 0.0.0-portos`; `idle` waits a minute and exits: long enough
+//! for a test to see it killed, short enough that one a failing test leaks
+//! (which holds the test's output pipes on Windows) does not hold up the run
+//! for long.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
@@ -366,10 +377,31 @@ fn transcript_in_call(opened: std::sync::Arc<std::sync::OnceLock<std::time::Inst
     });
 }
 
+/// Whether this `thread/start` goes unanswered (`fake-hang-thread-start`).
+/// If so, a child of this process is started, and both are recorded.
+fn hang(home: &Path) -> bool {
+    let file = home.join("fake-hang-thread-start");
+    let left: u32 = std::fs::read_to_string(&file).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0);
+    if left == 0 {
+        return false;
+    }
+    let _ = std::fs::write(&file, (left - 1).to_string());
+    let child = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Command::new(exe).arg("idle").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok());
+    let child = child.map_or_else(|| "none".to_owned(), |c| c.id().to_string());
+    append(home, "hung.log", &format!("{} {child}", std::process::id()));
+    true
+}
+
 #[allow(clippy::too_many_lines)] // one scripted Codex, read top to bottom
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("--version") {
         println!("codex-cli 0.0.0-portos");
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some("idle") {
+        std::thread::sleep(std::time::Duration::from_mins(1));
         return;
     }
     if std::env::args().nth(1).as_deref() != Some("app-server") {
@@ -430,6 +462,10 @@ fn main() {
         let (Some(id), Some(method)) = (msg.get("id").cloned(), msg.get("method").and_then(Value::as_str)) else { continue };
         let params = msg.get("params").cloned().unwrap_or(Value::Null);
         let thread = params.get("threadId").cloned().unwrap_or(Value::Null);
+        append(&home, "requests.log", &format!("{} {method}", std::process::id()));
+        if method == "thread/start" && hang(&home) {
+            continue;
+        }
         match method {
             "initialize" => send(&mut out, &json!({"id": id, "result": {"userAgent": "portos-fake-codex/0"}})),
             "account/read" => {

@@ -71,8 +71,12 @@ const PNG: &str = "image/png";
 
 /// A comment line on the event stream this often keeps it open.
 const KEEPALIVE: Duration = Duration::from_secs(15);
-/// How long `/v1/call` waits for the worker's answer.
-const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long `/v1/call` waits for the worker's answer: longer than the
+/// brain takes to answer or fail with a typed error, even when it restarts
+/// a wedged Codex for the call ([`crate::codex::Deadlines::call_within`]).
+fn call_timeout() -> Duration {
+    crate::codex::Deadlines::default().call_within() + Duration::from_secs(5)
+}
 /// How long handing a request to the worker may wait on a full channel.
 const FORWARD_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a model or emote file may take to send.
@@ -1021,7 +1025,7 @@ async fn call(stream: &mut TcpStream, shared: &Shared, body: Vec<u8>) {
     }
     let answer = tokio::select! {
         () = shared.stopped() => Err("the avatar server stopped".to_owned()),
-        answer = timeout(CALL_TIMEOUT, answer) => match answer {
+        answer = timeout(call_timeout(), answer) => match answer {
             Ok(Ok(answer)) => answer,
             Ok(Err(_)) => Err("the agent dropped the call".to_owned()),
             Err(_) => Err("the agent did not answer the call in time".to_owned()),

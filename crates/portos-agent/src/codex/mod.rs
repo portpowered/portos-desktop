@@ -22,14 +22,24 @@
 //! `show_surface`, `update_surface` and `close_surface` take the
 //! `generative-ui` messages' bodies and change the surface the avatar page
 //! draws ([`Surfaces`]). They answer at once, in any turn.
+//!
+//! A Codex that does not answer a request in time ([`CODEX_TIMEOUT`],
+//! [`CALL_TIMEOUT`]) is taken to be wedged: the owner kills it, with what it
+//! started, and starts a fresh one ([`Owner::restart`]). `thread/start` and
+//! `account/read` change nothing the user can see, so they are sent once
+//! more to the fresh Codex while the caller waits; anything else fails with
+//! its typed error and the next request goes to the fresh Codex. A turn
+//! that was sent is never sent again.
 
 pub mod home;
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
 use codex_jsonrpc::{Error, Limits, Message, RemoteError, RequestId};
+use portos_codex::protocol::ThreadStartResult;
 use portos_codex::{
     ChildLauncher, ClientError, ClientInfo, CodexChild, CodexEvent, CodexIo, EventKind, ProcessError, RealtimeStart, ThreadStart,
     TurnError, client,
@@ -46,12 +56,56 @@ use crate::surface::{self, Surfaces};
 
 /// Each request to Codex, and the voice call's answer, must come within this.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// `thread/start` must come within this. A fresh Codex answers it in under
+/// a second, and in a few on a machine whose CPU is saturated; one that has
+/// not answered in ten has wedged. A voice call waits for it, so a wedged
+/// Codex is restarted and the call started on the fresh one well before
+/// the page would give up.
+const THREAD_START_TIMEOUT: Duration = Duration::from_secs(10);
+/// A Codex being stopped, and what it started, must be gone within this.
+const SHUTDOWN_WITHIN: Duration = Duration::from_secs(5);
 /// Agent turns can run tools for a long time (a build, a hand-off).
 const TURN_TIMEOUT: Duration = Duration::from_mins(15);
 /// The longest line read from Codex.
 const MAX_LINE: usize = 16 * 1024 * 1024;
 /// Notifications Codex may send while a request waits for its reply.
 const MAX_NOTIFICATIONS: usize = 1024;
+
+/// How long the droid waits for Codex. Tests shorten them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Deadlines {
+    /// Each request, and the voice call's answer.
+    pub request: Duration,
+    /// `thread/start`.
+    pub thread_start: Duration,
+}
+
+impl Default for Deadlines {
+    fn default() -> Self {
+        Deadlines { request: REQUEST_TIMEOUT, thread_start: THREAD_START_TIMEOUT }
+    }
+}
+
+impl Deadlines {
+    /// The longest a voice call waits for Codex's answer: a `thread/start`
+    /// that does not come, a restart (the old Codex stopped, the new one
+    /// initialized), `thread/start` again, then the call's start.
+    #[must_use]
+    pub fn call_within(&self) -> Duration {
+        self.thread_start * 2 + SHUTDOWN_WITHIN * 2 + self.request * 2
+    }
+}
+
+/// Codex did not answer a request in time.
+pub const CODEX_TIMEOUT: &str = "CODEX_TIMEOUT";
+/// Codex did not answer the voice call in time.
+pub const CALL_TIMEOUT: &str = "CALL_TIMEOUT";
+
+/// Whether `e` says Codex did not answer in time: it has wedged.
+fn timed_out(e: &RpcError) -> bool {
+    let reason = e.data.as_ref().and_then(|d| d.get("reason")).and_then(Value::as_str);
+    matches!(reason, Some(CODEX_TIMEOUT | CALL_TIMEOUT))
+}
 
 /// What Codex tells the droid between calls.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,7 +146,104 @@ pub struct CodexBrain {
     /// Bumped by [`CodexBrain::new_thread`] and [`CodexBrain::end_call`]:
     /// a running turn is interrupted, so neither waits for it.
     cancel: watch::Sender<u64>,
-    child: tokio::sync::Mutex<Option<CodexChild>>,
+    child: SharedChild,
+}
+
+/// The running Codex: the IO's owner replaces it when it wedges, and
+/// [`CodexBrain::stop`] takes it for good.
+#[derive(Default)]
+struct ChildSlot {
+    child: Option<CodexChild>,
+    stopped: bool,
+}
+
+type SharedChild = Arc<tokio::sync::Mutex<ChildSlot>>;
+
+/// How to start a Codex: the first one and each one after a restart.
+struct Launch {
+    program: PathBuf,
+    codex_home: PathBuf,
+    client: ClientInfo,
+    deadlines: Deadlines,
+}
+
+impl Launch {
+    /// Starts `program app-server` and initializes it; its stderr goes to
+    /// ours. Dropped on failure, the child is killed.
+    async fn start(&self) -> Result<(CodexChild, CodexIo), RpcError> {
+        let program = &self.program;
+        let launcher = ChildLauncher::new(program, self.client.clone()).pipe_stderr();
+        let mut child = launcher.spawn(&self.codex_home, &user_home(), &[]).map_err(|e| match e {
+            ProcessError::Spawn(e) => not_found(program, &e.text()),
+            _ => not_found(program, "it did not start"),
+        })?;
+        let limits = Limits {
+            line_bytes: MAX_LINE,
+            pending_requests: 128,
+            notifications: MAX_NOTIFICATIONS,
+            request_timeout: self.deadlines.request,
+        };
+        let mut io = child.take_io(limits).map_err(|_| not_found(program, "no stdio"))?;
+        if let Some(stderr) = child.take_stderr() {
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(stderr).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    eprintln!("codex: {line}");
+                }
+            });
+        }
+        client::initialize(&mut io, &self.client).await.map_err(|e| client_error("initialize", e))?;
+        Ok((child, io))
+    }
+}
+
+/// Kills Codex and what it started (its MCP servers, a command it was
+/// running), then reaps it.
+async fn kill_tree(mut child: CodexChild) {
+    if let Some(pid) = child.id() {
+        let _ = tokio::time::timeout(SHUTDOWN_WITHIN, kill_descendants(pid)).await;
+    }
+    if child.shutdown(SHUTDOWN_WITHIN).await.is_err() {
+        eprintln!("agent: the old codex app-server did not exit");
+    }
+}
+
+/// Kills `pid`'s process tree: `taskkill /T` walks it from the parent, so
+/// it runs while the parent is still there.
+#[cfg(windows)]
+async fn kill_descendants(pid: u32) {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let taskkill = std::env::var_os("SystemRoot")
+        .map_or_else(|| PathBuf::from("taskkill.exe"), |root| PathBuf::from(root).join("System32").join("taskkill.exe"));
+    let _ = tokio::process::Command::new(taskkill)
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .await;
+}
+
+/// Kills `pid`'s descendants, found with `pgrep -P` while their parents are
+/// still there; the caller kills `pid`.
+#[cfg(unix)]
+async fn kill_descendants(pid: u32) {
+    use std::process::Stdio;
+    let mut parents = vec![pid];
+    let mut found = Vec::new();
+    while let Some(parent) = parents.pop() {
+        let Ok(out) = tokio::process::Command::new("pgrep").arg("-P").arg(parent.to_string()).stderr(Stdio::null()).output().await else {
+            return;
+        };
+        for child in String::from_utf8_lossy(&out.stdout).split_whitespace().filter_map(|p| p.parse::<u32>().ok()) {
+            found.push(child.to_string());
+            parents.push(child);
+        }
+    }
+    if !found.is_empty() {
+        let _ = tokio::process::Command::new("kill").arg("-KILL").args(&found).stderr(Stdio::null()).status().await;
+    }
 }
 
 /// Codex's reason for closing a call whose history it could not save: the
@@ -160,26 +311,25 @@ impl CodexBrain {
         gestures: Option<Gestures>,
         surfaces: Option<Surfaces>,
     ) -> Result<CodexBrain, RpcError> {
+        Self::start_with(program, codex_home, events, camera, gestures, surfaces, Deadlines::default()).await
+    }
+
+    /// [`CodexBrain::start`] with these deadlines.
+    pub(crate) async fn start_with(
+        program: &Path,
+        codex_home: &Path,
+        events: mpsc::Sender<BrainEvent>,
+        camera: Option<Camera>,
+        gestures: Option<Gestures>,
+        surfaces: Option<Surfaces>,
+        deadlines: Deadlines,
+    ) -> Result<CodexBrain, RpcError> {
         if !program.is_file() {
             return Err(not_found(program, "no such file"));
         }
         let client = ClientInfo::new("portos_agent", "Port OS agent", env!("CARGO_PKG_VERSION"));
-        let launcher = ChildLauncher::new(program, client.clone()).pipe_stderr();
-        let mut child = launcher.spawn(codex_home, &user_home(), &[]).map_err(|e| match e {
-            ProcessError::Spawn(e) => not_found(program, &e.text()),
-            _ => not_found(program, "it did not start"),
-        })?;
-        let limits =
-            Limits { line_bytes: MAX_LINE, pending_requests: 128, notifications: MAX_NOTIFICATIONS, request_timeout: REQUEST_TIMEOUT };
-        let mut io = child.take_io(limits).map_err(|_| not_found(program, "no stdio"))?;
-        if let Some(stderr) = child.take_stderr() {
-            tokio::spawn(async move {
-                let mut lines = BufReader::new(stderr).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    eprintln!("codex: {line}");
-                }
-            });
-        }
+        let launch = Launch { program: program.to_owned(), codex_home: codex_home.to_owned(), client, deadlines };
+        let (child, io) = launch.start().await?;
         // Events reach the droid in order, through one task that may wait
         // for room; the IO's owner never does.
         let (forward, mut forwarded) = mpsc::unbounded_channel();
@@ -190,14 +340,24 @@ impl CodexBrain {
                 }
             }
         });
-        client::initialize(&mut io, &client).await.map_err(|e| client_error("initialize", e))?;
         let (cmds, cmds_rx) = mpsc::channel(16);
         let (cancel, _) = watch::channel(0);
         let (answers, answers_rx) = mpsc::unbounded_channel();
-        let tools = Tools { camera, gestures, surfaces, answers };
-        let owner = Owner { io, forward, tools, cancel: cancel.clone(), thread: None, cwd: user_home(), alive: true };
+        let child = Arc::new(tokio::sync::Mutex::new(ChildSlot { child: Some(child), stopped: false }));
+        let owner = Owner {
+            io,
+            launch,
+            child: Arc::clone(&child),
+            forward,
+            tools: Tools { camera, gestures, surfaces, answers, generation: 0 },
+            cancel: cancel.clone(),
+            thread: None,
+            cwd: user_home(),
+            alive: true,
+            late: None,
+        };
         tokio::spawn(owner.run(cmds_rx, answers_rx));
-        Ok(CodexBrain { cmds, cancel, child: tokio::sync::Mutex::new(Some(child)) })
+        Ok(CodexBrain { cmds, cancel, child })
     }
 
     async fn ask<T>(&self, cmd: impl FnOnce(Reply<T>) -> Cmd) -> Result<T, RpcError> {
@@ -262,23 +422,32 @@ impl CodexBrain {
         }
     }
 
-    /// Stops Codex.
+    /// Stops Codex, for good: it is not restarted.
     pub async fn stop(&self) {
-        let child = self.child.lock().await.take();
+        let child = {
+            let mut slot = self.child.lock().await;
+            slot.stopped = true;
+            slot.child.take()
+        };
         if let Some(mut child) = child {
-            let _ = child.shutdown(Duration::from_secs(5)).await;
+            let _ = child.shutdown(SHUTDOWN_WITHIN).await;
         }
     }
 }
 
 /// The droid's client-side tools, and where their answers go: the IO's
-/// owner writes them.
+/// owner writes them, to the Codex that asked (its `generation`).
 struct Tools {
     camera: Option<Camera>,
     gestures: Option<Gestures>,
     surfaces: Option<Surfaces>,
-    answers: mpsc::UnboundedSender<(RequestId, Value)>,
+    answers: mpsc::UnboundedSender<Answer>,
+    /// Which Codex this is: bumped by each restart.
+    generation: u64,
 }
+
+/// A tool's answer: the Codex it is for, the request and the result.
+type Answer = (u64, RequestId, Value);
 
 /// The `camera` tool's name.
 pub const CAMERA_TOOL: &str = "camera";
@@ -422,6 +591,8 @@ fn camera_answer(picture: Result<Vec<u8>, RpcError>) -> Value {
 /// The task that owns Codex's IO.
 struct Owner {
     io: CodexIo,
+    launch: Launch,
+    child: SharedChild,
     forward: mpsc::UnboundedSender<BrainEvent>,
     tools: Tools,
     cancel: watch::Sender<u64>,
@@ -429,19 +600,32 @@ struct Owner {
     cwd: PathBuf,
     /// Codex's output is still open.
     alive: bool,
+    /// The request Codex did not answer in time during this command, if
+    /// any: Codex is restarted once the command has its answer.
+    late: Option<&'static str>,
 }
 
 impl Owner {
-    async fn run(mut self, mut cmds: mpsc::Receiver<Cmd>, mut answers: mpsc::UnboundedReceiver<(RequestId, Value)>) {
+    async fn run(mut self, mut cmds: mpsc::Receiver<Cmd>, mut answers: mpsc::UnboundedReceiver<Answer>) {
         loop {
             tokio::select! {
                 cmd = cmds.recv() => match cmd {
-                    Some(cmd) => self.command(cmd).await,
+                    Some(cmd) => {
+                        self.command(cmd).await;
+                        if let Some(method) = self.late.take()
+                            && self.alive
+                        {
+                            let _ = self.restart(method).await;
+                        }
+                    }
                     None => break,
                 },
                 // A tool's answer; the IO writes it on its next turn round.
-                Some((id, answer)) = answers.recv() => {
-                    let _ = self.io.respond(&id, &answer);
+                // One for a Codex since restarted is dropped.
+                Some((generation, id, answer)) = answers.recv() => {
+                    if generation == self.tools.generation {
+                        let _ = self.io.respond(&id, &answer);
+                    }
                 }
                 message = self.io.next_event(), if self.alive => {
                     if let Ok(message) = message {
@@ -458,29 +642,45 @@ impl Owner {
     async fn command(&mut self, cmd: Cmd) {
         match cmd {
             Cmd::SignedIn(reply) => {
-                let r = client::signed_in(&mut self.io).await.map_err(|e| client_error("account/read", e));
+                // Reading the account changes nothing: asked again of a
+                // fresh Codex when this one does not answer.
+                let mut r = self.signed_in().await;
+                if r.as_ref().is_err_and(timed_out) && self.restart("account/read").await.is_ok() {
+                    r = self.signed_in().await;
+                }
+                let r = self.noted("account/read", r);
                 let _ = reply.send(r);
             }
             Cmd::Login(reply) => {
-                let r = client::start_device_login(&mut self.io).await;
-                let _ = reply.send(match r {
+                const METHOD: &str = "account/login/start";
+                let r = match client::start_device_login(&mut self.io).await {
                     Ok(login) => Ok(Login { url: login.url, code: login.code.expose().clone() }),
                     Err(ClientError::Unexpected) => {
                         Err(typed(error_codes::INTERNAL_ERROR, "CODEX_LOGIN_UNEXPECTED", "unexpected sign-in reply"))
                     }
-                    Err(e) => Err(client_error("account/login/start", e)),
-                });
+                    Err(e) => Err(client_error(METHOD, e)),
+                };
+                let r = self.noted(METHOD, r);
+                let _ = reply.send(r);
             }
             Cmd::Turn(text, reply) => {
                 let r = match self.thread().await {
-                    Ok(thread) => self.turn(&thread, &text).await,
+                    // Only a turn that was never sent is late (`NotSent`);
+                    // one that was is `OUTCOME_UNKNOWN`, and never resent.
+                    Ok(thread) => {
+                        let r = self.turn(&thread, &text).await;
+                        self.noted("turn/start", r)
+                    }
                     Err(e) => Err(e),
                 };
                 let _ = reply.send(r);
             }
             Cmd::Call(offer, voice, speaker, reply) => {
                 let r = match self.thread().await {
-                    Ok(thread) => self.call(&thread, &offer, voice, speaker.as_deref()).await,
+                    Ok(thread) => {
+                        let r = self.call(&thread, &offer, voice, speaker.as_deref()).await;
+                        self.noted("thread/realtime/start", r)
+                    }
                     Err(e) => Err(e),
                 };
                 // A thread Codex no longer takes calls on: the next call
@@ -492,7 +692,9 @@ impl Owner {
             }
             Cmd::EndCall(reply) => {
                 if let Some(thread) = &self.thread {
-                    let _ = client::stop_call(&mut self.io, thread).await;
+                    const METHOD: &str = "thread/realtime/stop";
+                    let r = client::stop_call(&mut self.io, thread).await.map_err(|e| client_error(METHOD, e));
+                    let _ = self.noted(METHOD, r);
                 }
                 let _ = reply.send(());
             }
@@ -505,10 +707,71 @@ impl Owner {
         }
     }
 
+    /// Notes that Codex did not answer `method` in time, when `r` says so:
+    /// it is restarted once the command has its answer.
+    fn noted<T>(&mut self, method: &'static str, r: Result<T, RpcError>) -> Result<T, RpcError> {
+        if r.as_ref().is_err_and(timed_out) {
+            self.late = Some(method);
+        }
+        r
+    }
+
+    async fn signed_in(&mut self) -> Result<bool, RpcError> {
+        client::signed_in(&mut self.io).await.map_err(|e| client_error("account/read", e))
+    }
+
+    /// Kills this Codex, with what it started, and starts a fresh one; the
+    /// conversation's thread was this Codex's and is gone with it. When no
+    /// Codex starts, the droid is told it exited.
+    async fn restart(&mut self, method: &str) -> Result<(), RpcError> {
+        self.thread = None;
+        self.late = None;
+        let mut slot = self.child.lock().await;
+        if slot.stopped {
+            return Err(exited());
+        }
+        eprintln!("agent: codex did not answer {method}; restarting it");
+        if let Some(old) = slot.child.take() {
+            kill_tree(old).await;
+        }
+        match self.launch.start().await {
+            Ok((child, io)) => {
+                slot.child = Some(child);
+                self.io = io;
+                self.alive = true;
+                self.tools.generation += 1;
+                eprintln!("agent: codex restarted");
+                Ok(())
+            }
+            Err(e) => {
+                eprintln!("agent: codex did not start again: {}", e.message);
+                self.io.close(Error::Disconnected);
+                self.alive = false;
+                let _ =
+                    self.forward.send(BrainEvent::Exited(format!("codex did not answer {method}, and did not start again: {}", e.message)));
+                Err(e)
+            }
+        }
+    }
+
+    /// The conversation's thread, started if there is none. A Codex that
+    /// does not answer `thread/start` is restarted and asked once more.
     async fn thread(&mut self) -> Result<String, RpcError> {
         if let Some(id) = &self.thread {
             return Ok(id.clone());
         }
+        let mut r = self.start_thread().await;
+        if r.as_ref().is_err_and(timed_out) && self.restart("thread/start").await.is_ok() {
+            r = self.start_thread().await;
+        }
+        let id = self.noted("thread/start", r)?;
+        self.thread = Some(id.clone());
+        Ok(id)
+    }
+
+    /// `thread/start`, answered within [`Deadlines::thread_start`].
+    async fn start_thread(&mut self) -> Result<String, RpcError> {
+        const METHOD: &str = "thread/start";
         let mut dynamic_tools = if self.tools.surfaces.is_some() { surface_tools() } else { Vec::new() };
         if self.tools.camera.is_some() {
             dynamic_tools.push(camera_tool());
@@ -517,15 +780,18 @@ impl Owner {
             dynamic_tools.push(gesture_tool(gestures));
         }
         let params = ThreadParams { base: ThreadStart::ephemeral().in_dir(&self.cwd), dynamic_tools };
-        let id = match client::start_thread(&mut self.io, &params).await {
-            Ok(started) => started.thread.id,
-            Err(ClientError::Unexpected) => {
-                return Err(typed(error_codes::INTERNAL_ERROR, "CODEX_THREAD_UNEXPECTED", "unexpected thread/start reply"));
-            }
-            Err(e) => return Err(client_error("thread/start", e)),
+        let id = self.io.begin_request(METHOD, &params).map_err(|e| rpc_error(METHOD, e))?;
+        let Ok(reply) = tokio::time::timeout(self.launch.deadlines.thread_start, self.io.wait_reply_detailed(&id)).await else {
+            self.io.cancel(&id);
+            return Err(rpc_error(METHOD, Error::Deadline));
         };
-        self.thread = Some(id.clone());
-        Ok(id)
+        let reply = reply.map_err(|e| match e.remote {
+            Some(remote) => refused(METHOD, &remote),
+            None => rpc_error(METHOD, e.error),
+        })?;
+        serde_json::from_value::<ThreadStartResult>(reply)
+            .map(|started| started.thread.id)
+            .map_err(|_| typed(error_codes::INTERNAL_ERROR, "CODEX_THREAD_UNEXPECTED", "unexpected thread/start reply"))
     }
 
     async fn turn(&mut self, thread: &str, text: &str) -> Result<String, RpcError> {
@@ -556,7 +822,8 @@ impl Owner {
         let params = call_params(&start, voice, speaker, self.tools.camera.is_some(), self.tools.gestures.is_some());
         let forward = self.forward.clone();
         let tools = &self.tools;
-        let r = start_call(&mut self.io, &params, thread, REQUEST_TIMEOUT, |io, message| aside(&forward, tools, true, io, message)).await;
+        let within = self.launch.deadlines.request;
+        let r = start_call(&mut self.io, &params, thread, within, |io, message| aside(&forward, tools, true, io, message)).await;
         if r.is_ok() {
             eprintln!("codex note: thread/realtime/sdp");
         }
@@ -663,7 +930,7 @@ async fn start_call(
     .await;
     driven.unwrap_or_else(|_| {
         io.cancel(&id);
-        Err(typed(error_codes::TIMEOUT, "CALL_TIMEOUT", "Codex did not answer the call in time"))
+        Err(typed(error_codes::TIMEOUT, CALL_TIMEOUT, "Codex did not answer the call in time"))
     })
 }
 
@@ -705,13 +972,13 @@ fn aside(forward: &mpsc::UnboundedSender<BrainEvent>, tools: &Tools, wait: bool,
     {
         if wait {
             eprintln!("codex note: camera tool");
-            let (camera, answers, id) = (camera.clone(), tools.answers.clone(), id.clone());
+            let (camera, answers, id, generation) = (camera.clone(), tools.answers.clone(), id.clone(), tools.generation);
             tokio::spawn(async move {
                 let picture = camera.look(LOOK_TIMEOUT).await;
                 if let Err(e) = &picture {
                     eprintln!("agent: camera tool: {}", e.message);
                 }
-                let _ = answers.send((id, camera_answer(picture)));
+                let _ = answers.send((generation, id, camera_answer(picture)));
             });
         } else {
             let busy = no_camera("the camera answers only the voice call's turns, not a text turn");
@@ -769,7 +1036,7 @@ fn refused(method: &str, e: &RemoteError) -> RpcError {
 fn rpc_error(method: &str, e: Error) -> RpcError {
     match e {
         Error::Disconnected => exited(),
-        Error::Deadline => typed(error_codes::TIMEOUT, "CODEX_TIMEOUT", format!("codex did not answer {method} in time")),
+        Error::Deadline => typed(error_codes::TIMEOUT, CODEX_TIMEOUT, format!("codex did not answer {method} in time")),
         // Only without its body, which `refused` reports.
         Error::Remote(code) | Error::RemoteTransient(code) => {
             typed(error_codes::UNAVAILABLE, "CODEX_REFUSED", format!("codex refused {method} (error {code})"))

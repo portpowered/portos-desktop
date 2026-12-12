@@ -401,3 +401,102 @@ fn a_surface_tool_answers_the_typed_error() {
     let closed = surface_answer(&surfaces, "close_surface", &json!({"surfaceId": "kitchen"}));
     assert_eq!(closed["success"], false);
 }
+
+/// Deadlines short enough for a test to wait out a hung `thread/start`.
+fn quick() -> Deadlines {
+    Deadlines { request: Duration::from_secs(30), thread_start: Duration::from_secs(2) }
+}
+
+/// The fake's `requests.log`: each request's process and method.
+fn requests(home: &Path) -> Vec<(u32, String)> {
+    let text = std::fs::read_to_string(home.join("requests.log")).unwrap_or_default();
+    text.lines().filter_map(|l| l.split_once(' ')).map(|(pid, method)| (pid.parse().unwrap(), method.to_owned())).collect()
+}
+
+/// The methods process `pid` was asked, in order.
+fn asked(requests: &[(u32, String)], pid: u32) -> Vec<&str> {
+    requests.iter().filter(|(p, _)| *p == pid).map(|(_, m)| m.as_str()).collect()
+}
+
+/// The fake's `hung.log`: each hung process and the child it started.
+async fn hung(home: &Path, n: usize) -> Vec<(u32, u32)> {
+    let lines = lines(home, "hung.log", n).await;
+    lines.iter().map(|l| l.split_once(' ').map(|(a, b)| (a.parse().unwrap(), b.parse().unwrap())).unwrap()).collect()
+}
+
+/// Whether process `pid` is running.
+async fn alive(pid: u32) -> bool {
+    use std::process::Stdio;
+    if cfg!(windows) {
+        let filter = format!("PID eq {pid}");
+        let out = tokio::process::Command::new("tasklist").args(["/FI", &filter, "/NH", "/FO", "CSV"]).output().await.unwrap();
+        String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\""))
+    } else {
+        tokio::process::Command::new("kill").args(["-0", &pid.to_string()]).stderr(Stdio::null()).status().await.unwrap().success()
+    }
+}
+
+/// Waits until process `pid` has exited, or fails after 10 s.
+async fn gone(pid: u32, what: &str) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while alive(pid).await {
+        assert!(tokio::time::Instant::now() < deadline, "{what} (pid {pid}) is still running");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// A Codex that has wedged (on the user's machine, one that had run for
+/// hours under load) does not answer `thread/start`. The droid kills it and
+/// what it started, starts a fresh one and starts the call there while the
+/// caller waits. Before, it kept the wedged Codex, and every call failed
+/// after 30 seconds until the instance was restarted.
+#[tokio::test]
+async fn a_codex_that_does_not_answer_thread_start_is_restarted_and_the_call_starts_on_the_new_one() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join("fake-hang-thread-start"), "1").unwrap();
+    let (tx, mut rx) = mpsc::channel(8);
+    let brain = CodexBrain::start_with(&fake(), home.path(), tx, None, None, None, quick()).await.unwrap();
+    assert!(brain.signed_in().await.unwrap());
+    assert_eq!(brain.call("v=0 offer", Voice::Live, None).await.unwrap(), "v=0 fake-answer");
+
+    let [(old, its_child)] = hung(home.path(), 1).await[..] else { panic!("one hung Codex") };
+    let requests = requests(home.path());
+    assert_eq!(asked(&requests, old), ["initialize", "account/read", "thread/start"]);
+    let new = requests.iter().find(|(_, m)| m == "thread/realtime/start").unwrap().0;
+    assert_ne!(new, old);
+    assert_eq!(asked(&requests, new), ["initialize", "thread/start", "thread/realtime/start"]);
+    gone(old, "the wedged Codex").await;
+    gone(its_child, "the wedged Codex's child").await;
+
+    // The fresh Codex goes on serving, and the droid was not told that
+    // Codex stopped.
+    assert_eq!(brain.turn("again").await.unwrap(), "You said: again");
+    assert!(rx.try_recv().is_err(), "an event: {:?}", rx.try_recv());
+    brain.stop().await;
+}
+
+/// A fresh Codex that does not answer either: the call fails with the
+/// typed error, and the next call goes to a third Codex.
+#[tokio::test]
+async fn a_codex_that_hangs_again_fails_the_call_with_the_typed_error() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join("fake-hang-thread-start"), "2").unwrap();
+    let (tx, _rx) = mpsc::channel(8);
+    let brain = CodexBrain::start_with(&fake(), home.path(), tx, None, None, None, quick()).await.unwrap();
+    let e = brain.call("v=0 offer", Voice::Live, None).await.unwrap_err();
+    assert_eq!((e.code, reason(&e)), (error_codes::TIMEOUT, Some(CODEX_TIMEOUT)));
+    assert!(e.message.contains("thread/start"), "{}", e.message);
+    assert!(!std::fs::read_to_string(home.path().join("calls.log")).unwrap_or_default().contains("v3"), "a call started");
+
+    assert_eq!(brain.call("v=0 offer", Voice::Live, None).await.unwrap(), "v=0 fake-answer");
+    let hung = hung(home.path(), 2).await;
+    let requests = requests(home.path());
+    let third = requests.iter().find(|(_, m)| m == "thread/realtime/start").unwrap().0;
+    assert!(hung.iter().all(|(pid, _)| *pid != third), "{hung:?} {third}");
+    assert_eq!(asked(&requests, third), ["initialize", "thread/start", "thread/realtime/start"]);
+    for (pid, child) in hung {
+        gone(pid, "a wedged Codex").await;
+        gone(child, "a wedged Codex's child").await;
+    }
+    brain.stop().await;
+}

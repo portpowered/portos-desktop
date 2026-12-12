@@ -412,6 +412,11 @@ async fn page_request(droid: &Droid, method: &str, path: &str, body: &[u8]) -> S
 /// A droid on the fake Codex with `voice = "live"` whose Codex home has
 /// `files` (name, contents).
 async fn live_droid(files: &[(&str, &str)]) -> (tempfile::TempDir, Droid) {
+    live_droid_with(files, Deadlines::default()).await
+}
+
+/// [`live_droid`] with these deadlines for Codex.
+async fn live_droid_with(files: &[(&str, &str)], deadlines: Deadlines) -> (tempfile::TempDir, Droid) {
     let dir = tempfile::tempdir().unwrap();
     let codex_home = dir.path().join("codex");
     std::fs::create_dir_all(&codex_home).unwrap();
@@ -429,7 +434,7 @@ async fn live_droid(files: &[(&str, &str)]) -> (tempfile::TempDir, Droid) {
     };
     let settings =
         Settings::from_config(&json!({"avatar": "none", "wake_engine": "off", "session_idle_seconds": 30, "voice": "live"})).unwrap();
-    let droid = Droid::start(settings, paths, None).await.unwrap();
+    let droid = Droid::start_with(settings, paths, None, deadlines).await.unwrap();
     until(&droid, "idle", |s| s.state == "idle").await;
     (dir, droid)
 }
@@ -462,6 +467,23 @@ async fn a_call_codex_drops_does_not_stop_the_next_click() {
     assert_eq!(calls.lines().filter(|l| l.starts_with("v3")).count(), 2, "{calls}");
     let threads = std::fs::read_to_string(dir.path().join("codex").join("threads.log")).unwrap_or_default();
     assert_eq!(threads.lines().count(), 2, "a new thread for the second call: {threads}");
+}
+
+/// A click on a droid whose Codex has wedged (it does not answer
+/// `thread/start`, as on the user's machine after hours under load): the
+/// page's call is answered all the same, by a fresh Codex the droid starts
+/// while the page waits, and the droid stays well. Before, the call failed
+/// after 30 seconds, and so did every click after it.
+#[tokio::test]
+async fn a_click_on_a_wedged_codex_is_answered_by_a_fresh_one() {
+    let deadlines = Deadlines { thread_start: Duration::from_secs(2), ..Deadlines::default() };
+    let (dir, droid) = live_droid_with(&[("fake-hang-thread-start", "1")], deadlines).await;
+    click_and_call(&droid).await;
+    let s = droid.status();
+    assert_eq!((s.state.as_str(), s.problem), ("listening", None));
+    let hung = std::fs::read_to_string(dir.path().join("codex").join("hung.log")).unwrap();
+    let calls = std::fs::read_to_string(dir.path().join("codex").join("calls.log")).unwrap();
+    assert_eq!((hung.lines().count(), calls.lines().count()), (1, 1), "{hung}{calls}");
 }
 
 /// A second call in the same session (the window reloaded mid-call):
