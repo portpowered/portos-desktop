@@ -24,6 +24,36 @@
       return cap.view().text;
     });
 
+  // Plays streamed `pieces` ({ t, text }) into `cap`, the voice audible
+  // after a pause at each of the times `voice`, looking every 10 ms. The lines as they ended, each
+  // with when it first showed and the index of the piece of its first word.
+  const play = (cap, clk, pieces, voice) => {
+    const lines = [];
+    let shown = "";
+    let words = 0; // the words of the lines before
+    let i = 0;
+    const end = pieces[pieces.length - 1].t + 10_000;
+    for (clk.t = pieces[0].t; clk.t < end; clk.t += 10) {
+      while (i < pieces.length && pieces[i].t <= clk.t) cap.spoken("t1", pieces[i++].text);
+      if (voice.some((v) => v > clk.t - 10 && v <= clk.t)) cap.audible();
+      const text = cap.view().text;
+      if (text === shown) continue;
+      if (shown && text.startsWith(shown)) lines[lines.length - 1].text = text;
+      else {
+        if (lines.length) words += lines[lines.length - 1].text.split(" ").length;
+        lines.push({ text, at: clk.t, word: words });
+      }
+      shown = text;
+    }
+    // The piece of each line's first word, counting a word in pieces once.
+    const starts = [];
+    pieces.forEach((p, k) => {
+      if (k === 0 || /^\s/.test(p.text)) starts.push(k);
+    });
+    for (const l of lines) l.word = starts[l.word];
+    return lines;
+  };
+
   // ---- Chunking ----------------------------------------------------------
 
   eq("sentences: whole ones and the rest", C.sentences("One. Two! Three? Fou", false), { done: ["One.", "Two!", "Three?"], rest: " Fou" });
@@ -219,40 +249,227 @@
   // ---- Streamed replies (GPT-Live: words arrive as they are said) -------
 
   {
+    // Words show as they are heard: their arrival plus the lead, 250 ms
+    // until the voice is heard. The line grows; a sentence starts a new one.
     const clk = clock();
     const cap = C.create({ now: clk.now });
-    cap.spoken("t1", "Hello ");
-    eq("streamed: nothing before a line is whole", cap.view().text, "");
-    cap.spoken("t1", "there. ");
-    eq("streamed: a sentence shows as it ends", cap.view().text, "Hello there.");
-    clk.t = 1100;
-    cap.spoken("t1", "When you come home tonight, ");
-    eq("streamed: the next holds for the first's reading time", cap.view().text, "Hello there.");
-    eq("streamed: then shows, cut at its clause", at(clk, cap, [1000 + 833]), ["When you come home tonight,"]);
-    cap.spoken("t1", "the lights will be on");
-    clk.t = 5000;
-    eq("streamed: a short clause waits", cap.view().text, "When you come home tonight,");
+    const lead = C.LEAD_MS;
+    cap.spoken("t1", " Hello");
+    eq("streamed: a word shows once heard", at(clk, cap, [1000, 1000 + lead - 1, 1000 + lead]), ["", "", "Hello"]);
+    clk.t = 1300;
+    cap.spoken("t1", " there.");
+    eq("streamed: the line grows", at(clk, cap, [1300 + lead - 1, 1300 + lead]), ["Hello", "Hello there."]);
+    clk.t = 1600;
+    cap.spoken("t1", " When you come home tonight,");
+    eq("streamed: a new sentence, a new line, once the last stayed its reading time", at(clk, cap, [1250 + 832, 1250 + 833]), [
+      "Hello there.",
+      "When you come home tonight,",
+    ]);
+    clk.t = 3800;
+    cap.spoken("t1", " the lights");
+    eq("streamed: a new line after a clause past 24 characters", at(clk, cap, [3800 + lead]), ["the lights"]);
+    clk.t = 4300;
+    cap.spoken("t1", " will be on");
+    clk.t = 4400;
     cap.done("t1", "Hello there. When you come home tonight, the lights will be on");
-    eq("streamed: done finishes the last line", cap.view().text, "the lights will be on");
+    eq("streamed: done shows what waits at once", cap.view().text, "the lights will be on");
   }
   {
+    const clk = clock();
+    const cap = C.create({ now: clk.now });
+    cap.spoken("t1", "Hello there, I am");
+    eq("streamed: a short clause stays on its line", at(clk, cap, [1000 + C.LEAD_MS]), ["Hello there, I am"]);
+  }
+  {
+    // The voice becomes audible 400 ms after the first words: the reply's
+    // later words show 400 ms after they arrive, and so do the next reply's.
+    const clk = clock();
+    const cap = C.create({ now: clk.now });
+    cap.spoken("t1", " The sun");
+    clk.t = 1400;
+    cap.audible();
+    eq("audible: the first words showed at the default lead", cap.view().text, "The sun");
+    clk.t = 1500;
+    cap.spoken("t1", " sets.");
+    eq("audible: later words at the measured lead", at(clk, cap, [1899, 1900]), ["The sun", "The sun sets."]);
+    cap.done("t1", "The sun sets.");
+    // The next reply's first line waits for its voice: at most its lead and 250 ms more.
+    clk.t = 9000;
+    cap.spoken("t2", " Next");
+    eq("audible: a sentence waits for its voice", at(clk, cap, [9000 + 599]), ["The sun sets."]);
+    clk.t = 9600;
+    cap.audible();
+    eq("audible: and shows as it is heard", cap.view().text, "Next");
+    clk.t = 9700;
+    cap.spoken("t2", " one.");
+    eq("audible: its words at the lead measured then", at(clk, cap, [10299, 10300]), ["Next", "Next one."]);
+    clk.t = 20_000;
+    cap.spoken("t3", " Again.");
+    eq("audible: no voice, a sentence shows a second after its words", at(clk, cap, [20_000 + C.MAX_LEAD_MS - 1, 20_000 + C.MAX_LEAD_MS]), [
+      "Next one.",
+      "Again.",
+    ]);
+  }
+  {
+    // The voice heard before the words: they come late, and show at once.
+    const clk = clock();
+    const cap = C.create({ now: clk.now });
+    cap.audible();
+    clk.t = 1200;
+    cap.spoken("t1", " Late words.");
+    eq("audible first: words show as they arrive", cap.view().text, "Late words.");
+  }
+  {
+    // A voice heard long before the words, or long after: not their start.
+    // Each line then shows a second after its words.
+    const clk = clock();
+    const cap = C.create({ now: clk.now });
+    cap.audible();
+    const words = 1000 + C.MAX_LEAD_MS + 1;
+    clk.t = words;
+    cap.spoken("t1", " Words.");
+    eq("audible: long before the words, not their voice", at(clk, cap, [words + C.MAX_LEAD_MS - 1, words + C.MAX_LEAD_MS]), ["", "Words."]);
+    clk.t += C.MAX_LEAD_MS + 1;
+    cap.audible();
+    const more = clk.t + 10;
+    clk.t = more;
+    cap.spoken("t1", " More");
+    eq("audible: long after the words, not their voice", at(clk, cap, [more + C.MAX_LEAD_MS - 1, more + C.MAX_LEAD_MS]), ["Words.", "More"]);
+  }
+  {
+    // GPT-Live's pace (65 ms a character, a pause at each sentence and
+    // comma), its words ahead of its voice by 340 ms at first and 120 ms
+    // more each sentence, as on a real call: each line shows within 250 ms
+    // of its first word heard. Shown at its last word, a line was 2.4 to
+    // 5.4 s late on a real call.
+    const clk = clock();
+    const cap = C.create({ now: clk.now });
+    const text =
+      "The sun hangs low over a calm horizon, turning the water a soft wash of orange and pink. " +
+      "Small waves roll in slow and even, leaving thin lace on the sand. " +
+      "The air tastes of salt and cooling breeze, carrying only the faintest hush. " +
+      "Footprints trail off toward the dunes, already softening as the light fades.";
+    const pieces = [];
+    let t = 1000;
+    let sentence = 0;
+    for (const w of text.split(" ")) {
+      const before = pieces.length ? pieces[pieces.length - 1].text : ".";
+      if (/\.$/.test(before) && pieces.length) sentence += 1;
+      // When it is heard; a sentence's or clause's first word, after a pause.
+      pieces.push({ t, text: ` ${w}`, heard: t + 340 + 120 * sentence, first: /[.,]$/.test(before) });
+      t += (w.length + 1) * 65 + (/\.$/.test(w) ? 450 : /,$/.test(w) ? 200 : 0);
+    }
+    const voice = pieces.filter((p) => p.first).map((p) => p.heard);
+    const lines = play(cap, clk, pieces, voice);
+    eq("pace: nothing is left out", lines.map((l) => l.text).join(" "), text);
+    ok("pace: every line fits two rows", lines.every((l) => Array.from(l.text).length <= C.LINE_CHARS), lines);
+    const late = lines.map((l) => ({ text: l.text, late: l.at - pieces[l.word].heard }));
+    ok("pace: each line within 250 ms of its first word heard", late.length >= 8 && late.every((l) => Math.abs(l.late) <= 250), late);
+  }
+  {
+    // A clause the voice does not pause before shows a second after its words.
+    const clk = clock();
+    const cap = C.create({ now: clk.now });
+    cap.spoken("t1", " When you come home tonight,");
+    clk.t = 1300;
+    cap.audible();
+    eq("no pause: the first line", cap.view().text, "When you come home tonight,");
+    clk.t = 3000;
+    cap.spoken("t1", " the lights");
+    eq("no pause: a clause shows a second after its words", at(clk, cap, [3000 + C.MAX_LEAD_MS - 1, 3000 + C.MAX_LEAD_MS]), [
+      "When you come home tonight,",
+      "the lights",
+    ]);
+    clk.t = 3000 + C.MAX_LEAD_MS + C.LEAD_MS + 1;
+    cap.audible();
+    clk.t += 10;
+    cap.spoken("t1", " will be on.");
+    eq("no pause: a voice heard well after the line showed is not its start", at(clk, cap, [clk.t + 300]), ["the lights will be on."]);
+  }
+  {
+    // A line that is full starts the next between words; a word that came
+    // in pieces moves whole to the next line.
+    const clk = clock();
+    const cap = C.create({ now: clk.now });
+    const pieces = [];
+    for (let k = 0; k < 40; k++) {
+      const t = 1000 + k * 5 * 65;
+      if (k === 16) pieces.push({ t, text: " wo" }, { t: t + 50, text: "rd" });
+      else pieces.push({ t, text: " word" });
+    }
+    const lines = play(cap, clk, pieces, []);
+    ok("streamed: a full line, cut between words", lines.length > 1 && lines.every((l) => l.text.length <= C.LINE_CHARS && l.text.split(" ").every((w) => w === "word")), lines);
+    eq("streamed: nothing is left out", lines.map((l) => l.text).join(" "), "word ".repeat(40).trim());
+  }
+  {
+    // A sentence's last word on a full line, its "." a piece of its own,
+    // as on a real call: the word stays, and the "." joins it.
+    const clk = clock();
+    const cap = C.create({ now: clk.now });
+    const pieces = [];
+    let t = 1000;
+    for (const w of ("word ".repeat(15) + "horizon").split(" ")) {
+      pieces.push({ t, text: ` ${w}` });
+      t += 300;
+    }
+    pieces.push({ t, text: "." }, { t: t + 500, text: " Next." });
+    const lines = play(cap, clk, pieces, []);
+    eq("streamed: a lone mark joins a full line", lines.map((l) => l.text), [`${"word ".repeat(15)}horizon.`, "Next."]);
+    ok("streamed: that line is no longer than a line", C.LINE_CHARS >= lines[0].text.length, lines);
+  }
+  {
+    // A full line said faster than it is read (21 characters a second, as
+    // GPT-Live can): the next shows when heard, not after its reading time.
+    const clk = clock();
+    const cap = C.create({ now: clk.now });
+    const words = "A quiet beach at sunset feels hushed as the light softens and the horizon glows".split(" ");
+    const pieces = words.map((w, k) => ({ t: 1000 + k * 250, text: ` ${w}` }));
+    const warm = 1000 + words.length * 250;
+    pieces.push({ t: warm, text: " warm." });
+    const lines = play(cap, clk, pieces, []);
+    eq("streamed: the next line when heard", lines.map((l) => [l.text, l.at]), [
+      [words.join(" "), 1000 + C.LEAD_MS],
+      ["warm.", warm + C.LEAD_MS],
+    ]);
+  }
+  {
+    // Words that run on into a sentence with no space ("behind.The"): it
+    // starts a line all the same.
+    const clk = clock();
+    const cap = C.create({ now: clk.now });
+    const lines = play(cap, clk, [
+      { t: 1000, text: " A thin shine" },
+      { t: 1300, text: " behind" },
+      { t: 1600, text: "." },
+      { t: 2400, text: "The air" },
+      { t: 2700, text: " feels warm." },
+    ], []);
+    eq("streamed: a run-on sentence starts a line", lines.map((l) => l.text), ["A thin shine behind.", "The air feels warm."]);
+  }
+  {
+    // Words of a cut reply that were not yet heard never show.
     const clk = clock();
     const cap = C.create({ now: clk.now });
     cap.spoken("t1", "I will turn it off now. ");
+    clk.t = 1000 + C.LEAD_MS;
+    eq("streamed: shown once heard", cap.view().text, "I will turn it off now.");
+    cap.spoken("t1", "And then");
     cap.cut("t1");
-    cap.spoken("t1", "And then something else. ");
+    cap.spoken("t1", " something else. ");
     clk.t = 9000;
     eq("streamed: a cut reply's later words never show", cap.view().text, "I will turn it off now.");
     cap.spoken("t2", "Okay. ");
+    clk.t += C.LEAD_MS;
     eq("streamed: the next reply shows", cap.view().text, "Okay.");
   }
   {
+    // CJK: no spaces; a full stop ends a line.
     const clk = clock();
     const cap = C.create({ now: clk.now });
-    const long = "word ".repeat(30);
-    cap.spoken("t1", long);
-    const v = cap.view();
-    ok("streamed: past a full line, a line is cut between words", v.text.length > 0 && v.text.length <= C.LINE_CHARS && !v.text.includes("  "), v);
+    cap.spoken("t1", "你好。");
+    clk.t = 1100;
+    cap.spoken("t1", "今天");
+    eq("streamed: CJK sentences", at(clk, cap, [1000 + C.LEAD_MS, 1000 + C.LEAD_MS + 833]), ["你好。", "今天"]);
   }
   {
     eq("reading time: chars / 17 s, clamped", [C.hold("ab"), C.hold("x".repeat(34)), C.hold("x".repeat(500))], [833, 2000, 7000]);

@@ -13,7 +13,9 @@
 //! events (Codex realtime `v2`, `voice = "realtime"`) and [`live_script`] in
 //! GPT-Live's (`v3`, `voice = "live"`). `portos-fake-codex` answers
 //! `thread/realtime/start` with the one for its `version`, so the whole path
-//! (page, worker, Codex, realtime peer) runs in tests.
+//! (page, worker, Codex, realtime peer) runs in tests. A third,
+//! [`live_long_script`], is one long GPT-Live reply said at its pace, for
+//! the subtitles' timing.
 //!
 //! The page reads its events on its own thread, which a slow machine can
 //! hold up (loading the character, say), so a script times what follows
@@ -199,6 +201,72 @@ pub fn live_script() -> Vec<Step> {
         at(END_MS, turn("turn.done", "turn_a2", "assistant", NEXT)),
         at(END_MS + 10, json!({"type": "session.usage.updated", "usage": {}})),
     ]
+}
+
+/// The words and pace of [`live_long_script`].
+pub mod long {
+    /// The reply: two sentences of two clauses each, said a word at a time.
+    pub const WORDS: &str = concat!(
+        "The sun hangs low over a calm horizon, turning the water a soft wash of orange and pink. ",
+        "Small waves roll in slow and even, leaving thin lace on the sand."
+    );
+    /// How long a character takes to say, as GPT-Live says it.
+    pub const MS_PER_CHAR: u64 = 65;
+    /// The pause after a sentence and after a clause.
+    pub const SENTENCE_PAUSE_MS: u64 = 400;
+    pub const CLAUSE_PAUSE_MS: u64 = 250;
+}
+
+/// Each word of [`long::WORDS`] as GPT-Live sends it (with its leading
+/// space), and when, from the reply's start: at [`long::MS_PER_CHAR`], with
+/// a pause after each sentence and clause.
+#[must_use]
+pub fn long_pieces() -> Vec<(u64, String)> {
+    let mut at = 0;
+    long::WORDS
+        .split(' ')
+        .map(|w| {
+            let piece = (at, format!(" {w}"));
+            at += (w.chars().count() as u64 + 1) * long::MS_PER_CHAR;
+            if w.ends_with('.') {
+                at += long::SENTENCE_PAUSE_MS;
+            } else if w.ends_with(',') {
+                at += long::CLAUSE_PAUSE_MS;
+            }
+            piece
+        })
+        .collect()
+}
+
+/// One long GPT-Live reply ([`long::WORDS`]), its words arriving one by one
+/// as it says them ([`long_pieces`]), from [`script::STARTED_MS`]; then its
+/// turn ends. Ends with `session.usage.updated`.
+#[must_use]
+pub fn live_long_script() -> Vec<Step> {
+    use script::STARTED_MS;
+    let at = |ms: u64, event: Value| Step { at: Duration::from_millis(ms), event };
+    let pieces = long_pieces();
+    let end = STARTED_MS + pieces.last().map_or(0, |p| p.0) + 1500;
+    let mut steps = Vec::new();
+    for (i, (ms, text)) in pieces.into_iter().enumerate() {
+        steps.push(at(
+            STARTED_MS + ms,
+            json!({"type": "output_transcript.added", "item": {"id": format!("ot_{i}"), "text": text, "type": "output_transcript"}}),
+        ));
+        if i == 0 {
+            steps.push(Step::sync(Duration::from_millis(STARTED_MS)));
+            steps.push(at(
+                STARTED_MS + 20,
+                json!({"type": "turn.created", "turn": {"id": "turn_a1", "role": "assistant", "start_ms": 0, "end_ms": 0, "transcript": ""}}),
+            ));
+        }
+    }
+    steps.push(at(
+        end,
+        json!({"type": "turn.done", "turn": {"id": "turn_a1", "role": "assistant", "start_ms": 0, "end_ms": 0, "transcript": long::WORDS}}),
+    ));
+    steps.push(at(end + 10, json!({"type": "session.usage.updated", "usage": {}})));
+    steps
 }
 
 /// A running fake call; dropping it hangs up.

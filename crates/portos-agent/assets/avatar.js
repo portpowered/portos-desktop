@@ -469,6 +469,8 @@
   const SPEAK_ON_MS = 120;
   const SPEAK_OFF_MS = 600;
   const SPEAKING_AGAIN_MS = 30000;
+  // A pause in the voice, for telling when a reply's voice starts.
+  const VOICE_PAUSE_MS = 120;
 
   let call = null; // the one call, from its first step to teardown
   let refused = null; // a session whose call failed: no retry for it
@@ -963,6 +965,7 @@
       audio.createMediaStreamSource(stream).connect(analyser);
       const data = new Float32Array(analyser.fftSize);
       let smooth = 0;
+      let quietSince = -Infinity; // the voice has been inaudible since then
       const frame = (now) => {
         if (c.closed) return;
         c.raf = requestAnimationFrame(frame);
@@ -975,6 +978,17 @@
         const next = c.hush || smooth < HALF_AT ? "closed" : smooth < OPEN_AT ? "half" : "open";
         setMouth(next, c.hush ? 0 : Math.min(1, smooth / (OPEN_AT * 2)));
         speaking(c, rms >= SPEAK_AT, now);
+        // The voice audible after a pause: on GPT-Live, whose words run
+        // ahead of its voice, a sentence or clause is heard from now.
+        if (rms < SPEAK_AT) {
+          if (quietSince === null) quietSince = now;
+        } else {
+          if (quietSince !== null && now - quietSince >= VOICE_PAUSE_MS) {
+            captions.audible();
+            renderSubtitle();
+          }
+          quietSince = null;
+        }
       };
       c.raf = requestAnimationFrame(frame);
     } catch (err) {

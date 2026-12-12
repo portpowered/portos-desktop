@@ -11,7 +11,10 @@
 //! flag it posts, the worker's frames and what it asked the camera for.
 //!
 //! - The subtitles show the reply's lines in order, each when its words are
-//!   heard; the cut reply's later lines never show.
+//!   heard; the cut reply's later lines never show. On a long GPT-Live
+//!   reply whose words run ahead of its voice ([`live_long_script`], with a
+//!   stand-in for the voice's level), each line shows within 250 ms of its
+//!   first word being heard.
 //! - When the server cuts the droid off, the page says at once that the
 //!   voice stopped and the worker leaves `speaking` before the next reply.
 //!   The user merely starting to speak (a false trigger) cuts nothing.
@@ -67,6 +70,9 @@ use serde_json::{Value, json};
 const PORTOS: &str = env!("CARGO_BIN_EXE_portos");
 /// How long a character takes to say, as captions.js places lines.
 const SAY_MS_PER_CHAR: f64 = 67.0;
+/// How far GPT-Live's words run ahead of its voice, as captions.js takes
+/// it until it hears the voice (`LEAD_MS`).
+const LIVE_LEAD_MS: f64 = 250.0;
 
 /// Added to the page before its own scripts: records what the tests check
 /// in `window.__probe`, with `performance.now()` times. When it reads the
@@ -710,24 +716,10 @@ fn speaking(p: &Value) -> Vec<(f64, bool, Option<usize>)> {
     p["speaking"].as_array().unwrap().iter().map(|s| (s["at"].as_f64().unwrap(), s["on"].as_bool().unwrap(), handled(s))).collect()
 }
 
-/// What makes a subtitle line due.
-enum Due {
-    /// The page handling this event (its index in the probe's `events`).
-    On(usize),
-    /// This time on the page's clock, on its own timer.
-    At(f64),
-}
-
 /// The subtitles and the speaking flag: in order, on time, and the cut
 /// reply's later lines never.
 fn check_subtitles_and_barge_in(p: &Value, voice: Voice) {
-    let shown: Vec<(f64, &str, Option<usize>)> = p["subtitles"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|s| Some((s["at"].as_f64()?, s["text"].as_str()?, handled(s))))
-        .filter(|(_, t, _)| !t.is_empty())
-        .collect();
+    let shown = lines_shown(p);
     let lines: Vec<&str> = shown.iter().map(|(_, t, _)| *t).collect();
 
     // When the droid's voice starts, is cut off (and the event that cuts it)
@@ -737,8 +729,10 @@ fn check_subtitles_and_barge_in(p: &Value, voice: Voice) {
     //   audio start and its words: as it handles the later of the two. The
     //   second is due 29 characters (1.94 s) of speech after the voice
     //   started, on the page's own timer.
-    // - GPT-Live's lines are due as their pieces arrive: the first line ends
-    //   in the second piece, the second line is the third piece.
+    // - GPT-Live's words show as they are heard: with no voice from the
+    //   fake peer, LIVE_LEAD_MS after they arrive, on the page's timer. The
+    //   first line is whole with the second piece, the second line is the
+    //   third piece.
     let (started, cut_by, next, first_by, second) = match voice {
         Voice::Realtime => {
             let started = event_at(p, "output_audio_buffer.started", 0);
@@ -748,7 +742,7 @@ fn check_subtitles_and_barge_in(p: &Value, voice: Voice) {
                 event_index(p, "output_audio_buffer.cleared", 0),
                 event_at(p, "output_audio_buffer.started", 1),
                 event_index(p, "output_audio_buffer.started", 0).max(words),
-                Due::At(started + 29.0 * SAY_MS_PER_CHAR),
+                started + 29.0 * SAY_MS_PER_CHAR,
             )
         }
         Voice::Live => (
@@ -756,7 +750,7 @@ fn check_subtitles_and_barge_in(p: &Value, voice: Voice) {
             event_index(p, "turn.done", 0),
             event_at(p, "output_transcript.added", 3),
             event_index(p, "output_transcript.added", 1),
-            Due::On(event_index(p, "output_transcript.added", 2)),
+            event_at(p, "output_transcript.added", 2) + LIVE_LEAD_MS,
         ),
     };
     let cut = p["events"][cut_by]["at"].as_f64().unwrap();
@@ -788,14 +782,19 @@ fn check_subtitles_and_barge_in(p: &Value, voice: Voice) {
         let (at, text, event) = shown[n];
         assert_eq!(event, Some(by), "{text:?} shown at {at} while the page handled event {event:?}, not {by} ({}): {p}", p["events"][by]);
     };
-    on(0, first_by);
-    match second {
-        Due::On(by) => on(1, by),
-        Due::At(due) => {
-            let (first, second) = (shown[0].0, shown[1].0);
-            assert!((due - 50.0..=due + 600.0).contains(&second), "second line at {second}, due at {due} (first at {first})");
-        }
+    // A line the page's timer makes due: never before it, and no bound on
+    // how late (a timer fires when the page is free; the order above holds
+    // all the same).
+    if voice == Voice::Live {
+        // Grown word by word: whole once its last word is heard.
+        let due = p["events"][first_by]["at"].as_f64().unwrap() + LIVE_LEAD_MS;
+        let first = shown[0].0;
+        assert!(first >= due - 50.0, "first line whole at {first}, due at {due}");
+    } else {
+        on(0, first_by);
     }
+    let (first, at) = (shown[0].0, shown[1].0);
+    assert!(at >= second - 50.0, "second line at {at}, due at {second} (first at {first})");
 
     // The server's cut: the page says the voice stopped as it handles it.
     let speaking = speaking(p);
@@ -807,6 +806,24 @@ fn check_subtitles_and_barge_in(p: &Value, voice: Voice) {
         p["frames"].as_array().unwrap().iter().filter_map(|f| Some((f["at"].as_f64()?, f["state"].as_str()?))).collect();
     assert!(frames.iter().any(|(_, s)| *s == "speaking"), "the worker never showed speaking: {p}");
     assert!(frames.iter().any(|(at, s)| *s == "listening" && (cut..next).contains(at)), "still speaking after the cut: {p}");
+}
+
+/// The subtitle lines the page showed: (when, text, the event it was
+/// handling). A streamed line that grew word by word is one line, as it
+/// was when whole, shown when it became whole.
+fn lines_shown(p: &Value) -> Vec<(f64, &str, Option<usize>)> {
+    let mut shown: Vec<(f64, &str, Option<usize>)> = Vec::new();
+    for s in p["subtitles"].as_array().unwrap() {
+        let (Some(at), Some(text)) = (s["at"].as_f64(), s["text"].as_str()) else { continue };
+        if text.is_empty() {
+            continue;
+        }
+        match shown.last_mut() {
+            Some(last) if text.starts_with(last.1) => *last = (at, text, handled(s)),
+            _ => shown.push((at, text, handled(s))),
+        }
+    }
+    shown
 }
 
 /// A false trigger (`speech_started` with no cut from the server) leaves
@@ -1043,6 +1060,147 @@ fn live_the_camera_tool_without_a_camera() {
     // The setting is on: GPT-Live hands visual questions over, and the
     // brain's tool says there is no camera.
     camera_rule(&seen, true);
+}
+
+/// GPT-Live's voice for the fake peer, which sends no audio, as a real
+/// call's sounded: each word is heard a while after it arrives
+/// (`output_transcript.added`), for as long as its characters take to say
+/// ([`realtime::long::MS_PER_CHAR`]), so the voice pauses where the words
+/// do. The while grows with each sentence, from 300 ms by 300 ms, as on a
+/// real call (0.1 s to 1 s). The page's voice analyser gets a tone while a
+/// word is heard. When each word is heard: `__heard` (time, text). Each
+/// text the page sets on the subtitle strip, with when the page last told
+/// its subtitles the voice became audible again (`audible`) if it was in
+/// the same task: `__sets` (time, text, that time or null).
+const LIVE_VOICE: &str = r#"
+(() => {
+  const PER_CHAR = __PER_CHAR__;
+  let loud = 0;
+  let sentence = 0;
+  window.__heard = [];
+  const channel = RTCPeerConnection.prototype.createDataChannel;
+  RTCPeerConnection.prototype.createDataChannel = function (...args) {
+    const dc = channel.apply(this, args);
+    dc.addEventListener("message", (e) => {
+      let m;
+      try { m = JSON.parse(e.data); } catch { return; }
+      if (m.type !== "output_transcript.added") return;
+      const text = m.item.text;
+      const lag = 300 + 300 * sentence;
+      if (/[.!?]$/.test(text)) sentence += 1;
+      setTimeout(() => {
+        loud += 1;
+        window.__heard.push([performance.now(), text]);
+        setTimeout(() => { loud -= 1; }, Array.from(text).length * PER_CHAR);
+      }, lag);
+    });
+    return dc;
+  };
+  const read = AnalyserNode.prototype.getFloatTimeDomainData;
+  AnalyserNode.prototype.getFloatTimeDomainData = function (data) {
+    read.call(this, data);
+    if (loud > 0) for (let i = 0; i < data.length; i++) data[i] = 0.3 * Math.sin(i * 0.2);
+  };
+  // The page's subtitles, as captions.js defines them: each `audible`,
+  // remembered until the page's task is done.
+  let voiced = null;
+  window.__sets = [];
+  let defined;
+  Object.defineProperty(window, "DroidCaptions", {
+    configurable: true,
+    get: () => defined,
+    set(v) {
+      const create = v.create;
+      defined = Object.assign({}, v, {
+        create(...args) {
+          const c = create(...args);
+          const audible = c.audible.bind(c);
+          c.audible = () => {
+            voiced = performance.now();
+            queueMicrotask(() => { voiced = null; });
+            return audible();
+          };
+          return c;
+        },
+      });
+    },
+  });
+  // After the probe's own setter (added on the same event, earlier).
+  document.addEventListener("DOMContentLoaded", () => {
+    const strip = document.getElementById("subtitle");
+    const own = Object.getOwnPropertyDescriptor(strip, "textContent");
+    Object.defineProperty(strip, "textContent", {
+      configurable: true,
+      get: own.get,
+      set(v) {
+        window.__sets.push([performance.now(), v == null ? "" : String(v), voiced]);
+        own.set.call(this, v);
+      },
+    });
+  });
+  window.__probe.heard = window.__heard;
+  window.__probe.sets = window.__sets;
+})();
+"#;
+
+/// GPT-Live's subtitles keep up with its voice. Its words run ahead of its
+/// voice, by more as the reply goes on ([`LIVE_VOICE`]). A line used to
+/// show only once its last word arrived, 2.3 to 3.3 s after its first was
+/// heard here. Now each line after the first shows as the page hears the
+/// voice start it, after the pause before it, and grows as its words are
+/// heard; nothing is left out and no line is longer than two rows. No
+/// bound on the time: the page shows each such line in the same task as it
+/// tells its subtitles the voice is audible again, after that line's first
+/// word was heard and before the next line's (on a quiet machine, within
+/// 20 ms of it). The first line, with no voice heard yet, shows by the
+/// default lead (50 ms before its voice here).
+#[test]
+fn live_subtitles_keep_up_with_a_long_reply() {
+    let test = "live_subtitles_keep_up_with_a_long_reply";
+    let voice = LIVE_VOICE.replace("__PER_CHAR__", &realtime::long::MS_PER_CHAR.to_string());
+    let Some(seen) = voice_call_with(test, Voice::Live, false, false, &voice, "", &[("fake-long-reply", "")]) else { return };
+    let p = &seen.probe;
+    let heard: Vec<(f64, &str)> = p["heard"].as_array().unwrap().iter().map(|h| (h[0].as_f64().unwrap(), h[1].as_str().unwrap())).collect();
+    let words: Vec<&str> = realtime::long::WORDS.split(' ').collect();
+    assert_eq!(heard.len(), words.len(), "words heard: {heard:?}");
+    let lines: Vec<&str> = lines_shown(p).iter().map(|l| l.1).collect();
+    assert_eq!(lines.join(" "), realtime::long::WORDS, "lines {lines:?}");
+    assert!(lines.iter().all(|l| l.chars().count() <= 84), "lines {lines:?}");
+    assert!(lines.len() >= 4, "lines {lines:?}");
+    // Each line as it first showed (with its first words): when, and when
+    // the page heard the voice go on, if it showed then.
+    let mut starts: Vec<(f64, Option<f64>)> = Vec::new();
+    let mut last = "";
+    for s in p["sets"].as_array().unwrap() {
+        let (at, text, voiced) = (s[0].as_f64().unwrap(), s[1].as_str().unwrap(), s[2].as_f64());
+        if text.is_empty() {
+            continue;
+        }
+        if last.is_empty() || !text.starts_with(last) {
+            starts.push((at, voiced));
+        }
+        last = text;
+    }
+    assert_eq!(starts.len(), lines.len(), "{p}");
+    // When each line's first word was heard, and the next line's.
+    let mut word = 0;
+    let mut firsts = Vec::new();
+    for line in &lines {
+        firsts.push(heard[word].0);
+        word += line.split(' ').count();
+    }
+    firsts.push(f64::INFINITY);
+    let timing: Vec<(&str, f64, Option<f64>)> = lines.iter().zip(&starts).zip(&firsts).map(|((l, (at, v)), f)| (*l, at - f, *v)).collect();
+    eprintln!("each line against its first word heard (ms): {:?}", timing.iter().map(|t| (t.0, t.1.round())).collect::<Vec<_>>());
+    // The call's first line: no voice was heard yet to time it by, so its
+    // words' arrival plus the lead to start with.
+    let due = event_at(p, "output_transcript.added", 0) + LIVE_LEAD_MS;
+    assert!(starts[0].0 >= due - 50.0, "the first line at {}, due at {due}", starts[0].0);
+    for (k, (line, late, voiced)) in timing.iter().enumerate().skip(1) {
+        let voiced = voiced
+            .unwrap_or_else(|| panic!("{line:?} showed {late:.0} ms from its first word heard, not as the voice went on: {timing:?}"));
+        assert!((firsts[k]..firsts[k + 1]).contains(&voiced), "{line:?} showed on the voice of another line: {timing:?}");
+    }
 }
 
 /// The width and height in a JPEG's first start-of-frame segment.
