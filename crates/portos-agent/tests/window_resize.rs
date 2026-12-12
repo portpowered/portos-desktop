@@ -83,3 +83,88 @@ fn window_resize_js() {
     assert_eq!(after.last().map(String::as_str), Some("size:end"), "{after:?}");
     assert!(!during.iter().chain(&after).any(|m| m == "drag"), "no window drag: {during:?} {after:?}");
 }
+
+const CHARACTERS: &str = include_str!("../assets/characters.js");
+const CLAUDIA_MANIFEST: &str = include_str!("../../../assets/agents/claudia/character.json");
+const CLAUDIA: &str = include_str!("../../../assets/agents/claudia/character.js");
+
+/// The page's stage, characters.js and the canvas probe; then Claudia's pack
+/// (her real script, with a stand-in for her portrait, which is in Git LFS:
+/// a figure in flat colours of her art's size) loaded on the stage.
+const LOAD_CLAUDIA: &str = r##"
+(async () => {
+  const stage = document.createElement("div");
+  stage.id = "stage";
+  stage.style.cssText = "position:fixed;inset:0;overflow:hidden";
+  document.body.style.margin = "0";
+  document.body.appendChild(stage);
+  const art = document.createElement("canvas");
+  art.width = 1122;
+  art.height = 1402;
+  const c = art.getContext("2d");
+  c.fillStyle = "#d9a07a";
+  c.fillRect(380, 120, 360, 520);
+  c.fillStyle = "#3b3150";
+  c.fillRect(220, 640, 680, 762);
+  const files = {
+    "character.json": "data:application/json," + encodeURIComponent(MANIFEST),
+    "character.js": "data:text/javascript," + encodeURIComponent(SCRIPT),
+    "portrait.png": art.toDataURL("image/png"),
+  };
+  await new Promise((ready, failed) => {
+    window.portosCharacters
+      .load({ stage, file: (path) => files[path], ready, failed })
+      .then((c) => (window.__claudia = c), failed);
+  });
+  return !!stage.querySelector("canvas");
+})()
+"##;
+
+/// Claudia redraws as the window resizes, also while she sleeps (when she
+/// draws about 14 frames a second, not every frame): a canvas whose size
+/// changed is never shown blank.
+#[test]
+fn claudia_is_never_blank_while_the_window_resizes() {
+    let Some(exe) = browser::find_or_skip("claudia_is_never_blank_while_the_window_resizes") else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let browser = Browser::launch(&exe, &dir.path().join("profile"), &dir.path().join("browser.log"), &[]);
+    let mut page = browser.page();
+    let viewport = |page: &mut Cdp, w: u32, h: u32| {
+        page.call("Emulation.setDeviceMetricsOverride", json!({"width": w, "height": h, "deviceScaleFactor": 1, "mobile": false})).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let js = format!(
+            "innerWidth === {w} && innerHeight === {h} && new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))"
+        );
+        while page.eval(&js).unwrap() != json!(true) {
+            assert!(Instant::now() < deadline, "the window at {w} x {h}");
+        }
+    };
+    viewport(&mut page, 360, 480);
+    page.eval(CHARACTERS).unwrap();
+    page.eval(browser::CANVAS_PROBE).unwrap();
+    let load = LOAD_CLAUDIA.replace("MANIFEST", &json!(CLAUDIA_MANIFEST).to_string()).replace("SCRIPT", &json!(CLAUDIA).to_string());
+    assert_eq!(page.eval(&load).unwrap(), json!(true), "Claudia's pack loads");
+
+    // Asleep, and dozing: a second into her sleeping animation.
+    page.eval("window.__claudia.state('sleeping')").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let t0 = page.eval("window.__claudia.inspect().frames.t").unwrap().as_f64().unwrap();
+    loop {
+        let i = page.eval("window.__claudia.inspect()").unwrap();
+        if i["activity"] == "Sleeping" && i["frames"]["t"].as_f64().unwrap() > t0 + 1.5 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "she does not sleep: {i}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    page.eval("__canvasProbe.watch(document.querySelector('#stage canvas'))").unwrap();
+    // The bottom edge, a corner and a zoom.
+    for (w, h) in [(360, 456), (360, 420), (360, 380), (360, 340), (360, 310), (396, 341), (432, 372), (360, 480), (396, 528)] {
+        viewport(&mut page, w, h);
+    }
+    let samples = page.eval("__canvasProbe.samples").unwrap();
+    let samples = samples.as_array().unwrap();
+    assert!(samples.len() >= 8, "a sample a resize: {samples:?}");
+    let blank: Vec<&Value> = samples.iter().filter(|s| s["drawn"] == 0).collect();
+    assert!(blank.is_empty(), "{} of {} resizes left her blank: {blank:?}", blank.len(), samples.len());
+}

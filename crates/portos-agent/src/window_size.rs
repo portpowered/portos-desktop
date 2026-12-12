@@ -25,8 +25,10 @@ pub const MIN_WIDTH: f64 = 240.0;
 /// companion beside your work rather than a window over it.
 pub const MAX_WIDTH: f64 = 900.0;
 /// The shortest: the top strip, the pill, a two-row subtitle and the call
-/// controls fit without overlapping.
-pub const MIN_HEIGHT: f64 = 240.0;
+/// controls still fit without overlapping, and a VRM character in the
+/// default width can be cropped to its head (its chin is 0.62 of the width
+/// down, 223 px).
+pub const MIN_HEIGHT: f64 = 200.0;
 /// The tallest; never taller than the monitor either.
 pub const MAX_HEIGHT: f64 = 1600.0;
 /// The shapes (height over width) any character allows; a pack's framing

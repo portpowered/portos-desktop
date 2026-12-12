@@ -169,6 +169,8 @@
     } catch {
       /* already gone */
     }
+    document.getElementById("vrm-stage")?.remove();
+    vrmFraming(false);
   }
 
   function loadScript(src) {
@@ -223,6 +225,24 @@
     }
   }
 
+  // The VRM runtime frames a bust, and zooms out on a stage shorter than
+  // the bust (1.08 times as tall as wide). Its stage here, #vrm-stage
+  // (avatar.css), is never that short and is as tall as the window or
+  // taller, so a shorter window crops the character from the bottom, as it
+  // does a pack: the width sets its scale and the height how much shows,
+  // down to the head. Dragging the bottom edge then resizes its canvas
+  // only while the window is taller than the bust.
+  // The window's shapes for it (resize.js): from its chin, 0.62 of the
+  // width down (the view's top is 0.53 torso lengths over the head bone and
+  // a VRoid chin about 0.06 under it), to as tall as the window goes.
+  const VRM_FRAMING = { min: 0.62, max: 2.5 };
+  let vrmFramed = false;
+  function vrmFraming(on) {
+    if (on === vrmFramed) return;
+    vrmFramed = on;
+    document.dispatchEvent(new CustomEvent("portos-character-framing", { detail: on ? VRM_FRAMING : null }));
+  }
+
   // The VRM character, when a model is configured; the eyes stay until its
   // first frame is drawn, and come back if WebGL or the model fails.
   async function mountVrm() {
@@ -232,11 +252,15 @@
       await loadScript(url("/vrm.js"));
       if (!window.echoVrm) return showEyes("no runtime");
       await loadScript(url("/outline.js")).catch(() => undefined); // without it, the outline always shows
+      document.getElementById("vrm-stage")?.remove();
+      const vrmStage = document.createElement("div");
+      vrmStage.id = "vrm-stage";
+      stage.appendChild(vrmStage);
       // `failed` may run inside mount() itself (no WebGL), before `pending` is set.
       let pending;
       let dead = false;
       const options = {
-        stage,
+        stage: vrmStage,
         model: url("/v1/model.vrm"),
         emote: (name) => url(`/v1/emotes/${encodeURIComponent(name)}`),
         seed: (Math.random() * 1e9) | 0,
@@ -245,6 +269,7 @@
           character = pending;
           mounting = undefined;
           document.body.classList.add("vrm");
+          vrmFraming(true);
           character.mouth(shape);
           outline?.ready();
         },

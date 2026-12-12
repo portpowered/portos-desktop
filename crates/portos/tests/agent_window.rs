@@ -16,6 +16,11 @@
 //!   (no scrollbars), the status pill, the window's buttons and grips are
 //!   inside the window, a long subtitle refits, and a surface with more
 //!   than fits scrolls inside its panel.
+//! - A VRM character (a generated model: a red head, a blue torso) is never
+//!   blank while the bottom edge, the corner grips (real mouse drags) and
+//!   the zoom keys resize the window, keeps its size as the bottom edge
+//!   moves, and at the shortest window shows its head down to the chin and
+//!   none of its torso.
 //!
 //! With no browser, the test fails in CI (`CI` set) and is skipped
 //! elsewhere. Needs `cargo build --workspace` first.
@@ -26,6 +31,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+use portos_agent::window_size::{self, Bounds, DEFAULT, Request, Size};
 use portos_testkit::browser::{self, Browser, Cdp};
 use portos_testkit::{TestHome, workspace_bin};
 use serde_json::{Value, json};
@@ -86,6 +92,22 @@ fn home_with_droid() -> TestHome {
     let pack = th.home.instance_data_dir("agent").join(portos_agent::character::DATA_DIR);
     std::fs::create_dir_all(pack.parent().unwrap()).unwrap();
     portos_agent::character::install(&portos_agent::character::check(&fixture_pack()).unwrap(), &pack).unwrap();
+    install_droid(&th, &format!("character = {}\n", toml::Value::String(pack.display().to_string())));
+    th
+}
+
+/// A home with the droid on the fake Codex and `model` as its VRM character.
+fn home_with_vrm(model: &[u8]) -> TestHome {
+    let th = TestHome::new();
+    let file = th.path().join("figure.vrm");
+    std::fs::write(&file, model).unwrap();
+    install_droid(&th, &format!("vrm = {}\n", toml::Value::String(file.display().to_string())));
+    th
+}
+
+/// Installs the droid in `th`, with `character` (its character's line of
+/// config).
+fn install_droid(th: &TestHome, character: &str) {
     let rel = th.path().join("agent-release");
     std::fs::create_dir_all(rel.join("bin")).unwrap();
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../portos-agent/plugin");
@@ -99,13 +121,11 @@ fn home_with_droid() -> TestHome {
     let q = |p: &Path| toml::Value::String(p.display().to_string()).to_string();
     let body = format!(
         "schema_version = 1\n[instance]\nid = \"agent\"\nplugin = \"agent\"\nversion = \"0.1.0\"\n[config]\navatar = \"none\"\n\
-         voice = \"off\"\nwake_engine = \"off\"\ncodex_path = {}\nportos_path = {}\ncharacter = {}\n",
+         voice = \"off\"\nwake_engine = \"off\"\ncodex_path = {}\nportos_path = {}\n{character}",
         q(&workspace_bin("portos-fake-codex")),
         q(Path::new(PORTOS)),
-        q(&pack),
     );
     std::fs::write(th.home.instances_dir().join("agent.toml"), body).unwrap();
-    th
 }
 
 fn start_daemon(home: &Path) -> Kill {
@@ -307,7 +327,7 @@ fn the_page_frames_the_character_at_any_size() {
     });
 
     // The smallest, the default, the widest (short and tall) and the tallest.
-    for (w, h) in [(240, 240), (360, 480), (900, 450), (900, 1600), (240, 600)] {
+    for (w, h) in [(240, 200), (360, 480), (900, 450), (900, 1600), (240, 600)] {
         resize(&mut page, w, h);
         check_layout(&mut page, w, h);
         let panel = page
@@ -325,4 +345,288 @@ fn the_page_frames_the_character_at_any_size() {
             );
         }
     }
+}
+
+// ---- A VRM character, dragged -------------------------------------------------
+
+/// The tests' VRM figure: its head bone is this far above its hips (one
+/// torso, the VRM runtime's unit for framing).
+const TORSO: f64 = 0.55;
+/// Its chin, in torso lengths under the head bone, as on the agents' VRoid
+/// models (Vita's is 0.06).
+const CHIN: f64 = 0.06;
+
+/// A VRM 1.0 figure for the tests: a humanoid's bones in their rest pose, a
+/// red box for the head (from the chin to 0.45 torso lengths over the head
+/// bone, about where a VRoid head's hair ends) and a blue one for the torso
+/// (the hips to under the neck), unlit so the colours come out as they are.
+fn figure_vrm() -> Vec<u8> {
+    // A unit cube: 8 corners, 12 triangles.
+    let mut bin = Vec::new();
+    for i in 0..8u8 {
+        for axis in 0..3 {
+            let v: f32 = if i >> axis & 1 == 1 { 0.5 } else { -0.5 };
+            bin.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    let faces: [[u16; 4]; 6] = [[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]];
+    for [a, b, c, d] in faces {
+        for i in [a, b, c, a, c, d] {
+            bin.extend_from_slice(&i.to_le_bytes());
+        }
+    }
+    let head = 0.9 + TORSO;
+    let (chin, crown) = (head - CHIN * TORSO, head + 0.45 * TORSO);
+    let (hips, shoulders) = (0.9, head - 0.12);
+    let bone = |name: &str, at: [f64; 3], children: &[usize]| json!({"name": name, "translation": at, "children": children});
+    let nodes = json!([
+        bone("hips", [0.0, hips, 0.0], &[1, 5, 8, 18]),
+        bone("spine", [0.0, 0.1, 0.0], &[2]),
+        bone("chest", [0.0, 0.15, 0.0], &[3, 11, 14]),
+        bone("neck", [0.0, TORSO - 0.35, 0.0], &[4]),
+        bone("head", [0.0, 0.1, 0.0], &[17]),
+        bone("leftUpperLeg", [0.1, -0.05, 0.0], &[6]),
+        bone("leftLowerLeg", [0.0, -0.4, 0.0], &[7]),
+        bone("leftFoot", [0.0, -0.4, 0.0], &[]),
+        bone("rightUpperLeg", [-0.1, -0.05, 0.0], &[9]),
+        bone("rightLowerLeg", [0.0, -0.4, 0.0], &[10]),
+        bone("rightFoot", [0.0, -0.4, 0.0], &[]),
+        bone("leftUpperArm", [0.18, 0.15, 0.0], &[12]),
+        bone("leftLowerArm", [0.25, 0.0, 0.0], &[13]),
+        bone("leftHand", [0.25, 0.0, 0.0], &[]),
+        bone("rightUpperArm", [-0.18, 0.15, 0.0], &[15]),
+        bone("rightLowerArm", [-0.25, 0.0, 0.0], &[16]),
+        bone("rightHand", [-0.25, 0.0, 0.0], &[]),
+        {"name": "Head", "mesh": 0, "translation": [0.0, (chin + crown) / 2.0 - head, 0.0], "scale": [0.24, crown - chin, 0.2]},
+        {"name": "Body", "mesh": 1, "translation": [0.0, (shoulders - hips) / 2.0, 0.0], "scale": [0.36, shoulders - hips, 0.2]},
+    ]);
+    let names = [
+        "hips",
+        "spine",
+        "chest",
+        "neck",
+        "head",
+        "leftUpperLeg",
+        "leftLowerLeg",
+        "leftFoot",
+        "rightUpperLeg",
+        "rightLowerLeg",
+        "rightFoot",
+        "leftUpperArm",
+        "leftLowerArm",
+        "leftHand",
+        "rightUpperArm",
+        "rightLowerArm",
+        "rightHand",
+    ];
+    let bones: serde_json::Map<String, Value> = names.iter().enumerate().map(|(i, n)| ((*n).to_owned(), json!({"node": i}))).collect();
+    let unlit = |colour: [f64; 4]| json!({"pbrMetallicRoughness": {"baseColorFactor": colour}, "doubleSided": true, "extensions": {"KHR_materials_unlit": {}}});
+    let mesh = |material: usize| json!({"primitives": [{"attributes": {"POSITION": 0}, "indices": 1, "material": material}]});
+    let gltf = json!({
+        "asset": {"version": "2.0"},
+        "extensionsUsed": ["VRMC_vrm", "KHR_materials_unlit"],
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": nodes,
+        "meshes": [mesh(0), mesh(1)],
+        "materials": [unlit([1.0, 0.0, 0.0, 1.0]), unlit([0.0, 0.0, 1.0, 1.0])],
+        "buffers": [{"byteLength": bin.len()}],
+        "bufferViews": [
+            {"buffer": 0, "byteOffset": 0, "byteLength": 96, "target": 34962},
+            {"buffer": 0, "byteOffset": 96, "byteLength": 72, "target": 34963},
+        ],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 8, "type": "VEC3", "min": [-0.5, -0.5, -0.5], "max": [0.5, 0.5, 0.5]},
+            {"bufferView": 1, "componentType": 5123, "count": 36, "type": "SCALAR"},
+        ],
+        "extensions": {"VRMC_vrm": {
+            "specVersion": "1.0",
+            "meta": {"name": "Test figure", "version": "1", "authors": ["Port OS tests"], "licenseUrl": "https://vrm.dev/licenses/1.0/"},
+            "humanoid": {"humanBones": bones},
+        }},
+    });
+    let mut json = gltf.to_string().into_bytes();
+    while json.len() % 4 != 0 {
+        json.push(b' ');
+    }
+    let chunk = |out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]| {
+        out.extend_from_slice(&u32::try_from(data.len()).unwrap().to_le_bytes());
+        out.extend_from_slice(kind);
+        out.extend_from_slice(data);
+    };
+    let mut glb = Vec::new();
+    glb.extend_from_slice(b"glTF");
+    glb.extend_from_slice(&2u32.to_le_bytes());
+    glb.extend_from_slice(&u32::try_from(12 + 8 + json.len() + 8 + bin.len()).unwrap().to_le_bytes());
+    chunk(&mut glb, b"JSON", &json);
+    chunk(&mut glb, b"BIN\0", &bin);
+    glb
+}
+
+/// The test playing `portos-avatar`: what the page asks of the window
+/// becomes the viewport's size, as the window applies it
+/// (`portos_agent::window_size`).
+struct Window {
+    size: Size,
+    ratios: Option<(f64, f64)>,
+}
+
+impl Window {
+    fn take(&mut self, page: &mut Cdp, messages: &[String]) {
+        for m in messages {
+            let Some(request) = Request::parse(m) else { continue };
+            if let Request::Ratios(r) = request {
+                self.ratios = r;
+            }
+            let bounds = Bounds::new(None).with_ratios(self.ratios);
+            if let Some((new, _)) = window_size::apply(request, self.size, &bounds)
+                && new != self.size
+            {
+                viewport(page, new);
+                self.size = new;
+            }
+        }
+    }
+
+    /// A real mouse on the grip at `from`, moved by `by` in `steps`, the
+    /// window following each move, then let go.
+    fn drag(&mut self, page: &mut Cdp, from: (f64, f64), by: (f64, f64), steps: u32) {
+        sent(page);
+        mouse(page, "mouseMoved", from, 0);
+        mouse(page, "mousePressed", from, 1);
+        for i in 1..=steps {
+            let k = f64::from(i) / f64::from(steps);
+            mouse(page, "mouseMoved", (from.0 + by.0 * k, from.1 + by.1 * k), 1);
+            let m = wait_for(Duration::from_secs(10), "the grip's size", || Some(sent(page)).filter(|m| !m.is_empty()));
+            self.take(page, &m);
+        }
+        mouse(page, "mouseReleased", (from.0 + by.0, from.1 + by.1), 0);
+        let m = sent(page);
+        assert_eq!(m.last().map(String::as_str), Some("size:end"), "{m:?}");
+        self.take(page, &m);
+    }
+
+    fn key(&mut self, page: &mut Cdp, key: &str) {
+        let js = format!(
+            "document.body.dispatchEvent(new KeyboardEvent('keydown', {{ key: {}, ctrlKey: true, bubbles: true, cancelable: true }}))",
+            json!(key)
+        );
+        page.eval(&js).unwrap();
+        let m = sent(page);
+        self.take(page, &m);
+    }
+}
+
+fn mouse(page: &mut Cdp, kind: &str, (x, y): (f64, f64), buttons: u32) {
+    let button = if kind == "mouseMoved" && buttons == 0 { "none" } else { "left" };
+    page.call("Input.dispatchMouseEvent", json!({"type": kind, "x": x, "y": y, "button": button, "buttons": buttons, "clickCount": 1}))
+        .unwrap();
+}
+
+/// The viewport at `size`, once the page has laid itself out and drawn two
+/// frames at it.
+fn viewport(page: &mut Cdp, size: Size) {
+    page.call(
+        "Emulation.setDeviceMetricsOverride",
+        json!({"width": size.width, "height": size.height, "deviceScaleFactor": 1, "mobile": false}),
+    )
+    .unwrap();
+    let (w, h) = (size.width, size.height);
+    wait_for(Duration::from_secs(10), &format!("the window at {w} x {h}"), || {
+        let js = format!(
+            "innerWidth === {w} && innerHeight === {h} && new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))"
+        );
+        page.eval(&js).ok()?.as_bool()?.then_some(())
+    });
+}
+
+/// A drag of any grip or a zoom never leaves the VRM character blank for a
+/// frame: each time its canvas is resized (which clears it), it is drawn
+/// again before the frame is shown. The bottom edge frames it without
+/// moving or scaling its head, and takes the window up to its chin: the
+/// shortest window shows the head, not the torso.
+#[test]
+#[allow(clippy::too_many_lines)] // one story, read top to bottom
+fn a_vrm_character_is_never_blank_while_resized_and_crops_to_its_head() {
+    let Some(exe) = browser::find_or_skip("a_vrm_character_is_never_blank_while_resized_and_crops_to_its_head") else { return };
+    let th = home_with_vrm(&figure_vrm());
+    let h = th.path();
+    let _daemon = start_daemon(h);
+    let url = std::fs::read_to_string(th.home.instance_data_dir("agent").join("avatar-url")).unwrap();
+    let browser = Browser::launch(&exe, &h.join("browser-profile"), &h.join("browser.log"), &[]);
+    let mut page = browser.page();
+    let mut window = Window { size: DEFAULT, ratios: None };
+    viewport(&mut page, DEFAULT);
+    page.open_with(&[IPC, FRAME, RESIZE, browser::CANVAS_PROBE].join("\n"), url.trim()).unwrap();
+    wait_for(Duration::from_secs(60), "the VRM character", || {
+        page.eval("document.body && document.body.classList.contains('vrm')").ok()?.as_bool()?.then_some(())
+    });
+    let mut problems = Vec::new();
+    // The window learns the character's shapes: from its chin down.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut m = Vec::new();
+    while !m.iter().any(|m: &String| m.starts_with("aspect:")) && Instant::now() < deadline {
+        m.extend(sent(&mut page));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    match m.iter().find(|m| m.starts_with("aspect:")) {
+        Some(a) if a.starts_with("aspect:0.") => {}
+        a => problems.push(format!("the VRM character's shapes, from its chin: {a:?}")),
+    }
+    window.take(&mut page, &m);
+    page.eval("__canvasProbe.watch(document.querySelector('canvas.pack-vrm'))").unwrap();
+    let samples = |page: &mut Cdp| -> Vec<Value> { page.eval("__canvasProbe.samples.splice(0)").unwrap().as_array().unwrap().clone() };
+    let blank = |what: &str, seen: &[Value], problems: &mut Vec<String>| {
+        for s in seen.iter().filter(|s| s["drawn"] == 0) {
+            problems.push(format!("{what}: blank after a resize: {s}"));
+        }
+    };
+
+    // The bottom edge, down then up past the shortest: the head stays where
+    // it is, the same size (give or take her breathing and settling into
+    // her pose: 6% of its height).
+    window.drag(&mut page, (180.0, 475.0), (0.0, 240.0), 12);
+    let bottom = window.size.height - 5.0;
+    window.drag(&mut page, (180.0, bottom), (0.0, -600.0), 25);
+    let framed = samples(&mut page);
+    blank("the bottom edge", &framed, &mut problems);
+    let heads: Vec<(f64, f64)> =
+        framed.iter().filter(|s| s["red"]["count"].as_u64() > Some(0)).map(|s| (num(&s["red"], "top"), num(&s["red"], "bottom"))).collect();
+    let spread = |f: fn(&(f64, f64)) -> f64| {
+        let v: Vec<f64> = heads.iter().map(f).collect();
+        v.iter().copied().fold(f64::MIN, f64::max) - v.iter().copied().fold(f64::MAX, f64::min)
+    };
+    if heads.len() > 1 && (spread(|h| h.0) > 12.0 || spread(|h| h.1 - h.0) > 12.0) {
+        problems.push(format!("the bottom edge moved or scaled the head (top, bottom): {heads:?}"));
+    }
+
+    // The shortest window: the head, its chin near the bottom, no torso.
+    let short = window.size;
+    let seen = page.eval("__canvasProbe.next(document.querySelector('canvas.pack-vrm'))").unwrap();
+    let (red, blue) = (&seen["red"], &seen["blue"]);
+    if red["count"].as_u64() < Some(100) {
+        problems.push(format!("at the shortest, {short:?}, no head: {seen}"));
+    } else {
+        let chin = num(red, "bottom") / short.height;
+        if !(0.85..=1.0).contains(&chin) || num(red, "top") < 0.0 {
+            problems
+                .push(format!("at the shortest, {short:?}, the chin is {:.0}% down the window, not near its bottom: {seen}", chin * 100.0));
+        }
+    }
+    if blue["count"].as_u64() > Some(0) {
+        problems.push(format!("at the shortest, {short:?}, the torso shows: {seen}"));
+    }
+
+    // The corners and the keyboard scale it.
+    window.drag(&mut page, (window.size.width - 8.0, window.size.height - 8.0), (60.0, 60.0), 6);
+    window.drag(&mut page, (8.0, window.size.height - 8.0), (30.0, -30.0), 3);
+    for key in ["=", "=", "-", "0"] {
+        window.key(&mut page, key);
+    }
+    let scaled = samples(&mut page);
+    blank("a corner or a zoom", &scaled, &mut problems);
+    if framed.len() < 5 || scaled.len() < 5 {
+        problems.push(format!("too few resizes to tell: {} by the bottom edge, {} by the corners and keys", framed.len(), scaled.len()));
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
 }

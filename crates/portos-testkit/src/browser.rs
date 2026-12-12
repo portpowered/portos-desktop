@@ -20,6 +20,11 @@ use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::stream::MaybeTlsStream;
 use tokio_tungstenite::tungstenite::{self, Message, WebSocket};
 
+/// A probe for a character's canvas in the droid's window: whether a resize
+/// leaves it blank for a frame, and what it shows (`canvas_probe.js`).
+/// Evaluate it in the page, then call `__canvasProbe.watch(canvas)`.
+pub const CANVAS_PROBE: &str = include_str!("canvas_probe.js");
+
 /// How long the browser has to start and open its debugging port.
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long one `DevTools` call may take.

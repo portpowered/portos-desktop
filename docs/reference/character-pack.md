@@ -129,7 +129,7 @@ It returns the character, an object with:
 | `setState(animation, { via })` | With the animation for the droid's new state (from `states`). `via`, when given, is an animation to play once first (`waking`). |
 | `setMouth(level)` | With how open the mouth is, 0 (closed) to 1, as often as the voice is measured while it speaks. |
 | `gesture(animation)` | With a gesture's animation (from `gestures`), to play once over the current state, then return to it; a new one replaces it. `null` stops the one playing. Return `true` if it plays. |
-| `resize()` | When the window changes size, or moves to a monitor with another pixel ratio (`devicePixelRatio`): size the canvas again and redraw with `fit`. |
+| `resize()` | When the window changes size, or moves to a monitor with another pixel ratio (`devicePixelRatio`): size the canvas again and redraw with `fit`, before it returns: setting a canvas's size clears it, and the window shows it blank until the next frame is drawn. |
 | `setReducedMotion(on)` | When the system's reduced-motion setting changes: keep to small, slow movement while it is on. |
 | `destroy()` | When the page takes the character down. Remove what it added to `stage` and stop its timers. |
 
