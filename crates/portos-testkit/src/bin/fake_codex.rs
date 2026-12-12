@@ -77,6 +77,8 @@
 //!   Each such process first starts a child of its own (`portos-fake-codex
 //!   idle`, which only waits) and appends `<pid> <child pid>` to
 //!   `CODEX_HOME/hung.log`, so a test can check that both are killed.
+//! - With `CODEX_HOME/fake-hang-initialize` (holding a number N), the same
+//!   for the next N `initialize` requests: a Codex that never starts.
 //! - A realtime start with a real SDP offer (the droid's page) is answered
 //!   by a fake realtime peer on loopback ([`portos_testkit::realtime`]): it
 //!   plays the barge-in script on the `oai-events` data channel and appends
@@ -403,10 +405,15 @@ fn transcript_in_call(opened: std::sync::Arc<std::sync::OnceLock<std::time::Inst
     });
 }
 
-/// Whether this `thread/start` goes unanswered (`fake-hang-thread-start`).
-/// If so, a child of this process is started, and both are recorded.
-fn hang(home: &Path) -> bool {
-    let file = home.join("fake-hang-thread-start");
+/// Whether this `method` request goes unanswered (`fake-hang-thread-start`,
+/// `fake-hang-initialize`). If so, a child of this process is started, and
+/// both are recorded.
+fn hang(home: &Path, method: &str) -> bool {
+    let file = match method {
+        "thread/start" => home.join("fake-hang-thread-start"),
+        "initialize" => home.join("fake-hang-initialize"),
+        _ => return false,
+    };
     let left: u32 = std::fs::read_to_string(&file).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0);
     if left == 0 {
         return false;
@@ -494,7 +501,7 @@ fn main() {
         let params = msg.get("params").cloned().unwrap_or(Value::Null);
         let thread = params.get("threadId").cloned().unwrap_or(Value::Null);
         append(&home, "requests.log", &format!("{} {method}", std::process::id()));
-        if method == "thread/start" && hang(&home) {
+        if hang(&home, method) {
             continue;
         }
         match method {

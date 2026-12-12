@@ -79,6 +79,9 @@ fn call_timeout() -> Duration {
 }
 /// How long handing a request to the worker may wait on a full channel.
 const FORWARD_TIMEOUT: Duration = Duration::from_secs(5);
+/// A click is answered within this: it may wait for Codex to start
+/// ([`crate::codex::Deadlines::starting_click`], 8 s).
+const WAKE_TIMEOUT: Duration = Duration::from_secs(12);
 /// How long a model or emote file may take to send.
 const FILE_TIMEOUT: Duration = Duration::from_secs(120);
 /// After a response, unread request bytes are drained for this long so that
@@ -121,6 +124,9 @@ pub struct Frame {
     /// The page plays its short sounds (the `sounds` setting): as a click
     /// wakes the droid, as the call connects, as it ends or fails.
     pub sounds: bool,
+    /// Codex is starting (it may be started again after a start that
+    /// failed): a click waits for it, and the page says so.
+    pub starting: bool,
     pub session: Option<String>,
     /// A reply to say now: the page brings the window forward and, when
     /// `aloud`, speaks it. Only in the frame that carries it.
@@ -1007,14 +1013,14 @@ async fn tray(stream: &mut TcpStream, shared: &Shared, head: &mut Head, post: bo
 
 /// `POST /v1/wake`: 204 when the droid takes the click, 409 with the
 /// reason when it cannot (Codex not ready, setting up), 503 when the worker
-/// is gone.
+/// is gone. While Codex starts, the answer waits for it, 8 s at most.
 async fn wake(stream: &mut TcpStream, shared: &Shared) {
     let (reply, taken) = oneshot::channel();
     if !shared.forward(AvatarRequest::Wake { reply }).await {
         http::respond(stream, 503, Some(TEXT), b"the agent is not running", false).await;
         return;
     }
-    match timeout(FORWARD_TIMEOUT, taken).await {
+    match timeout(WAKE_TIMEOUT, taken).await {
         Ok(Ok(Ok(()))) => http::status(stream, 204).await,
         Ok(Ok(Err(reason))) => http::respond(stream, 409, Some(TEXT), reason.as_bytes(), false).await,
         _ => http::respond(stream, 503, Some(TEXT), b"the agent is not answering", false).await,
