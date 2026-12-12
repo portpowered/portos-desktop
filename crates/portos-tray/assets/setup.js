@@ -135,16 +135,63 @@
   }
 
   // The model at `url`, fetched once for the page: the VRM runtime fetches
-  // its model afresh each time, so it gets a blob: URL of this copy.
+  // its model afresh each time, so it gets a blob: URL of this copy,
+  // without its rim matcap.
   function model(url) {
     if (!models.has(url)) {
       const got = fetch(url)
         .then((r) => (r.ok ? r.blob() : Promise.reject(new Error(String(r.status)))))
+        .then(rimless)
         .then((b) => URL.createObjectURL(b))
         .catch(() => url); // the runtime fails on it and the initial shows
       models.set(url, got);
     }
     return models.get(url);
+  }
+
+  // VRoid's models add a rim matcap (MToon's `_SphereAdd`; `matcapTexture`
+  // in VRM 1.0): white where the surface turns away from the camera, a
+  // glow on a dark scene. On the page's white, drawn without antialiasing,
+  // it is a hard white line inside the outline, all along the silhouette.
+  // The page's copy goes without it: the GLB's JSON chunk is written again
+  // and its binary chunk kept as it is. Anything else is kept as it is.
+  const GLB = 0x46546c67; // "glTF"
+  const JSON_CHUNK = 0x4e4f534a; // "JSON"
+  async function rimless(blob) {
+    try {
+      const head = new DataView(await blob.slice(0, 20).arrayBuffer());
+      if (head.getUint32(0, true) !== GLB || head.getUint32(16, true) !== JSON_CHUNK) return blob;
+      const length = head.getUint32(12, true);
+      const gltf = JSON.parse(await blob.slice(20, 20 + length).text());
+      let rims = 0;
+      for (const m of gltf.extensions?.VRM?.materialProperties ?? []) {
+        if (m?.textureProperties && "_SphereAdd" in m.textureProperties) {
+          delete m.textureProperties._SphereAdd;
+          rims++;
+        }
+      }
+      for (const m of gltf.materials ?? []) {
+        const mtoon = m?.extensions?.VRMC_materials_mtoon;
+        if (mtoon && "matcapTexture" in mtoon) {
+          delete mtoon.matcapTexture;
+          rims++;
+        }
+      }
+      if (!rims) return blob;
+      const text = new TextEncoder().encode(JSON.stringify(gltf));
+      const json = new Uint8Array(Math.ceil(text.length / 4) * 4).fill(0x20); // padded with spaces
+      json.set(text);
+      const rest = blob.slice(20 + length);
+      const top = new DataView(new ArrayBuffer(20));
+      top.setUint32(0, GLB, true);
+      top.setUint32(4, head.getUint32(4, true), true);
+      top.setUint32(8, 20 + json.length + rest.size, true);
+      top.setUint32(12, json.length, true);
+      top.setUint32(16, JSON_CHUNK, true);
+      return new Blob([top, json, rest], { type: blob.type });
+    } catch {
+      return blob;
+    }
   }
 
   const idle = (f) => (window.requestIdleCallback ? requestIdleCallback(f, { timeout: 1500 }) : setTimeout(f, 200));
@@ -246,9 +293,16 @@
       packs = turn.catch(() => {});
       return turn;
     }
+    // Drawn at twice the size and shown at half (unless the screen has the
+    // pixels already): the runtime draws without antialiasing, and its thin
+    // outline is a broken line at this size.
+    const sharp = document.createElement("div");
+    sharp.className = "sharp";
+    sharp.style.setProperty("--ss", (window.devicePixelRatio || 1) >= 2 ? "1" : "2");
+    box.append(sharp);
     let failed = false;
     const handle = window.echoVrm.mount({
-      stage: box,
+      stage: sharp,
       model: src,
       emote: (name) => `agents/emotes/${encodeURIComponent(name)}`,
       seed: 7,

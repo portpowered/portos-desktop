@@ -91,6 +91,10 @@ struct Tray {
     boot: Value,
     /// Every command the page sent, in order.
     commands: Mutex<Vec<PageCommand>>,
+    /// Files served in place of the page's own: `(path, type, body)`.
+    files: Vec<(&'static str, &'static str, &'static str)>,
+    /// The page state, when the test sets it rather than asking Port OS.
+    state: Option<Value>,
 }
 
 impl Tray {
@@ -98,6 +102,7 @@ impl Tray {
         let Some(command) = PageCommand::parse(body) else { return json!({}) };
         self.commands.lock().unwrap().push(command.clone());
         match command {
+            PageCommand::Refresh if self.state.is_some() => self.state.clone().unwrap_or_default(),
             PageCommand::Refresh => {
                 let mut state = page::state(&self.cli, &self.home, &self.agents);
                 state["boot"] = self.boot["boot"].clone();
@@ -133,6 +138,8 @@ impl Tray {
         let path = target.split('?').next().unwrap_or("/");
         let (status, kind, bytes): (u16, &str, Vec<u8>) = if method == "POST" && path == "/ipc" {
             (200, "application/json", self.command(&String::from_utf8_lossy(&body)).to_string().into_bytes())
+        } else if let Some((_, kind, body)) = self.files.iter().find(|(p, _, _)| *p == path) {
+            (200, *kind, body.as_bytes().to_vec())
         } else {
             let file = page::serve(path, &self.agents);
             (file.status, file.kind, file.body.into_owned())
@@ -289,8 +296,15 @@ fn the_carousel_lists_the_agents_plays_a_sample_and_chooses_one() {
     let model = install.join("shibu").join("model.vrm");
     let fixture = portos_agent::vrm::sample("VRM");
     std::fs::write(&model, &fixture).unwrap();
-    let tray =
-        Arc::new(Tray { cli: cli.clone(), home: th.home.clone(), agents: Agents::new(Some(install)), boot, commands: Mutex::new(vec![]) });
+    let tray = Arc::new(Tray {
+        cli: cli.clone(),
+        home: th.home.clone(),
+        agents: Agents::new(Some(install)),
+        boot,
+        commands: Mutex::new(vec![]),
+        files: vec![],
+        state: None,
+    });
     let server = Server::start(tray.clone());
 
     let dir = th.path().join("browser");
@@ -395,7 +409,15 @@ fn the_boot_screen_says_why_port_os_did_not_start_and_retries() {
     assert_eq!(boot["boot"]["stage"], "failed");
     assert_eq!(boot["boot"]["reason"], "PORTOS_FAILED");
 
-    let tray = Arc::new(Tray { cli, home: th.home.clone(), agents: Agents::new(None), boot, commands: Mutex::new(vec![]) });
+    let tray = Arc::new(Tray {
+        cli,
+        home: th.home.clone(),
+        agents: Agents::new(None),
+        boot,
+        commands: Mutex::new(vec![]),
+        files: vec![],
+        state: None,
+    });
     let server = Server::start(tray.clone());
     let dir = th.path().join("browser");
     let browser = Browser::launch(&exe, &dir.join("profile"), &dir.join("browser.log"), &[]);
@@ -437,4 +459,141 @@ fn the_boot_screen_says_why_port_os_did_not_start_and_retries() {
     drop(page);
     drop(browser);
     drop(server);
+}
+
+/// A stand-in for Echo's VRM runtime (`vrm.js`): a canvas over the stage it
+/// is given, as the runtime's, drawn at once. It keeps what it was given:
+/// the model's JSON, the end of its binary chunk and the stage's size.
+const FAKE_VRM: &str = r"
+window.fakeVrm = { models: [] };
+window.echoVrm = {
+  mount(o) {
+    const canvas = document.createElement('canvas');
+    canvas.className = 'pack-vrm';
+    o.stage.append(canvas);
+    let gone = false;
+    fetch(o.model).then((r) => r.arrayBuffer()).then((b) => {
+      const length = new DataView(b).getUint32(12, true);
+      const json = JSON.parse(new TextDecoder().decode(new Uint8Array(b, 20, length)));
+      const tail = new TextDecoder().decode(new Uint8Array(b, b.byteLength - 8));
+      window.fakeVrm.models.push({ json, tail, stage: [o.stage.clientWidth, o.stage.clientHeight] });
+      if (!gone) o.ready();
+    });
+    return { state() {}, emotion() {}, mouth() {}, dispose() { gone = true; canvas.remove(); } };
+  },
+};
+";
+
+/// A VRM with a rim matcap, as the agents' models have: a VRM 0.x material
+/// with `_SphereAdd` and a VRM 1.0 one with `matcapTexture`, and a binary
+/// chunk ending `BINDATA!`.
+fn rimmed_vrm() -> Vec<u8> {
+    let gltf = json!({
+        "asset": {"version": "2.0"},
+        "extensionsUsed": ["VRM"],
+        "materials": [{"name": "Body", "extensions": {"VRMC_materials_mtoon": {"specVersion": "1.0", "matcapTexture": {"index": 1}}}}],
+        "extensions": {"VRM": {"materialProperties": [{"name": "Body", "textureProperties": {"_MainTex": 0, "_SphereAdd": 1}}]}},
+    });
+    let mut json = gltf.to_string().into_bytes();
+    while !json.len().is_multiple_of(4) {
+        json.push(b' ');
+    }
+    let bin = b"some model data, BINDATA!";
+    let mut bin = bin.to_vec();
+    while !bin.len().is_multiple_of(4) {
+        bin.insert(0, 0);
+    }
+    let len = |n: usize| u32::try_from(n).unwrap().to_le_bytes();
+    let mut out = Vec::new();
+    out.extend_from_slice(b"glTF");
+    out.extend_from_slice(&2u32.to_le_bytes());
+    out.extend_from_slice(&len(12 + 8 + json.len() + 8 + bin.len()));
+    out.extend_from_slice(&len(json.len()));
+    out.extend_from_slice(b"JSON");
+    out.extend_from_slice(&json);
+    out.extend_from_slice(&len(bin.len()));
+    out.extend_from_slice(b"BIN\0");
+    out.extend_from_slice(&bin);
+    out
+}
+
+/// The bottom of `selector`'s box, less the top of the dots: how far the
+/// character stops short of the dots (negative: over them).
+fn short_of_dots(page: &mut Cdp, selector: &str) -> f64 {
+    let gap = format!(
+        "document.getElementById('dots').getBoundingClientRect().top - document.querySelector('{selector}').getBoundingClientRect().bottom"
+    );
+    text(page, &gap).as_f64().unwrap()
+}
+
+#[test]
+fn each_character_fills_the_space_down_to_the_dots_and_has_no_rim() {
+    let Some(exe) = browser::find_or_skip("each_character_fills_the_space_down_to_the_dots_and_has_no_rim") else { return };
+    let th = TestHome::new();
+    // Claudia's pack (the tests' fake) and Shibu's VRM, with a rim matcap.
+    let install = th.path().join("install").join("agents");
+    std::fs::create_dir_all(install.join("shibu")).unwrap();
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../portos-agent/tests/fixtures/character");
+    portos_agent::character::install(&portos_agent::character::check(&fixture).unwrap(), &install.join("claudia")).unwrap();
+    std::fs::write(install.join("shibu").join("model.vrm"), rimmed_vrm()).unwrap();
+    let agents = Agents::new(Some(install));
+    let state = json!({"boot": {"stage": "ready"}, "agents": agents.page_state(&th.home)});
+    let cli = Cli { exe: workspace_bin("portos"), home_arg: Some(th.path().to_owned()), home: th.path().to_owned() };
+    let tray = Arc::new(Tray {
+        cli,
+        home: th.home.clone(),
+        agents,
+        boot: json!({}),
+        commands: Mutex::new(vec![]),
+        files: vec![("/vrm.js", "text/javascript", FAKE_VRM)],
+        state: Some(state),
+    });
+    let server = Server::start(tray);
+    let dir = th.path().join("browser");
+    let browser = Browser::launch(&exe, &dir.join("profile"), &dir.join("browser.log"), &[]);
+    let mut page = browser.page();
+
+    // The setup window's size, and a narrow one.
+    for (width, height) in [(520, 720), (380, 640)] {
+        let size = json!({"width": width, "height": height, "deviceScaleFactor": 1, "mobile": false});
+        page.call("Emulation.setDeviceMetricsOverride", size).unwrap();
+        page.open_with(IPC, &format!("http://127.0.0.1:{}/setup.html?view=agents", server.port)).unwrap();
+        until(&mut page, "document.querySelectorAll('#dots button').length === 5", Duration::from_secs(30));
+
+        // Claudia's box reaches the dots: no gap under her.
+        text(&mut page, "document.querySelectorAll('#dots button')[0].click()");
+        until(&mut page, "document.getElementById('stage').dataset.ready === 'claudia'", Duration::from_secs(30));
+        let short = short_of_dots(&mut page, ".pane[data-agent=claudia] .view");
+        assert!((0.0..=10.0).contains(&short), "{width}x{height}: Claudia stops {short}px short of the dots");
+
+        // So does Shibu's canvas, half as wide as tall (from the top of her
+        // head to mid-thigh), faded at the bottom.
+        text(&mut page, "document.querySelectorAll('#dots button')[2].click()");
+        until(&mut page, "document.getElementById('stage').dataset.ready === 'shibu'", Duration::from_secs(30));
+        let canvas = ".pane[data-agent=shibu] canvas";
+        let short = short_of_dots(&mut page, canvas);
+        assert!((0.0..=10.0).contains(&short), "{width}x{height}: Shibu stops {short}px short of the dots");
+        let shape = text(
+            &mut page,
+            &format!("(({{width, height}}) => height / width)(document.querySelector('{canvas}').getBoundingClientRect())"),
+        );
+        assert!((shape.as_f64().unwrap() - 2.0).abs() < 0.02, "{width}x{height}: Shibu's canvas is {shape} times as tall as wide");
+        let mask = text(&mut page, "getComputedStyle(document.querySelector('.pane[data-agent=shibu] .view')).maskImage");
+        // A gradient down, from opaque to transparent.
+        let down = mask.as_str().unwrap().split("linear-gradient(rgb(0, 0, 0) ").nth(1).unwrap_or_default();
+        assert!(down.ends_with("rgba(0, 0, 0, 0))"), "{width}x{height}: no fade at the bottom: {mask}");
+        // The runtime draws her at twice the size, shown at half: smooth edges.
+        let stage =
+            text(&mut page, "window.fakeVrm.models.at(-1).stage[1] / document.querySelector('.pane[data-agent=shibu] .view').clientHeight");
+        assert!((stage.as_f64().unwrap() - 2.0).abs() < 0.01, "{width}x{height}: drawn at {stage} times the size");
+    }
+
+    // The runtime got her model without its rim matcap, the rest kept.
+    let model = text(&mut page, "window.fakeVrm.models[0]");
+    assert_eq!(model["json"]["extensions"]["VRM"]["materialProperties"][0]["textureProperties"], json!({"_MainTex": 0}));
+    assert_eq!(model["json"]["materials"][0]["extensions"]["VRMC_materials_mtoon"], json!({"specVersion": "1.0"}));
+    assert_eq!(model["tail"], "BINDATA!");
+
+    drop(page);
+    drop(browser);
 }
