@@ -75,6 +75,10 @@ pub struct Paths {
     pub portos_home: PathBuf,
     /// The `portos-avatar` window executable.
     pub avatar_window: PathBuf,
+    /// The window's webview data folder (`WebView2`'s user data folder),
+    /// [`webview_data_dir`]: under the instance's data, never beside the
+    /// installed window executable.
+    pub avatar_data: PathBuf,
 }
 
 enum Cmd {
@@ -97,6 +101,8 @@ enum Cmd {
 struct Window {
     program: PathBuf,
     url: String,
+    /// The webview's data folder (`--data`).
+    data: PathBuf,
     /// Whether the droid opens a window at all.
     wanted: bool,
     /// The window may open the camera (the `camera` setting).
@@ -122,7 +128,7 @@ impl Window {
         if !self.wanted || self.running() {
             return Ok(());
         }
-        let child = spawn_window(&self.program, &self.url, self.camera).map_err(|e| {
+        let child = window_command(&self.program, &self.url, &self.data, self.camera).spawn().map_err(|e| {
             typed(
                 error_codes::UNAVAILABLE,
                 "AVATAR_WINDOW_FAILED",
@@ -172,6 +178,7 @@ impl Droid {
         let mut window = Window {
             program: paths.avatar_window.clone(),
             url: url.clone(),
+            data: paths.avatar_data.clone(),
             wanted: settings.avatar == AvatarMode::Window,
             camera: settings.sees(),
             child: None,
@@ -268,14 +275,17 @@ fn machine_error(e: MachineError) -> RpcError {
     }
 }
 
-/// Starts the droid's window; `camera` lets its webview open the camera.
-fn spawn_window(program: &Path, url: &str, camera: bool) -> std::io::Result<std::process::Child> {
+/// The command that starts the droid's window. Its webview keeps its data
+/// in `data`: without `--data`, `WebView2` would create its user data folder
+/// beside the executable, inside the installed plugin release. `camera`
+/// lets the webview open the camera.
+fn window_command(program: &Path, url: &str, data: &Path, camera: bool) -> std::process::Command {
     let mut command = std::process::Command::new(program);
-    command.arg(url).stdin(std::process::Stdio::null());
+    command.arg(url).arg("--data").arg(data).stdin(std::process::Stdio::null());
     if camera {
         command.arg("--camera");
     }
-    command.spawn()
+    command
 }
 
 enum Done {
@@ -710,6 +720,13 @@ pub fn portos_home(data_directory: &Path) -> Option<PathBuf> {
     data_directory.parent()?.parent()?.parent().map(Path::to_owned)
 }
 
+/// The avatar window's webview data folder, from the instance's data
+/// directory: `<data>/webview`.
+#[must_use]
+pub fn webview_data_dir(data_directory: &Path) -> PathBuf {
+    data_directory.join("webview")
+}
+
 #[derive(Default)]
 struct Inner {
     settings: Option<Settings>,
@@ -765,7 +782,8 @@ impl AgentPlugin {
             .map_err(|e| typed(error_codes::INTERNAL_ERROR, "CODEX_HOME_FAILED", format!("cannot write {}: {e}", codex_home.display())))?;
         let codex = find_codex(settings.codex_path.as_deref(), worker_dir.as_deref()).unwrap_or_else(|| PathBuf::from(exe("codex")));
         let avatar_window = worker_dir.map_or_else(|| PathBuf::from(exe("portos-avatar")), |d| d.join(exe("portos-avatar")));
-        let paths = Paths { codex_home, codex, portos, portos_home, avatar_window };
+        let avatar_data = webview_data_dir(&data);
+        let paths = Paths { codex_home, codex, portos, portos_home, avatar_window, avatar_data };
         let droid = Droid::start(settings.clone(), paths, detector).await?;
         // The page's URL (with its token), for opening it in another
         // webview or browser; readable only by this user, like the home.

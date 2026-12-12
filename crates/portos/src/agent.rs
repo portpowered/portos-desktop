@@ -190,6 +190,7 @@ async fn setup(
     // build, before an upgrade) is replaced: only the bundled files load
     // without `allow_unsigned`.
     let installed = home.plugin_dir(PLUGIN, &version);
+    remove_stray_webview_data(&installed);
     if force || !installed.join("plugin.toml").is_file() || !same_release(&from, &installed) {
         portos_config::install_plugin(home, &from, true).map_err(|e| Failure::new(exit::FAILURE, e.to_string()))?;
     }
@@ -214,6 +215,24 @@ async fn setup(
     let d = doctor_for(home);
     print_doctor(&d, out);
     if d.ready { Ok(()) } else { Err(Failure::silent(exit::UNAVAILABLE)) }
+}
+
+/// The avatar window's webview data folder that Port OS 0.5.0 left inside
+/// the installed release on Windows (`bin/portos-avatar.exe.WebView2`, the
+/// `WebView2` default), which made the release differ from the bundled one.
+/// The window now keeps it under the droid's data. Best effort: the folder
+/// is moved aside first, which fails, changing nothing, while a 0.5.0 window
+/// still has it open.
+fn remove_stray_webview_data(installed: &Path) {
+    let stray = installed.join("bin").join("portos-avatar.exe.WebView2");
+    if !stray.is_dir() {
+        return;
+    }
+    let aside = installed.join("bin").join(".portos-avatar.exe.WebView2.removing");
+    let _ = std::fs::remove_dir_all(&aside);
+    if std::fs::rename(&stray, &aside).is_ok() {
+        let _ = std::fs::remove_dir_all(&aside);
+    }
 }
 
 /// Copies the user's Codex sign-in (`~/.codex/auth.json`) into the droid's

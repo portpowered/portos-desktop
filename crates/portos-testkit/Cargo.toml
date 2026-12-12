@@ -15,6 +15,10 @@ path = "src/bin/mock_light_worker.rs"
 name = "portos-fake-codex"
 path = "src/bin/fake_codex.rs"
 
+[[bin]]
+name = "portos-fake-window"
+path = "src/bin/fake_window.rs"
+
 [dependencies]
 portos-domain.workspace = true
 portos-plugin-sdk.workspace = true

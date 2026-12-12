@@ -33,6 +33,7 @@ async fn droid_with_files(codex: PathBuf, files: &[&str]) -> Fixture {
         portos: dir.path().join("portos"),
         portos_home: dir.path().join("home"),
         avatar_window: dir.path().join("no-window"),
+        avatar_data: dir.path().join("webview"),
     };
     let droid = Droid::start(settings(), paths, None).await.unwrap();
     Fixture { _dir: dir, droid }
@@ -233,14 +234,72 @@ async fn show_avatar_puts_a_show_signal_in_one_frame() {
 fn a_window_that_cannot_open_is_a_typed_error_and_none_is_not_opened() {
     let dir = tempfile::tempdir().unwrap();
     let program = dir.path().join("no-such-window");
-    let mut none = Window { program: program.clone(), url: "http://127.0.0.1:1/".into(), wanted: false, camera: false, child: None };
+    let mut none = Window {
+        program: program.clone(),
+        url: "http://127.0.0.1:1/".into(),
+        data: dir.path().join("webview"),
+        wanted: false,
+        camera: false,
+        child: None,
+    };
     none.open().unwrap();
     assert!(!none.running());
-    let mut window = Window { program, url: "http://127.0.0.1:1/".into(), wanted: true, camera: false, child: None };
+    let mut window =
+        Window { program, url: "http://127.0.0.1:1/".into(), data: dir.path().join("webview"), wanted: true, camera: false, child: None };
     let e = window.open().unwrap_err();
     assert_eq!(reason(&e), Some("AVATAR_WINDOW_FAILED"));
     assert_eq!(e.kind(), Some("UNAVAILABLE"));
     window.close();
+}
+
+#[test]
+fn the_window_is_given_its_webview_data_folder() {
+    let data = Path::new("/h/instances/agent/data");
+    assert_eq!(webview_data_dir(data), data.join("webview"));
+    let args = |camera| {
+        let c = window_command(Path::new("portos-avatar"), "http://127.0.0.1:1/?t=x", &webview_data_dir(data), camera);
+        c.get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>()
+    };
+    let folder = webview_data_dir(data).display().to_string();
+    assert_eq!(args(false), ["http://127.0.0.1:1/?t=x", "--data", folder.as_str()]);
+    assert_eq!(args(true), ["http://127.0.0.1:1/?t=x", "--data", folder.as_str(), "--camera"]);
+}
+
+/// The window a droid opens keeps its webview data under the instance's
+/// data folder, and nothing is written beside its executable (which is in
+/// the installed plugin release): the fake window writes where `WebView2`
+/// would, `<exe>.WebView2` without `--data`.
+#[tokio::test]
+async fn the_window_writes_its_webview_data_under_the_instance_not_beside_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("home").join("instances").join("agent").join("data");
+    let bin = dir.path().join("release").join("bin");
+    std::fs::create_dir_all(data.join("codex")).unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+    let window = bin.join(exe("portos-avatar"));
+    std::fs::copy(workspace_bin("portos-fake-window"), &window).unwrap();
+    let paths = Paths {
+        codex_home: data.join("codex"),
+        codex: dir.path().join("no-codex"),
+        portos: dir.path().join("portos"),
+        portos_home: dir.path().join("home"),
+        avatar_window: window,
+        avatar_data: webview_data_dir(&data),
+    };
+    let settings = Settings::from_config(&json!({"avatar": "window", "wake_engine": "off", "session_idle_seconds": 5})).unwrap();
+    let droid = Droid::start(settings, paths, None).await.unwrap();
+    // The fake writes its record and exits.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while lock_window(&droid.window).running() {
+        assert!(std::time::Instant::now() < deadline, "the fake window did not exit");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let record = webview_data_dir(&data).join("args.json");
+    let args: Vec<String> = serde_json::from_str(&std::fs::read_to_string(&record).unwrap()).unwrap();
+    let folder = webview_data_dir(&data).display().to_string();
+    assert_eq!(args, [droid.url().unwrap(), "--data", folder.as_str()]);
+    let beside: Vec<String> = std::fs::read_dir(&bin).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(beside, [exe("portos-avatar")], "only the window executable is in its folder");
 }
 
 /// `voice = "realtime"` refused by the stock Codex: the page's call fails
@@ -260,6 +319,7 @@ async fn the_stock_codex_refusing_the_realtime_voice_is_reported_and_kept() {
         portos: dir.path().join("portos"),
         portos_home: dir.path().join("home"),
         avatar_window: dir.path().join("no-window"),
+        avatar_data: dir.path().join("webview"),
     };
     let settings =
         Settings::from_config(&json!({"avatar": "none", "wake_engine": "off", "session_idle_seconds": 30, "voice": "realtime"})).unwrap();

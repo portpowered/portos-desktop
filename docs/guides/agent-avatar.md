@@ -71,6 +71,8 @@ Say the wake word, or click the character. The droid starts a session and listen
 
 The window is small, frameless and stays on top. Drag it by the thin strip at its top. Closing it does not stop the droid; `portos instances restart agent` opens it again.
 
+The window's webview keeps its data (WebView2's user data folder on Windows: its cache and site storage) in the droid's data folder, `<home>/instances/agent/data/webview`, which the plugin passes to `portos-avatar` as `--data`. Nothing is written beside `portos-avatar` in the installed plugin release, so the release keeps matching the bundled copy. Port OS 0.5.0 left that folder in the release on Windows (`plugins/agent/<version>/bin/portos-avatar.exe.WebView2`), so `portos agent doctor` showed the plugin as `allow-unsigned` instead of `bundled`; `portos agent setup` removes it. Close the droid's window first: while a 0.5.0 window is open, the folder cannot be removed, and a reinstall fails with "Access is denied". The tray's own window keeps its webview data in `<home>/state/tray-webview`.
+
 What you hear depends on `voice`:
 
 | `voice` | What it does |

@@ -26,6 +26,10 @@ fn main() -> ExitCode {
             camera = true;
         }
     }
+    // Never the webview's default, a folder beside this executable: that is
+    // inside the installed plugin release. The worker always passes `--data`
+    // (`<instance data>/webview`); started by hand, the user's temp folder.
+    let data = data.unwrap_or_else(|| std::env::temp_dir().join("portos-avatar-webview"));
     match window::run(&url, data, camera) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -67,7 +71,7 @@ window.addEventListener("DOMContentLoaded", () => {
         Show,
     }
 
-    pub fn run(url: &str, data: Option<PathBuf>, camera: bool) -> Result<(), String> {
+    pub fn run(url: &str, data: PathBuf, camera: bool) -> Result<(), String> {
         let origin = page_origin(url).ok_or("the URL must be a loopback http URL")?;
         let event_loop = EventLoopBuilder::<User>::with_user_event().build();
         let proxy = event_loop.create_proxy();
@@ -80,7 +84,7 @@ window.addEventListener("DOMContentLoaded", () => {
             .with_resizable(false)
             .build(&event_loop)
             .map_err(|e| e.to_string())?;
-        let mut context = WebContext::new(data);
+        let mut context = WebContext::new(Some(data));
         let builder = WebViewBuilder::new_with_web_context(&mut context)
             .with_url(url)
             .with_transparent(true)
