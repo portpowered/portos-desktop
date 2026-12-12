@@ -1246,9 +1246,13 @@ fn live_a_call_codex_drops_then_a_click_calls_again() {
         let s = page.eval("window.__status").ok()?;
         (s["shown"].as_array()?.last()?["text"] == sleeping).then_some(())
     });
-    let eyes =
-        page.eval("[document.body.classList.contains('asleep'), getComputedStyle(document.querySelector('.eye')).animationName]").unwrap();
-    assert_eq!(eyes, json!([true, "droid-breathe"]));
+    // (A runner that asks for reduced motion gets still eyes.)
+    let eyes = page
+        .eval(
+            "(() => { const e = getComputedStyle(document.querySelector('.eye'));              const still = matchMedia('(prefers-reduced-motion: reduce)').matches;              return [document.body.classList.contains('asleep'), e.animationName === (still ? 'none' : 'droid-breathe'), e.transform !== 'none']; })()",
+        )
+        .unwrap();
+    assert_eq!(eyes, json!([true, true, true]));
 
     let status = page.eval("window.__status").unwrap();
     let shown: Vec<&str> = status["shown"].as_array().unwrap().iter().filter_map(|s| s["text"].as_str()).collect();
