@@ -5,8 +5,9 @@
 //! the microphone and autoplay without asking: it only ever loads that page.
 //! It grants the camera too, but only with `--camera` (the agent's `camera`
 //! setting); without it the camera is denied.
-//! The window is moved by the thin strip at its top; closing it (or the
-//! worker going away) ends it.
+//! The window has no title bar: a strip along its top (`assets/window.js`)
+//! moves it, and its buttons minimize and close it. Closing it (or the
+//! worker going away) ends this process; the droid keeps running.
 
 use std::process::ExitCode;
 
@@ -55,18 +56,17 @@ mod window {
     use tao::window::WindowBuilder;
     use wry::{PermissionKind, PermissionResponse, WebContext, WebViewBuilder};
 
-    /// A drag strip at the top of the page: the window has no frame.
-    const DRAG: &str = r#"
-window.addEventListener("DOMContentLoaded", () => {
-  const strip = document.createElement("div");
-  strip.style.cssText = "position:fixed;top:0;left:0;right:0;height:22px;z-index:99;cursor:move;-webkit-app-region:drag";
-  strip.addEventListener("mousedown", (e) => { if (e.button === 0) window.ipc.postMessage("drag"); });
-  document.body.appendChild(strip);
-});
-"#;
+    /// The window's frame, added to the page: a strip at the top that moves
+    /// the window, with minimize and close buttons (the window has no title
+    /// bar). Tested in `tests/window_frame.rs`.
+    const FRAME: &str = include_str!("../../assets/window.js");
 
     enum User {
         Drag,
+        Minimize,
+        /// The frame's close button: the window ends; the droid keeps
+        /// running and the tray's Open droid opens it again.
+        Close,
         /// A reply another agent asked for: come forward even if minimized.
         Show,
     }
@@ -89,10 +89,12 @@ window.addEventListener("DOMContentLoaded", () => {
             .with_url(url)
             .with_transparent(true)
             .with_autoplay(true)
-            .with_initialization_script(DRAG)
+            .with_initialization_script(FRAME)
             .with_ipc_handler(move |req| {
                 let event = match req.body().as_str() {
                     "drag" => User::Drag,
+                    "minimize" => User::Minimize,
+                    "close" => User::Close,
                     "show" => User::Show,
                     _ => return,
                 };
@@ -123,7 +125,8 @@ window.addEventListener("DOMContentLoaded", () => {
                     window.set_minimized(false);
                     window.set_focus();
                 }
-                Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => *flow = ControlFlow::Exit,
+                Event::UserEvent(User::Minimize) => window.set_minimized(true),
+                Event::UserEvent(User::Close) | Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => *flow = ControlFlow::Exit,
                 _ => {}
             }
         })

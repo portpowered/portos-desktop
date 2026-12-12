@@ -289,17 +289,55 @@ async fn the_window_writes_its_webview_data_under_the_instance_not_beside_itself
     let settings = Settings::from_config(&json!({"avatar": "window", "wake_engine": "off", "session_idle_seconds": 5})).unwrap();
     let droid = Droid::start(settings, paths, None).await.unwrap();
     // The fake writes its record and exits.
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while lock_window(&droid.window).running() {
-        assert!(std::time::Instant::now() < deadline, "the fake window did not exit");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    window_exited(&droid).await;
     let record = webview_data_dir(&data).join("args.json");
     let args: Vec<String> = serde_json::from_str(&std::fs::read_to_string(&record).unwrap()).unwrap();
     let folder = webview_data_dir(&data).display().to_string();
     assert_eq!(args, [droid.url().unwrap(), "--data", folder.as_str()]);
     let beside: Vec<String> = std::fs::read_dir(&bin).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
     assert_eq!(beside, [exe("portos-avatar")], "only the window executable is in its folder");
+}
+
+/// Waits until the droid's window process has exited.
+async fn window_exited(droid: &Droid) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while lock_window(&droid.window).running() {
+        assert!(std::time::Instant::now() < deadline, "the window did not exit");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// The user closing the window (its close button ends the process cleanly,
+/// as the fake window does at once): the droid keeps running, does not
+/// open the window again by itself, and `show-avatar` (the tray's Open
+/// droid) opens it again.
+#[tokio::test]
+async fn a_closed_window_stays_closed_until_show_avatar() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("home").join("instances").join("agent").join("data");
+    std::fs::create_dir_all(data.join("codex")).unwrap();
+    let paths = Paths {
+        codex_home: data.join("codex"),
+        codex: workspace_bin("portos-fake-codex"),
+        portos: dir.path().join("portos"),
+        portos_home: dir.path().join("home"),
+        avatar_window: workspace_bin("portos-fake-window"),
+        avatar_data: webview_data_dir(&data),
+    };
+    let settings = Settings::from_config(&json!({"avatar": "window", "wake_engine": "off", "session_idle_seconds": 5})).unwrap();
+    let droid = Droid::start(settings, paths, None).await.unwrap();
+    let record = webview_data_dir(&data).join("args.json");
+    window_exited(&droid).await;
+    assert!(record.is_file(), "the window opened at start");
+    std::fs::remove_file(&record).unwrap();
+    // Codex starting and the droid going idle come after the window closed:
+    // the droid works on without it, and has not opened it again.
+    until(&droid, "idle", |s| s.state == "idle").await;
+    assert!(!record.exists(), "the droid opened the closed window by itself");
+    assert_eq!(droid.status().problem, None);
+    droid.handle().show_avatar().await.unwrap();
+    window_exited(&droid).await;
+    assert!(record.is_file(), "show-avatar opened the window again");
 }
 
 /// `voice = "realtime"` refused by the stock Codex: the page's call fails
