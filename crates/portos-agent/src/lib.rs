@@ -20,3 +20,4 @@ pub mod surface;
 pub mod tray;
 pub mod vrm;
 pub mod wake;
+pub mod window_size;

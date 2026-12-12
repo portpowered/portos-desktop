@@ -110,6 +110,18 @@ What you hear depends on `voice`:
 
 The call runs in the window (WebRTC in the webview).
 
+### Resizing the window
+
+The window starts at 360 × 480 and can be resized in two ways, as an image editor's or a picture-in-picture window's corners and edges work:
+
+- **The corners scale it.** Drag the grip in the bottom-left or bottom-right corner (faint diagonal lines; the pointer becomes a diagonal resize arrow). The window keeps its shape, so the character gets bigger or smaller with the same framing. The other top corner stays where it is.
+- **The bottom edge frames the character.** Drag the short handle in the middle of the bottom edge up or down. The width stays, so the character stays the same size, and the height shows more or less of it: the head, then the shoulders, then down to where the figure ends (for Claudia, her waist). It is continuous, not a set of steps. The window never gets shorter than the character's face: at its shortest it still shows the chin, so the mouth and expressions stay in view. The fallback eyes have no body; they stay in the window's upper middle and scale with it.
+- **Ctrl+scroll** (or a trackpad pinch) over the window scales it as the corners do, around its top middle. **Ctrl+=** and **Ctrl+-** scale it by 10%, and **Ctrl+0** puts back the first size, 360 × 480.
+
+The window is at least 240 × 240 and at most 900 wide and 1600 tall, never larger than its monitor, and between half and two and a half times as tall as it is wide; a character pack narrows that to the heights between its chin and where its figure ends (its [`frame.framing`](../reference/character-pack.md#framing)). The smallest still fits the status pill, the window's buttons and two rows of subtitles; the largest keeps the droid a companion beside your work rather than a window over it. The status pill and the top bar's buttons stay at the top, the subtitles and captions at the bottom, and a card the droid shows scrolls inside its panel when the window is too short for it.
+
+The size is remembered: the window opens at the size it had when it last closed, in `window.json` in its data folder (`<home>/instances/agent/data/webview`), within the monitor it opens on. Moved to a monitor with a different scale, it keeps its size and the character redraws sharp. The grips are for the mouse and are hidden from screen readers; from the keyboard, the shortcuts do the same. The operating system's own window edges do not resize it: they would fight the transparent, borderless window. The grips work the same way on macOS (the page drives the resize, not the OS), but so far they have been tried on Windows only.
+
 ### Subtitles
 
 During a call, what the droid says shows as subtitles at the bottom of the window, in time with its voice: a line appears when you hear its words and stays at least long enough to read. A line is at most two rows; long sentences are cut at commas, then between words. The last line stays until the droid talks again. When the call ends, lines already said still show for up to 2.5 seconds, then the subtitles clear. Only the droid's words are shown, never yours. Both voices have subtitles: on GPT-Live (`live`) the words arrive as the droid says them, so a line shows as each sentence or clause is said. Without a call (`voice = "off"`), the droid's replies show as captions instead; a text reply during a call (for example to another agent) shows as a caption too.

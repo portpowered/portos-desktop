@@ -2905,10 +2905,13 @@ const fit=v=>Math.max(-1,Math.min(1,v));
 const driver=neutral(),lagHead=neutral();
 const turnKeys={yaw:1,pitch:1,roll:1,x:1,y:1,z:1};
 
-// The stage shows the pack's crop of the art, scaled to fit, centred
-// across and kept to the top (the body continues below).
+// The stage shows the pack's crop of the art, centred across and kept to
+// the top (the body continues below). The page's fit (interface 1's
+// `options.fit`) frames it: the width sets the scale, the height how much
+// of her shows, never less than her face. Without it, the crop fits.
 const crop=options.crop||{x:0,y:0,width:W,height:H};
 function framing(w,h){
+ if(options.fit){const f=options.fit(w,h);return {s:f.scale,x:f.x,y:f.y}}
  const s=min(w/crop.width,h/crop.height);
  return {s,x:w/2-(crop.x+crop.width/2)*s,y:-crop.y*s}
 }
@@ -3088,7 +3091,7 @@ function mount(o){
  sprite.decode().then(()=>{
   if(dead)return;
   if(sprite.naturalWidth!==1122||sprite.naturalHeight!==1402)throw new Error('portrait.png is not 1122 x 1402');
-  api=claudia(view,sprite,{cpu:!!o.cpu,reducedMotion:queued.reduced,crop:frame.crop,failed});
+  api=claudia(view,sprite,{cpu:!!o.cpu,reducedMotion:queued.reduced,crop:frame.crop,fit:o.fit,failed});
   api.start(queued);
   if(!dead&&o.ready)o.ready()
  }).catch(e=>failed(e&&e.message||e));

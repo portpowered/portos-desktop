@@ -13,8 +13,8 @@
       "model": {
         "format": "character",
         "file": "character.json",
-        "bytes": 1277,
-        "sha256": "fbdf3feea2c93797ad29df41bd9bc46277ad39459e45339b6af5bc6c2d2d6f14",
+        "bytes": 1341,
+        "sha256": "d9220a55d16c51ea7ebf3b369cec7d2e85cd4ed6f5ee72b69196e8414d7757e9",
         "title": "Claudia",
         "source": "https://claudia.gallery",
         "licence": "Included with the rights holder's permission; not covered by the Port OS code licence (agents/NOTICE.md)"

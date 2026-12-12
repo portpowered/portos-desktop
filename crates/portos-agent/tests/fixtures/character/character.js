@@ -1,6 +1,7 @@
 // A fake "script" character pack, for the tests (docs/reference/character-pack.md):
 // it draws a box, reads its look from an asset, and keeps what the page asks
 // of it in `window.fakeCharacter`. A look with `fail` fails, as a broken pack.
+// `fit` is the page's framing of it for the stage's size, at each resize.
 "use strict";
 (() => {
   window.portosCharacter.define({
@@ -16,6 +17,8 @@
         loudest: 0,
         mouthSamples: 0,
         resized: 0,
+        fit: null,
+        size: null,
         ready: false,
         destroyed: false,
       });
@@ -47,6 +50,8 @@
         },
         resize() {
           log.resized++;
+          log.size = [o.stage.clientWidth, o.stage.clientHeight];
+          log.fit = o.fit ? o.fit(o.stage.clientWidth, o.stage.clientHeight) : null;
         },
         setReducedMotion(on) {
           log.reducedMotion = on;

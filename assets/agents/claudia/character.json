@@ -6,8 +6,8 @@
   "assets": [
     {
       "path": "character.js",
-      "bytes": 229498,
-      "sha256": "ae09fa316a36a7ec8c9d60d1f7c15ed726e31c9fe5aaad56ac6cd7a576574a8f"
+      "bytes": 229742,
+      "sha256": "34f98a5fa20148d017dbe7659bd58bb9a9c8ecfb2e5ad6a28aeec89234157618"
     },
     {
       "path": "portrait.png",
@@ -23,6 +23,10 @@
       "y": 20,
       "width": 760,
       "height": 1013
+    },
+    "framing": {
+      "chin": 0.48,
+      "bottom": 1.0
     }
   },
   "states": {

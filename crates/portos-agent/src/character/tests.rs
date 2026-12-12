@@ -93,6 +93,15 @@ fn the_rules() {
         ("no frame size", &|m| m["frame"]["width"] = json(0)),
         ("crop outside", &|m| m["frame"]["crop"] = serde_json::json!({"x": 50, "y": 0, "width": 60, "height": 10})),
         ("empty crop", &|m| m["frame"]["crop"] = serde_json::json!({"x": 0, "y": 0, "width": 0, "height": 10})),
+        ("unknown framing key", &|m| m["frame"]["framing"] = serde_json::json!({"knees": 0.8})),
+        ("framing in pixels", &|m| m["frame"]["framing"] = serde_json::json!({"chin": 40})),
+        ("chin at the top", &|m| m["frame"]["framing"] = serde_json::json!({"chin": 0})),
+        ("bottom past the art", &|m| m["frame"]["framing"] = serde_json::json!({"bottom": 1.5})),
+        ("chin below the bottom", &|m| m["frame"]["framing"] = serde_json::json!({"chin": 0.6, "bottom": 0.5})),
+        ("chin above the crop's top", &|m| {
+            m["frame"]["crop"] = serde_json::json!({"x": 0, "y": 30, "width": 100, "height": 70});
+            m["frame"]["framing"] = serde_json::json!({"chin": 0.2});
+        }),
         ("no idle", &|m| drop(m["states"].as_object_mut().unwrap().remove("idle"))),
         ("unknown state", &|m| m["states"]["dancing"] = json("Dance")),
         ("bad animation", &|m| m["states"]["idle"] = json("<script>")),
@@ -107,6 +116,37 @@ fn the_rules() {
     }
     let e = with(&|m| m["assets"][0]["bytes"] = json(MAX_BYTES + 1)).unwrap_err();
     assert_eq!(reason(&e), "CHARACTER_TOO_LARGE");
+}
+
+#[test]
+fn framing_is_optional_and_read_as_fractions() {
+    let (_dir, root) = pack();
+    let mut m = base(&root);
+    assert_eq!(parse(&m).unwrap().frame.framing, None, "a pack without framing");
+    m["frame"]["crop"] = serde_json::json!({"x": 0, "y": 10, "width": 100, "height": 60});
+    m["frame"]["framing"] = serde_json::json!({"chin": 0.45, "bottom": 1.0});
+    let f = parse(&m).unwrap().frame;
+    assert_eq!(f.framing, Some(Framing { chin: Some(0.45), bottom: Some(1.0) }));
+    // Either line alone; the chin may be the bottom (a head-only character).
+    for framing in [serde_json::json!({"chin": 0.3}), serde_json::json!({"bottom": 0.9}), serde_json::json!({"chin": 0.8, "bottom": 0.8})] {
+        m["frame"]["framing"] = framing.clone();
+        assert!(parse(&m).is_ok(), "{framing}");
+    }
+    // Written back as read, without the lines it does not name.
+    m["frame"]["framing"] = serde_json::json!({"chin": 0.3});
+    let back = serde_json::to_value(parse(&m).unwrap().frame).unwrap();
+    assert_eq!(back["framing"], serde_json::json!({"chin": 0.3}));
+}
+
+#[test]
+fn the_bundled_packs_frame_the_face() {
+    // Claudia and the tests' fake pack name where their chins are.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for dir in [root.join("../../assets/agents/claudia"), root.join("tests/fixtures/character")] {
+        let p = check(&dir).unwrap();
+        let framing = p.manifest.frame.framing.unwrap_or_else(|| panic!("{}: no framing", dir.display()));
+        assert!(framing.chin.is_some() && framing.bottom.is_some(), "{}", dir.display());
+    }
 }
 
 fn json<T: Serialize>(v: T) -> Value {
