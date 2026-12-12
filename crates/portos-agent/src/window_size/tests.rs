@@ -55,7 +55,7 @@ fn corners_keep_the_shape() {
     let wide = scale(size(1600.0, 1000.0), &b);
     assert_eq!(wide, size(900.0, 563.0), "the widest");
     let short = scale(size(300.0, 150.0), &b);
-    assert_eq!(short, size(480.0, 240.0), "the shortest, as wide as that shape needs");
+    assert_eq!(short, size(400.0, 200.0), "the shortest, as wide as that shape needs");
 }
 
 #[test]
@@ -71,6 +71,11 @@ fn the_bottom_edge_frames_at_the_same_width() {
     assert_eq!(frame(now, 100.0, &claudia), size(360.0, 310.0), "the face stays in view");
     assert_eq!(frame(now, 5000.0, &claudia), size(360.0, 655.0), "down to where the figure ends");
     assert_eq!(frame(size(800.0, 900.0), 5000.0, &claudia), size(800.0, 1080.0), "and no taller than the monitor");
+    // A VRM character (avatar.js): down to its chin, its head alone.
+    let vrm = b.with_ratios(Some((0.62, 2.5)));
+    assert_eq!(frame(now, 100.0, &vrm), size(360.0, 223.0), "the head in the default width");
+    assert_eq!(frame(size(480.0, 600.0), 100.0, &vrm), size(480.0, 298.0), "wider, the head is larger");
+    assert_eq!(frame(size(240.0, 320.0), 100.0, &vrm), size(240.0, MIN_HEIGHT), "the narrowest stops at the shortest");
 }
 
 #[test]

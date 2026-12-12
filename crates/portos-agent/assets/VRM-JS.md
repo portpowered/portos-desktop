@@ -25,6 +25,18 @@ npx esbuild src/vrm/runtime.ts --bundle --format=iife --target=es2020 --minify \
 These are the options `web/screen/tools/build.mjs` uses for `dist/vrm.js`. Update the commit and
 versions above when you rebuild.
 
+## Local patch
+
+One change is made to the built file by hand, until portos-echo has it: the runtime's `resize()`
+(run by its `ResizeObserver` on the stage) draws a frame after `renderer.setSize`. Setting the size
+clears the canvas, and the frame loop draws at most 10 to 30 times a second, so without it the
+character was blank for a frame or more each time the window was resized. In `runtime.ts` that is a
+`renderer.render(scene, camera)` at the end of `resize()`, when the renderer and its layers exist and
+the runtime has not failed or been disposed. In the minified file it follows
+`S.updateProjectionMatrix()` in the function the `ResizeObserver` is given. Make it again after a
+rebuild; `a_vrm_character_is_never_blank_while_resized_and_crops_to_its_head` in
+`crates/portos/tests/agent_window.rs` fails without it.
+
 ## Licenses
 
 - three.js: MIT (Copyright 2010-2026 three.js authors)

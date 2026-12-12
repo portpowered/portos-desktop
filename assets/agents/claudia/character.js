@@ -3037,10 +3037,15 @@ function schedule(){
  if(dozing)timer=setTimeout(()=>{timer=0;if(!dead)raf=requestAnimationFrame(frame)},70);
  else raf=requestAnimationFrame(frame)
 }
+// A new size clears the canvas: she is drawn again at once, before the
+// window shows it (while she dozes her next frame is up to 70 ms away).
 function resize(){
  const r=view.getBoundingClientRect(),ratio=min(devicePixelRatio||1,2);
  const w=max(1,Math.round(r.width*ratio)),h=max(1,Math.round(r.height*ratio));
- if(view.width!==w||view.height!==h){view.width=w;view.height=h}
+ if(view.width!==w||view.height!==h){
+  view.width=w;view.height=h;
+  if(started&&!dead)try{draw()}catch(e){options.failed(e&&e.message||String(e));return}
+ }
  dirty=true;schedule()
 }
 const watcher=typeof ResizeObserver==='function'?new ResizeObserver(()=>resize()):null;

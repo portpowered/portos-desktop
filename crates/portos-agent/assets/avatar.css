@@ -38,6 +38,7 @@ body {
   inset: 0;
   width: 100vw;
   height: 100vh;
+  overflow: hidden;
   cursor: pointer;
   --level: 0;
   /* The eyes' unit: 1vw in the default 360 x 480 window, and no more than
@@ -52,6 +53,19 @@ body {
   inset: 0;
   width: 100%;
   height: 100%;
+}
+
+/* The VRM character's stage (avatar.js): as wide as the character's part
+   of the window and never shorter than the VRM runtime's bust (1.08 times
+   as tall as wide), so a shorter window crops the character from the
+   bottom instead of zooming out. */
+#vrm-stage {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  min-height: 100%;
+  aspect-ratio: 100 / 108;
 }
 
 /* ---- Fallback eyes ---------------------------------------------------- */
