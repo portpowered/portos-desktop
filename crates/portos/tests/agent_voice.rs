@@ -2133,6 +2133,9 @@ fn live_a_click_while_codex_starts_waits_then_says_why() {
     let codex = th.home.instance_data_dir("agent").join("codex");
     std::fs::create_dir_all(&codex).unwrap();
     std::fs::write(codex.join("fake-hang-initialize"), "1000").unwrap();
+    // Dropped after the daemon: the test ends while the droid starts Codex
+    // again, and the daemon is killed outright.
+    let _hung = KillHung(codex.join("hung.log"));
     let (_daemon, _browser, mut page, _) = open_droid_ready(&th, &exe, false);
     wait_for(Duration::from_secs(30), "the button", || (page.eval("document.getElementById('call').hidden").ok()? == false).then_some(()));
     assert_eq!(page.eval(BUTTON_NAME).unwrap(), "Talk");
@@ -2157,4 +2160,45 @@ fn live_a_click_while_codex_starts_waits_then_says_why() {
         log.contains("agent: codex did not start (attempt 1): codex did not answer initialize in time").then_some(())
     });
     assert_eq!(state(h), "setup");
+    // The Codex that did not start was killed with what it started before
+    // the droid said so. Its kill (`taskkill /T`) took 6 s in the worker's
+    // environment, which had no `SystemDrive`: the droid gave up on it after
+    // 5 s and left the Codex's child running.
+    let hung = std::fs::read_to_string(codex.join("hung.log")).unwrap();
+    let (pid, child) = hung.lines().next().and_then(|l| l.split_once(' ')).unwrap();
+    for (pid, what) in [(pid, "the Codex that did not start"), (child, "its child")] {
+        let pid: u32 = pid.parse().unwrap();
+        wait_for(Duration::from_secs(1), &format!("{what} (pid {pid}) to be gone"), || (!alive(pid)).then_some(()));
+    }
+}
+
+/// Kills the hung fake Codexes in `hung.log` and their children, when the
+/// test ends: a Codex the droid was still starting when its daemon was
+/// killed outright goes with the worker, but the child it started (the
+/// fake's `idle`) is left, and would hold the test's output for a minute.
+struct KillHung(PathBuf);
+
+impl Drop for KillHung {
+    fn drop(&mut self) {
+        let hung = std::fs::read_to_string(&self.0).unwrap_or_default();
+        for pid in hung.split_whitespace().filter(|p| p.parse::<u32>().is_ok()) {
+            let _ = if cfg!(windows) {
+                // Only while it is still the fake: never a process that reused the id.
+                let (id, image) = (format!("PID eq {pid}"), format!("IMAGENAME eq portos-fake-codex{}", std::env::consts::EXE_SUFFIX));
+                Command::new("taskkill").args(["/F", "/FI", &id, "/FI", &image]).stdout(Stdio::null()).stderr(Stdio::null()).status()
+            } else {
+                Command::new("kill").args(["-KILL", pid]).stderr(Stdio::null()).status()
+            };
+        }
+    }
+}
+
+/// Whether process `pid` is running.
+fn alive(pid: u32) -> bool {
+    if cfg!(windows) {
+        let out = Command::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"]).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\""))
+    } else {
+        Command::new("kill").args(["-0", &pid.to_string()]).stderr(Stdio::null()).status().unwrap().success()
+    }
 }

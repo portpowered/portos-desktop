@@ -307,9 +307,15 @@ fn machine_error(e: MachineError) -> RpcError {
 /// in `data`: without `--data`, `WebView2` would create its user data folder
 /// beside the executable, inside the installed plugin release. `camera`
 /// lets the webview open the camera.
+///
+/// Its stdin is a pipe this worker holds and never writes to: the window
+/// exits when it closes (`--exit-with-stdin`). The system closes it however
+/// this worker ends, killed outright included (by the daemon after its
+/// shutdown budget, or by the user), so the window and its webview never
+/// outlive the droid.
 fn window_command(program: &Path, url: &str, data: &Path, camera: bool) -> std::process::Command {
     let mut command = std::process::Command::new(program);
-    command.arg(url).arg("--data").arg(data).stdin(std::process::Stdio::null());
+    command.arg(url).arg("--data").arg(data).arg("--exit-with-stdin").stdin(std::process::Stdio::piped());
     if camera {
         command.arg("--camera");
     }

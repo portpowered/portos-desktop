@@ -1,13 +1,18 @@
-//! `portos-avatar <url> [--data <dir>] [--camera]`: the droid's window. A small,
-//! frameless, transparent, always-on-top native webview (`WebView2` on
-//! Windows, `WKWebView` on macOS) that shows the avatar page the agent worker
-//! serves on loopback. The page holds the voice call, so the webview grants
-//! the microphone and autoplay without asking: it only ever loads that page.
-//! It grants the camera too, but only with `--camera` (the agent's `camera`
-//! setting); without it the camera is denied.
+//! `portos-avatar <url> [--data <dir>] [--camera] [--exit-with-stdin]`: the
+//! droid's window. A small, frameless, transparent, always-on-top native
+//! webview (`WebView2` on Windows, `WKWebView` on macOS) that shows the
+//! avatar page the agent worker serves on loopback. The page holds the voice
+//! call, so the webview grants the microphone and autoplay without asking:
+//! it only ever loads that page. It grants the camera too, but only with
+//! `--camera` (the agent's `camera` setting); without it the camera is
+//! denied.
 //! The window has no title bar: a strip along its top (`assets/window.js`)
 //! moves it, and its buttons minimize and close it. Closing it (or the
-//! worker going away) ends this process; the droid keeps running.
+//! worker going away) ends this process; the droid keeps running. With
+//! `--exit-with-stdin` (the worker always passes it) the window also ends
+//! when its stdin closes: the worker holds the other end of that pipe, and
+//! the system closes it however the worker ends, killed outright included,
+//! so the window and its webview never outlive the droid.
 //! Grips in its bottom corners scale it and one on its bottom edge frames
 //! the character (`assets/resize.js`, sizes in `portos_agent::window_size`);
 //! the size is kept in `window.json` in the data folder.
@@ -18,23 +23,26 @@ use std::process::ExitCode;
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     let Some(url) = args.next() else {
-        eprintln!("usage: portos-avatar <url> [--data <dir>] [--camera]");
+        eprintln!("usage: portos-avatar <url> [--data <dir>] [--camera] [--exit-with-stdin]");
         return ExitCode::from(2);
     };
     let mut data = None;
     let mut camera = false;
+    let mut exit_with_stdin = false;
     while let Some(a) = args.next() {
         if a == "--data" {
             data = args.next().map(std::path::PathBuf::from);
         } else if a == "--camera" {
             camera = true;
+        } else if a == "--exit-with-stdin" {
+            exit_with_stdin = true;
         }
     }
     // Never the webview's default, a folder beside this executable: that is
     // inside the installed plugin release. The worker always passes `--data`
     // (`<instance data>/webview`); started by hand, the user's temp folder.
     let data = data.unwrap_or_else(|| std::env::temp_dir().join("portos-avatar-webview"));
-    match window::run(&url, data, camera) {
+    match window::run(&url, data, camera, exit_with_stdin) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("portos-avatar: {e}");
@@ -56,7 +64,7 @@ mod window {
     use portos_agent::window_size::{self, Bounds, Request, Size};
     use tao::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
     use tao::event::{Event, WindowEvent};
-    use tao::event_loop::{ControlFlow, EventLoopBuilder};
+    use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
     use tao::monitor::MonitorHandle;
     use tao::window::{Window, WindowBuilder};
     use wry::{PermissionKind, PermissionResponse, WebContext, WebViewBuilder};
@@ -94,10 +102,14 @@ mod window {
         Size { width: s.width, height: s.height }
     }
 
-    pub fn run(url: &str, data: PathBuf, camera: bool) -> Result<(), String> {
+    pub fn run(url: &str, data: PathBuf, camera: bool, exit_with_stdin: bool) -> Result<(), String> {
         let origin = page_origin(url).ok_or("the URL must be a loopback http URL")?;
         let event_loop = EventLoopBuilder::<User>::with_user_event().build();
         let proxy = event_loop.create_proxy();
+        if exit_with_stdin {
+            let lifeline = event_loop.create_proxy();
+            std::thread::spawn(move || exit_when_stdin_closes(&lifeline));
+        }
         // The size it had last time, within the monitor it opens on.
         let start = window_size::restore(window_size::load(&data), &Bounds::new(logical(event_loop.primary_monitor())));
         // Not resizable by the OS: its edges would fight the transparent,
@@ -193,6 +205,16 @@ mod window {
                 _ => {}
             }
         })
+    }
+
+    /// Waits for stdin to close (the worker went away), then closes the
+    /// window as its close button does. Should the event loop not end
+    /// within a few seconds, the process ends anyway.
+    fn exit_when_stdin_closes(proxy: &EventLoopProxy<User>) {
+        let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+        let _ = proxy.send_event(User::Close);
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        std::process::exit(0);
     }
 
     /// Resizes the window to `new`, `anchor` staying put: in the monitor's

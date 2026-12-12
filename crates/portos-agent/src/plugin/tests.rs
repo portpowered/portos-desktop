@@ -271,8 +271,8 @@ fn the_window_is_given_its_webview_data_folder() {
         c.get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>()
     };
     let folder = webview_data_dir(data).display().to_string();
-    assert_eq!(args(false), ["http://127.0.0.1:1/?t=x", "--data", folder.as_str()]);
-    assert_eq!(args(true), ["http://127.0.0.1:1/?t=x", "--data", folder.as_str(), "--camera"]);
+    assert_eq!(args(false), ["http://127.0.0.1:1/?t=x", "--data", folder.as_str(), "--exit-with-stdin"]);
+    assert_eq!(args(true), ["http://127.0.0.1:1/?t=x", "--data", folder.as_str(), "--exit-with-stdin", "--camera"]);
 }
 
 /// The window a droid opens keeps its webview data under the instance's
@@ -304,7 +304,7 @@ async fn the_window_writes_its_webview_data_under_the_instance_not_beside_itself
     let record = webview_data_dir(&data).join("args.json");
     let args: Vec<String> = serde_json::from_str(&std::fs::read_to_string(&record).unwrap()).unwrap();
     let folder = webview_data_dir(&data).display().to_string();
-    assert_eq!(args, [droid.url().unwrap(), "--data", folder.as_str()]);
+    assert_eq!(args, [droid.url().unwrap(), "--data", folder.as_str(), "--exit-with-stdin"]);
     let beside: Vec<String> = std::fs::read_dir(&bin).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
     assert_eq!(beside, [exe("portos-avatar")], "only the window executable is in its folder");
 }
