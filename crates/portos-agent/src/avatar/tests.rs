@@ -84,6 +84,7 @@ async fn serves_page_with_token() {
         ("/avatar.css", "text/css; charset=utf-8", STYLE),
         ("/subtitles.css", "text/css; charset=utf-8", SUBTITLES),
         ("/vrm.js", "text/javascript; charset=utf-8", VRM_RUNTIME),
+        ("/outline.js", "text/javascript; charset=utf-8", OUTLINE),
         ("/characters.js", "text/javascript; charset=utf-8", CHARACTERS),
         ("/a2ui.js", "text/javascript; charset=utf-8", A2UI_SCRIPT),
         ("/a2ui.css", "text/css; charset=utf-8", A2UI_STYLE),

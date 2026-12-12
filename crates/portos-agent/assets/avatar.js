@@ -59,6 +59,8 @@
   let state = "idle";
   let character; // the character (a pack's or the VRM's) once its first frame is drawn
   let mounting; // the character while it loads
+  let hovered = false; // the pointer is over the character
+  let vrmOutline = null; // the VRM character's outline (outline.js)
 
   // Fallback eyes blink at random intervals (not while asleep: they are
   // half closed).
@@ -229,10 +231,11 @@
       if (!head.ok) return; // no model: the eyes are the droid
       await loadScript(url("/vrm.js"));
       if (!window.echoVrm) return showEyes("no runtime");
+      await loadScript(url("/outline.js")).catch(() => undefined); // without it, the outline always shows
       // `failed` may run inside mount() itself (no WebGL), before `pending` is set.
       let pending;
       let dead = false;
-      pending = window.echoVrm.mount({
+      const options = {
         stage,
         model: url("/v1/model.vrm"),
         emote: (name) => url(`/v1/emotes/${encodeURIComponent(name)}`),
@@ -243,12 +246,21 @@
           mounting = undefined;
           document.body.classList.add("vrm");
           character.mouth(shape);
+          outline?.ready();
         },
         failed: (reason) => {
           dead = true;
           if (pending && (mounting === pending || character === pending)) showEyes(reason);
         },
-      });
+      };
+      let outline = null;
+      if (window.portosOutline) {
+        ({ character: pending, outline } = window.portosOutline.mount(() => window.echoVrm.mount(options)));
+        outline.show(hovered);
+        vrmOutline = outline;
+      } else {
+        pending = window.echoVrm.mount(options);
+      }
       if (dead) {
         mounting = pending;
         return showEyes("webgl");
@@ -264,6 +276,15 @@
   // A click wakes the droid. One it cannot take says why (409, with the
   // reason); a worker that does not answer says so too.
   stage.addEventListener("click", () => wake());
+
+  // The VRM character's outline shows only while the pointer is over it
+  // (outline.js fades it in and out).
+  const hover = (on) => {
+    hovered = on;
+    vrmOutline?.show(on);
+  };
+  stage.addEventListener("pointerenter", () => hover(true));
+  stage.addEventListener("pointerleave", () => hover(false));
 
   // The call button: Talk wakes the droid, as a click on it does; End call
   // hangs up. A real button outside the window's drag strip: its name says

@@ -32,3 +32,10 @@ versions above when you rebuild.
 - portos-echo VRM runtime: Apache-2.0
 
 The bundle keeps the libraries' license comments at the end of the file (`--legal-comments=eof`).
+
+## The hover outline
+
+`outline.js` (the droid's window and the tray's Choose agent) turns the character's MToon outline
+and rim off until the pointer is over it. The runtime's API does not expose its scene, so it finds
+it through three.js's devtools hook (`window.__THREE_DEVTOOLS__`, an `observe` event for each
+`THREE.Scene`). Check that a rebuilt bundle still announces its scene there.

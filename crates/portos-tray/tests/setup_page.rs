@@ -593,7 +593,10 @@ fn the_setup_steps_after_the_agent_are_a_line_each() {
 
 /// A stand-in for Echo's VRM runtime (`vrm.js`): a canvas over the stage it
 /// is given, as the runtime's, drawn at once. It keeps what it was given:
-/// the model's JSON, the end of its binary chunk and the stage's size.
+/// the model's JSON, the end of its binary chunk and the stage's size. As
+/// three.js does, it announces its scene to `__THREE_DEVTOOLS__` when made,
+/// and the model's `MToon` materials (a surface and its outline pass, with a
+/// rim) are added to it before the first frame.
 const FAKE_VRM: &str = r"
 window.fakeVrm = { models: [] };
 window.echoVrm = {
@@ -602,11 +605,24 @@ window.echoVrm = {
     canvas.className = 'pack-vrm';
     o.stage.append(canvas);
     let gone = false;
+    const scene = new EventTarget();
+    scene.isScene = true;
+    scene.children = [];
+    scene.traverse = (f) => { f(scene); scene.children.forEach((c) => c.traverse(f)); };
+    window.__THREE_DEVTOOLS__?.dispatchEvent(new CustomEvent('observe', { detail: scene }));
     fetch(o.model).then((r) => r.arrayBuffer()).then((b) => {
       const length = new DataView(b).getUint32(12, true);
       const json = JSON.parse(new TextDecoder().decode(new Uint8Array(b, 20, length)));
       const tail = new TextDecoder().decode(new Uint8Array(b, b.byteLength - 8));
-      window.fakeVrm.models.push({ json, tail, stage: [o.stage.clientWidth, o.stage.clientHeight] });
+      const mtoon = (isOutline) => ({ isMToonMaterial: true, isOutline, visible: true, outlineWidthFactor: 0.004,
+        matcapFactor: { r: 1, g: 1, b: 1 }, parametricRimColorFactor: { r: 0.5, g: 0.5, b: 0.5 } });
+      const materials = [mtoon(false), mtoon(true)];
+      window.fakeVrm.models.push({ json, tail, stage: [o.stage.clientWidth, o.stage.clientHeight], materials });
+      const model = { material: materials, traverse(f) { f(model); } };
+      scene.children.push(model);
+      const added = new Event('childadded');
+      added.child = model;
+      scene.dispatchEvent(added);
       if (!gone) o.ready();
     });
     return { state() {}, emotion() {}, mouth() {}, dispose() { gone = true; canvas.remove(); } };
@@ -647,6 +663,14 @@ fn rimmed_vrm() -> Vec<u8> {
     out
 }
 
+/// The fake runtime's last model's materials: the surface's and the outline
+/// pass's outline width, whether the outline pass is drawn, and the matcap's
+/// and rim colour's red.
+const OUTLINE: &str = "(([surface, pass]) => [surface.outlineWidthFactor, pass.outlineWidthFactor, pass.visible, \
+                       surface.matcapFactor.r, surface.parametricRimColorFactor.r])(window.fakeVrm.models.at(-1).materials)";
+const OUTLINE_ON: &str = "[0.004,0.004,true,1,0.5]";
+const OUTLINE_OFF: &str = "[0,0,false,0,0]";
+
 /// The bottom of `selector`'s box, less the top of the dots: how far the
 /// character stops short of the dots (negative: over them).
 fn short_of_dots(page: &mut Cdp, selector: &str) -> f64 {
@@ -659,6 +683,7 @@ fn short_of_dots(page: &mut Cdp, selector: &str) -> f64 {
 #[test]
 fn each_character_fills_the_space_down_to_the_dots_and_has_no_rim() {
     let Some(exe) = browser::find_or_skip("each_character_fills_the_space_down_to_the_dots_and_has_no_rim") else { return };
+    // ... and its outline shows only while the pointer or the focus is on it.
     let th = TestHome::new();
     // Claudia's pack (the tests' fake) and Shibu's VRM, with a rim matcap.
     let install = th.path().join("install").join("agents");
@@ -723,6 +748,32 @@ fn each_character_fills_the_space_down_to_the_dots_and_has_no_rim() {
     assert_eq!(model["json"]["extensions"]["VRM"]["materialProperties"][0]["textureProperties"], json!({"_MainTex": 0}));
     assert_eq!(model["json"]["materials"][0]["extensions"]["VRMC_materials_mtoon"], json!({"specVersion": "1.0"}));
     assert_eq!(model["tail"], "BINDATA!");
+
+    // Her outline and rim are off until the pointer is over her, and fade in.
+    assert_eq!(text(&mut page, OUTLINE), json!([0, 0, false, 0, 0]), "no outline before the pointer is over her");
+    let hi = text(
+        &mut page,
+        "(({x, y, width, height}) => [x + width / 2, y + height / 2])(document.getElementById('hi').getBoundingClientRect())",
+    );
+    let over = json!({"type": "mouseMoved", "x": hi[0], "y": hi[1]});
+    let away = json!({"type": "mouseMoved", "x": -1, "y": -1});
+    page.call("Input.dispatchMouseEvent", over.clone()).unwrap();
+    until(&mut page, &format!("JSON.stringify({OUTLINE}) === '{OUTLINE_ON}'"), Duration::from_secs(5));
+    page.call("Input.dispatchMouseEvent", away.clone()).unwrap();
+    until(&mut page, &format!("JSON.stringify({OUTLINE}) === '{OUTLINE_OFF}'"), Duration::from_secs(5));
+    // The keyboard focus on her shows it too.
+    page.call("Input.dispatchKeyEvent", json!({"type": "keyDown", "key": "Shift", "windowsVirtualKeyCode": 16})).unwrap();
+    page.call("Input.dispatchKeyEvent", json!({"type": "keyUp", "key": "Shift", "windowsVirtualKeyCode": 16})).unwrap();
+    text(&mut page, "document.getElementById('hi').focus()");
+    until(&mut page, &format!("JSON.stringify({OUTLINE}) === '{OUTLINE_ON}'"), Duration::from_secs(5));
+    text(&mut page, "document.getElementById('hi').blur()");
+    until(&mut page, &format!("JSON.stringify({OUTLINE}) === '{OUTLINE_OFF}'"), Duration::from_secs(5));
+    // With reduced motion it comes and goes at once.
+    page.call("Emulation.setEmulatedMedia", json!({"features": [{"name": "prefers-reduced-motion", "value": "reduce"}]})).unwrap();
+    page.call("Input.dispatchMouseEvent", over).unwrap();
+    assert_eq!(text(&mut page, &format!("JSON.stringify({OUTLINE})")), OUTLINE_ON);
+    page.call("Input.dispatchMouseEvent", away).unwrap();
+    assert_eq!(text(&mut page, &format!("JSON.stringify({OUTLINE})")), OUTLINE_OFF);
 
     drop(page);
     drop(browser);
