@@ -190,13 +190,21 @@ struct Setup {
     view: View,
 }
 
+/// A window as `spec` says, with the title bar's usual buttons: minimize,
+/// maximize (on macOS, full screen) and close.
+fn window_builder(title: &str, spec: page::Window) -> WindowBuilder {
+    WindowBuilder::new()
+        .with_title(title)
+        .with_inner_size(LogicalSize::new(spec.size.0, spec.size.1))
+        .with_min_inner_size(LogicalSize::new(spec.min_size.0, spec.min_size.1))
+        .with_resizable(spec.resizable)
+        .with_minimizable(true)
+        .with_maximizable(spec.maximizable)
+        .with_closable(true)
+}
+
 fn open_setup(target: &EventLoopWindowTarget<User>, proxy: &Proxy, agents: &Arc<Agents>, home: &Home, view: View) -> Result<Setup, String> {
-    let window = WindowBuilder::new()
-        .with_title(view.title())
-        .with_inner_size(LogicalSize::new(520.0, 720.0))
-        .with_resizable(false)
-        .build(target)
-        .map_err(|e| e.to_string())?;
+    let window = window_builder(view.title(), page::SETUP_WINDOW).build(target).map_err(|e| e.to_string())?;
     let proxy = proxy.clone();
     let agents = agents.clone();
     // Not the webview's default data folder, beside `portos-tray.exe` in the
@@ -224,12 +232,7 @@ struct SettingsWindow {
 }
 
 fn open_settings(target: &EventLoopWindowTarget<User>, proxy: &Proxy, agents: &Arc<Agents>, home: &Home) -> Result<SettingsWindow, String> {
-    let window = WindowBuilder::new()
-        .with_title("Droid settings")
-        .with_inner_size(LogicalSize::new(600.0, 780.0))
-        .with_min_inner_size(LogicalSize::new(420.0, 480.0))
-        .build(target)
-        .map_err(|e| e.to_string())?;
+    let window = window_builder("Droid settings", settings::WINDOW).build(target).map_err(|e| e.to_string())?;
     let proxy = proxy.clone();
     let agents = agents.clone();
     let mut context = WebContext::new(Some(first_run::webview_data_dir(home)));
@@ -419,6 +422,7 @@ impl Tray {
                 std::thread::spawn(move || proxy.send(User::SettingsState(settings::save(&cli, &home, &agents, &changes))));
             }
             settings::Command::ChooseAgent => self.open_setup(target, View::Agents),
+            settings::Command::OpenUrl(url) => open_url(url),
             settings::Command::Close => self.settings = None,
         }
     }

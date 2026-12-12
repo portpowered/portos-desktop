@@ -210,10 +210,11 @@ If the microphone cannot be opened, the droid still starts, without the wake wor
 
 The settings most people change are in the tray's **Droid settings…** window (also **Settings…** in the droid window's **⋯** menu), and in `portos agent settings`:
 
-- **Character & voice:** the character (Choose agent… changes it) and the voice (`voice_name`), with a ▶ sample for the voices the agents use.
-- **Live voice:** your persona and instructions for the voice (`live_instructions`, up to 4,000 characters). GPT-Live hears them first, when each call starts; Port OS's own rules for gestures and the camera still follow them.
-- **Codex subagent:** more instructions for the droid's Codex brain (`codex_instructions`, up to 8,000 characters), added to the end of its `AGENTS.md` under "Your person's own instructions"; its model (`model`) and reasoning effort (`codex_reasoning_effort`). The window shows what Codex is told already, and lists the models the droid's Codex offers once it has signed in.
-- **Behaviour:** the camera (`camera`), the sounds when a call starts and ends (`sounds`), and how long a quiet conversation lasts (`session_idle_seconds`).
+- **Character & voice:** the character (its button opens Choose agent… to change it), the voice (`voice_name`), with ▶ for a sample of the voices the agents use, and **Voice agent instructions**: your persona and instructions for the live voice (`live_instructions`, up to 4,000 characters). GPT-Live hears them first, when each call starts; Port OS's own rules for gestures and the camera still follow them.
+- **Delegate agent:** **Delegate agent instructions**, more instructions for Codex, the droid's delegate agent (`codex_instructions`, up to 8,000 characters), added to the end of its `AGENTS.md` under "Your person's own instructions"; its model (`model`) and reasoning effort (`codex_reasoning_effort`). The window shows what Codex is told already, and lists the models the droid's Codex offers once it has signed in.
+- **Behaviour:** the camera (`camera`), the sounds when a call starts and ends (`sounds`), and how long a quiet conversation lasts (`session_idle_seconds`). The window puts the quiet time in its range (5 to 3600 seconds) when you leave the field or save; empty is the default, 30.
+
+Each instruction field has a **Prompting guide ↗** link to OpenAI's guide for that kind of agent (the [Realtime prompting guide](https://developers.openai.com/cookbook/examples/realtime_prompting_guide) and the [Codex prompting guide](https://developers.openai.com/cookbook/examples/gpt-5/codex_prompting_guide)), which opens in your browser. An ⓘ beside a setting's name explains it on hover or keyboard focus.
 
 ```sh
 portos agent settings                       # what they are now

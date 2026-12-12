@@ -5,9 +5,10 @@
 //! small HTTP server serves the page's files and takes its `window.ipc`
 //! messages.
 //!
-//! The page shows the droid's settings, refuses a field that is wrong
-//! where it is (saving nothing), and saves the rest in the droid's
-//! instance. No daemon: `portos agent settings set` changes the instance
+//! The page shows the droid's settings in rows of one height (a name on
+//! the left, its control on the right) with no descriptions but an ⓘ,
+//! puts the quiet time in its range, refuses a field that is wrong where it
+//! is (saving nothing), and saves the rest in the droid's instance. No daemon: `portos agent settings set` changes the instance
 //! for the next start. Needs `cargo build --workspace` first, and Chrome
 //! or Edge (skipped without one, except in CI).
 
@@ -182,6 +183,31 @@ fn eval(page: &mut Cdp, expression: &str) -> Value {
     page.eval(expression).unwrap()
 }
 
+/// Types into a field without leaving it (an `input` event, no `change`).
+fn type_in(page: &mut Cdp, id: &str, value: &str) {
+    eval(
+        page,
+        &format!(
+            "(() => {{ const el = document.getElementById('{id}'); el.value = {}; el.dispatchEvent(new Event('input', {{ bubbles: true }})); }})()",
+            json!(value)
+        ),
+    );
+}
+
+/// Whether the tray was asked for `command` within 10 seconds.
+fn until_command(tray: &Tray, command: &SettingsCommand) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let commands = tray.commands.lock().unwrap();
+        if commands.contains(command) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "no {command:?} in {commands:?}");
+        drop(commands);
+        std::thread::sleep(POLL);
+    }
+}
+
 /// Sets a field as a person would, so the page hears it.
 fn set(page: &mut Cdp, id: &str, value: &Value) {
     let property = if value.is_boolean() { "checked" } else { "value" };
@@ -191,6 +217,93 @@ fn set(page: &mut Cdp, id: &str, value: &Value) {
             "(() => {{ const el = document.getElementById('{id}'); el.{property} = {value}; el.dispatchEvent(new Event('input', {{ bubbles: true }})); el.dispatchEvent(new Event('change', {{ bubbles: true }})); }})()"
         ),
     );
+}
+
+/// The page's layout: no subtitle or descriptions, ⓘ explanations, named
+/// controls, and rows of one height (Character and Voice among them).
+fn has_rows_and_no_descriptions(page: &mut Cdp) {
+    // The header is the title alone, and nothing describes a field in
+    // plain view: an ⓘ beside its name has the explanation, shown on hover
+    // and keyboard focus, and named for screen readers.
+    assert_eq!(eval(page, "document.querySelector('header').innerText.trim()"), "Droid settings");
+    let shown = eval(
+        page,
+        "[...document.querySelectorAll('main p, main .note, main .tip')].filter((el) => el.getClientRects().length).map((el) => el.textContent)",
+    );
+    assert_eq!(shown, json!([]), "no description is shown");
+    let text = eval(page, "document.querySelector('main').innerText");
+    for gone in ["GPT-Live voices", "GPT-Live hears these first", "From 5 to 3600", "How your droid looks"] {
+        assert!(!text.as_str().unwrap().contains(gone), "{gone:?} is still shown");
+    }
+    let infos = eval(
+        page,
+        "[...document.querySelectorAll('button.info')].map((b) => [b.getAttribute('aria-label'), document.getElementById(b.getAttribute('aria-describedby')).textContent.trim() !== ''])",
+    );
+    assert_eq!(
+        infos,
+        json!([
+            ["About Voice", true],
+            ["About Voice agent instructions", true],
+            ["About Delegate agent instructions", true],
+            ["About Model", true]
+        ])
+    );
+    eval(page, "document.querySelector('button.info[aria-describedby=voice-note]').focus()");
+    let tip = "getComputedStyle(document.getElementById('voice-note')).display !== 'none'";
+    assert_eq!(eval(page, tip), true, "the ⓘ shows its explanation on focus");
+    keeps_to_the_type_scale(page, "the settings, with an ⓘ open");
+    eval(page, "document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))");
+    assert_eq!(eval(page, tip), false, "Escape hides it");
+    eval(page, "document.activeElement.blur()");
+
+    // Every control is named by a label (or, an icon button, its own name).
+    let unnamed = eval(
+        page,
+        "[...document.querySelectorAll('main select, main textarea, main input, main button')].filter((el) => !(el.labels && el.labels.length) && !el.getAttribute('aria-label') && !el.textContent.trim()).map((el) => el.outerHTML)",
+    );
+    assert_eq!(unnamed, json!([]));
+
+    // Rows: each the same height and width, its name on the left and its
+    // control on the right, the names in the toggles' type.
+    let rows = eval(
+        page,
+        "[...document.querySelectorAll('main section')].map((s) => [...s.querySelectorAll('.setting')].map((r) => { const b = r.getBoundingClientRect(); return [Math.round(b.height), Math.round(b.width)]; }))",
+    );
+    let rows: Vec<Vec<(u64, u64)>> = serde_json::from_value(rows).unwrap();
+    let all: Vec<_> = rows.iter().flatten().collect();
+    assert!(all.len() >= 8 && all.iter().all(|r| *r == all[0]), "rows: {rows:?}");
+    let fonts = eval(
+        page,
+        "['camera', 'session_idle_seconds', 'voice_name', 'model'].map((id) => { const name = document.getElementById(id).closest('.setting').querySelector('.name'); const cs = getComputedStyle(name); return [cs.fontSize, cs.fontWeight, cs.fontFamily]; })",
+    );
+    let fonts = fonts.as_array().unwrap();
+    assert!(fonts.iter().all(|f| *f == fonts[0]), "row names: {fonts:?}");
+    // Character: the name, then an icon button that opens Choose agent.
+    let character = eval(
+        page,
+        "(() => { const row = document.getElementById('choose-agent').closest('.setting'); return [row.querySelector('.name').textContent.trim(), row.querySelector('#character-name').textContent, document.getElementById('choose-agent').getAttribute('aria-label'), document.getElementById('choose-agent').textContent.trim()]; })()",
+    );
+    assert_eq!(character, json!(["Character", "Droid", "Choose agent…", ""]));
+    // Voice: the select, then ▶; the select's caret has room.
+    let voice =
+        eval(page, "[...document.getElementById('voice_name').closest('.control').querySelectorAll('select, button')].map((el) => el.id)");
+    assert_eq!(voice, json!(["voice_name", "voice-play"]));
+    let padding = eval(page, "parseFloat(getComputedStyle(document.getElementById('voice_name')).paddingRight)");
+    assert!(padding.as_f64().unwrap() >= 32.0, "the caret's room: {padding}");
+}
+
+/// The quiet time is put in its range; − and + step it by 5 seconds.
+fn clamps_the_quiet_time(page: &mut Cdp) {
+    // The quiet time is put in its range when the field is left; empty is
+    // the default.
+    for (typed, kept) in [("2", "5"), ("99999", "3600"), ("", "30"), ("45", "45")] {
+        set(page, "session_idle_seconds", &json!(typed));
+        assert_eq!(eval(page, "document.getElementById('session_idle_seconds').value"), kept, "{typed:?}");
+    }
+    eval(page, "document.querySelector('[data-step=\"5\"]').click()");
+    assert_eq!(eval(page, "document.getElementById('session_idle_seconds').value"), "50", "+ adds 5 seconds");
+    set(page, "session_idle_seconds", &json!("30"));
+    assert_eq!(eval(page, "document.getElementById('save').disabled"), false, "a voice was chosen");
 }
 
 #[test]
@@ -203,6 +316,8 @@ fn the_settings_window_shows_refuses_and_saves_the_droids_settings() {
     let dir = th.path().join("browser");
     let browser = Browser::launch(&exe, &dir.join("profile"), &dir.join("browser.log"), &[]);
     let mut page = browser.page();
+    // A headless page has no focus of its own: focus moves as in a window.
+    page.call("Emulation.setFocusEmulationEnabled", json!({"enabled": true})).unwrap();
     page.open_with(IPC, &format!("http://127.0.0.1:{}/settings.html", server.port)).unwrap();
 
     // The settings as they are: the droid's face, its account's voice, the
@@ -216,7 +331,7 @@ fn the_settings_window_shows_refuses_and_saves_the_droids_settings() {
     assert_eq!(eval(&mut page, "document.getElementById('live_instructions-count').textContent"), "0 / 4,000 characters");
     assert_eq!(eval(&mut page, "document.getElementById('camera').checked"), false);
     assert_eq!(eval(&mut page, "document.getElementById('sounds').checked"), true, "sounds are on by default");
-    assert_eq!(eval(&mut page, "document.getElementById('session_idle_seconds').placeholder"), "30");
+    assert_eq!(eval(&mut page, "document.getElementById('session_idle_seconds').value"), "30", "the default, shown");
     assert_eq!(eval(&mut page, "document.getElementById('save').disabled"), true);
     let base = eval(&mut page, "document.getElementById('codex-base').textContent");
     assert!(base.as_str().unwrap().starts_with("# You are Droid"), "what Codex is told already: {base}");
@@ -226,12 +341,18 @@ fn the_settings_window_shows_refuses_and_saves_the_droids_settings() {
     assert_eq!(eval(&mut page, "document.getElementById('voice-play').disabled"), false);
     eval(&mut page, "document.getElementById('voice-play').click()");
     until(&mut page, "document.getElementById('voice-play').dataset.played === 'true'", Duration::from_secs(20));
+
+    has_rows_and_no_descriptions(&mut page);
+    clamps_the_quiet_time(&mut page);
+
     eval(&mut page, "document.getElementById('base').open = true");
     keeps_to_the_type_scale(&mut page, "the settings");
 
-    // Too long, and too short a wait: each field says so, and nothing is saved.
+    // Too long: the field says so, and nothing is saved. Too short a wait
+    // is not refused: the page makes it the shortest.
     set(&mut page, "live_instructions", &json!("a".repeat(4001)));
     set(&mut page, "session_idle_seconds", &json!("3"));
+    assert_eq!(eval(&mut page, "document.getElementById('session_idle_seconds').value"), "5");
     assert_eq!(eval(&mut page, "document.getElementById('live_instructions-count').classList.contains('over')"), true);
     assert_eq!(eval(&mut page, "document.getElementById('save').disabled"), false);
     eval(&mut page, "document.getElementById('save').click()");
@@ -239,7 +360,7 @@ fn the_settings_window_shows_refuses_and_saves_the_droids_settings() {
     let error = eval(&mut page, "document.getElementById('live_instructions-error').textContent");
     assert_eq!(error, "live_instructions is 4001 characters; it may have at most 4000");
     assert_eq!(eval(&mut page, "document.getElementById('live_instructions').getAttribute('aria-invalid')"), "true");
-    assert!(eval(&mut page, "document.getElementById('session_idle_seconds-error').textContent").as_str().unwrap().contains("3600"));
+    assert_eq!(eval(&mut page, "document.getElementById('session_idle_seconds-error').textContent"), "");
     assert_eq!(eval(&mut page, "document.getElementById('voice_name-error').textContent"), "", "only the wrong fields");
     assert_eq!(eval(&mut page, "document.activeElement.id"), "live_instructions", "the first wrong field has the focus");
     keeps_to_the_type_scale(&mut page, "the settings, with errors");
@@ -248,7 +369,8 @@ fn the_settings_window_shows_refuses_and_saves_the_droids_settings() {
 
     // Put right, the settings are saved in the droid's instance.
     set(&mut page, "live_instructions", &json!("You are a pirate.\nSay ahoy."));
-    set(&mut page, "session_idle_seconds", &json!("60"));
+    // Typed and saved without leaving the field, it is put in range on Save.
+    type_in(&mut page, "session_idle_seconds", "99999");
     set(&mut page, "codex_instructions", &json!("Never shut down the computer."));
     set(&mut page, "codex_reasoning_effort", &json!("high"));
     set(&mut page, "camera", &json!(true));
@@ -264,12 +386,15 @@ fn the_settings_window_shows_refuses_and_saves_the_droids_settings() {
     assert_eq!(config["voice_name"], "juniper");
     assert_eq!(config["camera"], true);
     assert_eq!(config["sounds"], false);
-    assert_eq!(config["session_idle_seconds"], 60);
+    assert_eq!(config["session_idle_seconds"], 3600);
+    assert_eq!(eval(&mut page, "document.getElementById('session_idle_seconds').value"), "3600");
     assert_eq!(config["model"], "gpt-test", "the unchanged settings are kept");
     assert_eq!(config["avatar"], "none");
 
-    // Reset to default, and the model back to Codex's: they are unset.
+    // Reset to default, the model back to Codex's and the quiet time
+    // emptied: they are unset, and the quiet time shows its default.
     eval(&mut page, "document.querySelector('[data-reset=live_instructions]').click()");
+    type_in(&mut page, "session_idle_seconds", "");
     set(&mut page, "model", &json!(""));
     eval(&mut page, "document.getElementById('save').click()");
     until(
@@ -278,23 +403,30 @@ fn the_settings_window_shows_refuses_and_saves_the_droids_settings() {
         Duration::from_secs(30),
     );
     let config = first_run::droid_config(&th.home).unwrap();
-    assert!(config.get("live_instructions").is_none() && config.get("model").is_none(), "{config:?}");
+    assert!(
+        config.get("live_instructions").is_none() && config.get("model").is_none() && config.get("session_idle_seconds").is_none(),
+        "{config:?}"
+    );
+    assert_eq!(eval(&mut page, "document.getElementById('session_idle_seconds').value"), "30");
     assert_eq!(config["codex_instructions"], "Never shut down the computer.");
 
-    // Choose agent… opens the agents picker; Cancel closes the window. The
-    // page posts each on its own request, so either may reach the tray first.
+    // Each prompting guide opens in the browser (the tray opens it), not
+    // in the window. The page posts each command on its own request, so
+    // they may reach the tray in any order.
+    let guides = eval(&mut page, "[...document.querySelectorAll('a.guide')].map((a) => [a.id, a.getAttribute('href')])");
+    assert_eq!(guides, json!([["live-guide", settings::VOICE_PROMPTING_GUIDE], ["codex-guide", settings::CODEX_PROMPTING_GUIDE]]));
+    eval(&mut page, "document.getElementById('live-guide').click()");
+    eval(&mut page, "document.getElementById('codex-guide').click()");
+    until_command(&tray, &SettingsCommand::OpenUrl(settings::VOICE_PROMPTING_GUIDE));
+    until_command(&tray, &SettingsCommand::OpenUrl(settings::CODEX_PROMPTING_GUIDE));
+    assert!(eval(&mut page, "location.pathname").as_str().unwrap().ends_with("/settings.html"), "the window stayed");
+
+    // The Character row's button opens the agents picker; Cancel closes
+    // the window.
     eval(&mut page, "document.getElementById('choose-agent').click()");
     eval(&mut page, "document.getElementById('cancel').click()");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let commands = tray.commands.lock().unwrap();
-        if commands.contains(&SettingsCommand::ChooseAgent) && commands.contains(&SettingsCommand::Close) {
-            break;
-        }
-        assert!(Instant::now() < deadline, "{commands:?}");
-        drop(commands);
-        std::thread::sleep(POLL);
-    }
+    until_command(&tray, &SettingsCommand::ChooseAgent);
+    until_command(&tray, &SettingsCommand::Close);
 
     drop(page);
     drop(browser);

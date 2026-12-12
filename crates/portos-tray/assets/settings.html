@@ -17,54 +17,101 @@
     color: var(--color-foreground);
     display: flex;
     flex-direction: column;
+    /* The content is at most this wide, centred, however wide the window
+       (maximized too); the scroll bar and the footer's line stay at the
+       window's edges. */
+    --content: 640px;
+    --gutter: max(var(--space-6), calc((100% - var(--content)) / 2));
   }
-  header { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-6) var(--space-6) var(--space-4); }
+  header { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-6) var(--gutter) var(--space-4); }
   .mark { width: 40px; height: 40px; flex: none; }
   /* Type: the levels of type.css (display, title, heading, body, label, caption). */
   h1 { font: var(--type-title); letter-spacing: var(--type-title-tracking); margin: 0; }
-  .sub { color: var(--color-muted-foreground); margin: 0; }
-  main { flex: 1; min-height: 0; overflow-y: auto; padding: 0 var(--space-6) var(--space-4); display: flex; flex-direction: column; gap: var(--space-4); }
-  section {
-    display: flex; flex-direction: column; gap: var(--space-3);
-    background: var(--color-card); border: 1px solid var(--color-border);
-    border-radius: var(--radius-2xl); padding: var(--space-5) var(--space-6);
+  main {
+    flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden;
+    padding: 0 var(--gutter) var(--space-4); display: flex; flex-direction: column; gap: var(--space-4);
   }
-  h2 { font: var(--type-heading); margin: 0; }
-  .field { display: flex; flex-direction: column; gap: var(--space-1); }
-  .field > label, .label { font: var(--type-label); }
-  .row { display: flex; gap: var(--space-2); align-items: center; flex-wrap: wrap; }
-  .row .grow { flex: 1; min-width: 0; }
-  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-3); }
-  .note { color: var(--color-muted-foreground); font: var(--type-caption); margin: 0; }
-  .note code, details code { font-family: var(--font-mono); font-size: var(--type-caption-size); }
+  section {
+    display: flex; flex-direction: column;
+    background: var(--color-card); border: 1px solid var(--color-border);
+    border-radius: var(--radius-2xl); padding: var(--space-4) var(--space-6);
+  }
+  h2 { font: var(--type-heading); margin: 0 0 var(--space-1); }
+
+  /* A setting: its name on the left, its control on the right, every row
+     the same height. */
+  .setting { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); height: 48px; }
+  .name { display: flex; align-items: center; gap: var(--space-1); min-width: 0; }
+  .control { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-2); flex: 0 1 auto; min-width: 0; }
+  /* A field with room for text: its name (and guide) above it. */
+  .block { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-2) 0 var(--space-3); }
+  .block-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); }
+
   textarea, select, input[type="number"] {
     font: inherit; color: var(--color-foreground); background: var(--color-background);
     border: 1px solid var(--color-input); border-radius: var(--radius); padding: var(--space-2) var(--space-3);
   }
   textarea { width: 100%; resize: vertical; min-height: 96px; }
-  select { width: 100%; }
-  input[type="number"] { width: 110px; }
-  textarea:focus-visible, select:focus-visible, input[type="number"]:focus-visible, button:focus-visible,
+  /* A select with its own caret, as far in from the right as the text is
+     from the left. */
+  .select { position: relative; display: block; flex: 0 1 256px; width: 256px; min-width: 120px; }
+  .select select { appearance: none; width: 100%; height: 36px; padding: 0 var(--space-10) 0 var(--space-3); text-overflow: ellipsis; cursor: pointer; }
+  .select select:disabled { opacity: var(--portos-action-disabled-opacity, 0.5); cursor: default; }
+  .select::after {
+    content: ""; position: absolute; right: var(--space-4); top: 50%; width: 7px; height: 7px; pointer-events: none;
+    border-right: 2px solid var(--color-muted-foreground); border-bottom: 2px solid var(--color-muted-foreground);
+    transform: translateY(-70%) rotate(45deg);
+  }
+  /* The quiet time: − [n] +. */
+  .stepper { display: flex; align-items: center; width: 128px; height: 36px; border: 1px solid var(--color-input); border-radius: var(--radius); background: var(--color-background); }
+  .stepper input[type="number"] {
+    width: 0; flex: 1; height: 100%; border: none; border-radius: 0; padding: 0; text-align: center;
+    font-variant-numeric: tabular-nums; appearance: textfield; -moz-appearance: textfield; background: none;
+  }
+  .stepper input::-webkit-inner-spin-button, .stepper input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+  .stepper button { width: 36px; height: 100%; padding: 0; border: none; border-radius: var(--radius); background: none; display: grid; place-items: center; }
+  .stepper button:hover { background: var(--color-muted); }
+
+  textarea:focus-visible, select:focus-visible, input[type="number"]:focus-visible, button:focus-visible, a:focus-visible,
   summary:focus-visible, input:focus-visible + .track {
     outline: 2px solid var(--portos-brand-gold); outline-offset: 2px;
   }
-  [aria-invalid="true"] { border-color: var(--color-destructive); }
+  [aria-invalid="true"], .stepper:has([aria-invalid="true"]) { border-color: var(--color-destructive); }
   .meta { display: flex; justify-content: space-between; align-items: center; gap: var(--space-2); }
   .count { color: var(--color-muted-foreground); font: var(--type-caption); font-variant-numeric: tabular-nums; }
   .count.over { color: var(--color-destructive); font-weight: var(--type-label-weight); }
   button {
-    font: var(--type-label); cursor: pointer; border-radius: var(--radius-pill);
-    padding: var(--space-2) var(--space-4); border: 1px solid var(--color-border);
-    background: var(--color-background); color: var(--color-foreground);
+    font: var(--type-label); color: var(--color-foreground); cursor: pointer; border-radius: var(--radius-pill);
+    padding: var(--space-2) var(--space-4); border: 1px solid var(--color-border); background: var(--color-background);
   }
   button:disabled { opacity: var(--portos-action-disabled-opacity, 0.5); cursor: default; }
   button.primary { background: var(--color-primary); color: var(--color-primary-foreground); border-color: var(--color-primary); }
   button.link { border: none; padding: 0; background: none; color: var(--color-muted-foreground); font: var(--type-caption); text-decoration: underline; }
-  button.play { width: 36px; height: 36px; padding: 0; flex: none; display: grid; place-items: center; font-size: 12px; }
-  .character { display: flex; align-items: center; gap: var(--space-3); }
-  .character .who { flex: 1; }
-  .character strong { font: var(--type-heading); }
-  .toggle { position: relative; display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); cursor: pointer; }
+  /* A round button with an icon (Choose agent…, ▶). */
+  button.icon { width: 36px; height: 36px; padding: 0; flex: none; display: grid; place-items: center; }
+  svg.glyph { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  #character-name { font: var(--type-label); }
+
+  /* ⓘ: what a setting is, shown on hover and keyboard focus. */
+  .about { position: relative; display: inline-flex; }
+  button.info {
+    width: 24px; height: 24px; padding: 0; border: none; background: none; display: grid; place-items: center;
+    color: var(--color-muted-foreground); border-radius: var(--radius-pill);
+  }
+  button.info:hover { color: var(--color-foreground); }
+  .tip {
+    display: none; position: absolute; z-index: 10; top: calc(100% + var(--space-1)); left: 0;
+    width: max-content; max-width: 280px; padding: var(--space-2) var(--space-3);
+    font: var(--type-caption); color: var(--color-popover-foreground); background: var(--color-popover);
+    border: 1px solid var(--color-border); border-radius: var(--radius); box-shadow: var(--shadow-floating);
+  }
+  .about:not(.dismissed):hover .tip, .about.focused:not(.dismissed) .tip { display: block; }
+
+  a.guide { display: inline-flex; align-items: center; gap: var(--space-1); font: var(--type-caption); color: var(--color-link); text-decoration: none; border-radius: var(--radius-sm); }
+  a.guide:hover { color: var(--color-link-hover); text-decoration: underline; }
+  a.guide svg.glyph { width: 12px; height: 12px; }
+
+  .toggle { position: relative; cursor: pointer; }
   .toggle input { position: absolute; opacity: 0; }
   .track {
     flex: none; width: 40px; height: 24px; border-radius: var(--radius-pill); background: var(--color-muted);
@@ -76,124 +123,155 @@
   }
   input:checked + .track { background: var(--portos-brand-gold); }
   input:checked + .track::after { transform: translateX(16px); background: var(--portos-brand-ink); }
-  details { border-top: 1px solid var(--color-border); padding-top: var(--space-2); }
-  summary { cursor: pointer; font: var(--type-label); }
+
+  /* What Codex is told already: a row that opens. */
+  summary.setting { cursor: pointer; list-style: none; }
+  summary.setting::-webkit-details-marker { display: none; }
+  summary .chevron { transition: transform 0.15s; color: var(--color-muted-foreground); margin-right: var(--space-3); }
+  details[open] summary .chevron { transform: rotate(180deg); }
   pre {
-    margin: var(--space-2) 0 0; max-height: 220px; overflow: auto; white-space: pre-wrap; user-select: text;
+    margin: 0 0 var(--space-3); max-height: 220px; overflow: auto; white-space: pre-wrap; user-select: text;
     font: var(--type-caption); font-family: var(--font-mono); background: var(--color-code-panel); color: var(--color-code-panel-foreground);
     border: 1px solid var(--color-code-panel-line); border-radius: var(--radius); padding: var(--space-3);
   }
-  .error { color: var(--color-destructive); font: var(--type-caption); margin: 0; }
+  .error { color: var(--color-destructive); font: var(--type-caption); margin: 0 0 var(--space-2); }
   .error:empty { display: none; }
   footer {
-    display: flex; align-items: center; gap: var(--space-2); padding: var(--space-4) var(--space-6);
+    display: flex; align-items: center; gap: var(--space-2); padding: var(--space-4) var(--gutter);
     border-top: 1px solid var(--color-border); background: var(--color-background);
   }
   footer .status { flex: 1; margin: 0; font: var(--type-caption); color: var(--color-muted-foreground); }
   footer .status.ok { color: var(--color-success); font-weight: var(--type-label-weight); }
   footer .status.bad { color: var(--color-destructive); }
   [hidden] { display: none !important; }
-  @media (prefers-reduced-motion: reduce) { .track, .track::after { transition: none; } }
+  @media (prefers-reduced-motion: reduce) { .track, .track::after, summary .chevron { transition: none; } }
 </style>
 </head>
 <body>
 <header>
   <img class="mark" src="portos.svg" alt="">
-  <div>
-    <h1>Droid settings</h1>
-    <p class="sub">How your droid looks, talks and thinks.</p>
-  </div>
+  <h1>Droid settings</h1>
 </header>
 
 <main id="form" aria-busy="true">
   <section aria-labelledby="h-character">
     <h2 id="h-character">Character &amp; voice</h2>
-    <div class="character">
-      <div class="who">
-        <span class="note">Character</span><br>
-        <strong id="character-name">…</strong>
+    <div class="setting">
+      <span class="name" id="character-label">Character</span>
+      <div class="control">
+        <span id="character-name">…</span>
+        <button class="icon" id="choose-agent" aria-label="Choose agent…" title="Choose agent…">
+          <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 3l4 4-4 4M20 7H8M8 21l-4-4 4-4M4 17h12"/></svg>
+        </button>
       </div>
-      <button id="choose-agent">Choose agent…</button>
     </div>
-    <div class="field">
-      <label for="voice_name">Voice</label>
-      <div class="row">
-        <select id="voice_name" class="grow" aria-describedby="voice-note voice_name-error"></select>
-        <button class="play" id="voice-play" aria-label="Play a sample of this voice" title="Play a sample">&#9654;</button>
+    <div class="setting">
+      <span class="name">
+        <label for="voice_name">Voice</label>
+        <span class="about">
+          <button type="button" class="info" aria-label="About Voice" aria-describedby="voice-note"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg></button>
+          <span class="tip" role="tooltip" id="voice-note"></span>
+        </span>
+      </span>
+      <div class="control">
+        <span class="select"><select id="voice_name" aria-describedby="voice_name-error"></select></span>
+        <button class="icon" id="voice-play" aria-label="Play a sample of this voice" title="Play a sample">
+          <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5l11 7-11 7z" fill="currentColor"/></svg>
+        </button>
       </div>
-      <p class="note" id="voice-note"></p>
-      <p class="error" id="voice_name-error" role="alert"></p>
     </div>
+    <p class="error" id="voice_name-error" role="alert"></p>
     <audio id="player" preload="none"></audio>
-  </section>
-
-  <section aria-labelledby="h-live">
-    <h2 id="h-live">Live voice</h2>
-    <div class="field">
-      <label for="live_instructions">Persona and instructions for the voice</label>
-      <textarea id="live_instructions" rows="5" spellcheck="true" aria-describedby="live-note live_instructions-count live_instructions-error"
+    <div class="block">
+      <div class="block-head">
+        <span class="name">
+          <label for="live_instructions">Voice agent instructions</label>
+          <span class="about">
+            <button type="button" class="info" aria-label="About Voice agent instructions" aria-describedby="live-note"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg></button>
+            <span class="tip" role="tooltip" id="live-note">The live voice hears these first, when each call starts. Port OS's own rules for gestures and the camera still follow them.</span>
+          </span>
+        </span>
+        <a class="guide" id="live-guide" href="https://developers.openai.com/cookbook/examples/realtime_prompting_guide">Prompting guide <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17L17 7M8 7h9v9"/></svg></a>
+      </div>
+      <textarea id="live_instructions" rows="5" spellcheck="true" aria-describedby="live_instructions-count live_instructions-error"
         placeholder="You are Claudia, a cheerful assistant who lives on my desk. Keep answers short and warm, call me Sam, and say &quot;on it&quot; when you start a task."></textarea>
       <div class="meta">
         <span class="count" id="live_instructions-count"></span>
         <button class="link" data-reset="live_instructions">Reset to default</button>
       </div>
-      <p class="note" id="live-note">GPT-Live hears these first, when each call starts. Port OS's own rules for gestures and the camera still follow them.</p>
       <p class="error" id="live_instructions-error" role="alert"></p>
     </div>
   </section>
 
   <section aria-labelledby="h-codex">
-    <h2 id="h-codex">Codex subagent</h2>
-    <div class="field">
-      <label for="codex_instructions">More instructions for Codex</label>
-      <textarea id="codex_instructions" rows="5" spellcheck="true" aria-describedby="codex-note codex_instructions-count codex_instructions-error"
+    <h2 id="h-codex">Delegate agent</h2>
+    <div class="block">
+      <div class="block-head">
+        <span class="name">
+          <label for="codex_instructions">Delegate agent instructions</label>
+          <span class="about">
+            <button type="button" class="info" aria-label="About Delegate agent instructions" aria-describedby="codex-note"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg></button>
+            <span class="tip" role="tooltip" id="codex-note">The droid hands its tasks to Codex. These are added at the end of what Codex is told when the droid starts.</span>
+          </span>
+        </span>
+        <a class="guide" id="codex-guide" href="https://developers.openai.com/cookbook/examples/gpt-5/codex_prompting_guide">Prompting guide <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17L17 7M8 7h9v9"/></svg></a>
+      </div>
+      <textarea id="codex_instructions" rows="5" spellcheck="true" aria-describedby="codex_instructions-count codex_instructions-error"
         placeholder="My projects are in ~/code. Use Claude for code reviews. Never shut down the computer."></textarea>
       <div class="meta">
         <span class="count" id="codex_instructions-count"></span>
         <button class="link" data-reset="codex_instructions">Reset to default</button>
       </div>
-      <p class="note" id="codex-note">Added at the end of what Codex is told when the droid starts.</p>
       <p class="error" id="codex_instructions-error" role="alert"></p>
     </div>
-    <div class="pair">
-      <div class="field">
+    <div class="setting">
+      <span class="name">
         <label for="model">Model</label>
-        <select id="model" aria-describedby="model-note model-error"></select>
-        <p class="error" id="model-error" role="alert"></p>
-      </div>
-      <div class="field">
-        <label for="codex_reasoning_effort">Reasoning effort</label>
-        <select id="codex_reasoning_effort" aria-describedby="codex_reasoning_effort-error"></select>
-        <p class="error" id="codex_reasoning_effort-error" role="alert"></p>
-      </div>
+        <span class="about">
+          <button type="button" class="info" aria-label="About Model" aria-describedby="model-note"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg></button>
+          <span class="tip" role="tooltip" id="model-note"></span>
+        </span>
+      </span>
+      <div class="control"><span class="select"><select id="model" aria-describedby="model-error"></select></span></div>
     </div>
-    <p class="note" id="model-note"></p>
+    <p class="error" id="model-error" role="alert"></p>
+    <div class="setting">
+      <label class="name" for="codex_reasoning_effort">Reasoning effort</label>
+      <div class="control"><span class="select"><select id="codex_reasoning_effort" aria-describedby="codex_reasoning_effort-error"></select></span></div>
+    </div>
+    <p class="error" id="codex_reasoning_effort-error" role="alert"></p>
     <details id="base">
-      <summary>What Codex is told already</summary>
+      <summary class="setting">
+        <span class="name">What Codex is told already</span>
+        <svg class="glyph chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+      </summary>
       <pre id="codex-base" tabindex="0" aria-label="What Codex is told already"></pre>
     </details>
   </section>
 
   <section aria-labelledby="h-behaviour">
     <h2 id="h-behaviour">Behaviour</h2>
-    <label class="toggle">
-      <span>Let the droid see through your camera during calls</span>
+    <label class="setting toggle">
+      <span class="name">Let the droid see through your camera during calls</span>
       <input type="checkbox" id="camera" role="switch" aria-describedby="camera-error">
       <span class="track" aria-hidden="true"></span>
     </label>
     <p class="error" id="camera-error" role="alert"></p>
-    <label class="toggle">
-      <span>Play a sound when a call starts, connects and ends</span>
+    <label class="setting toggle">
+      <span class="name">Play a sound when a call starts, connects and ends</span>
       <input type="checkbox" id="sounds" role="switch" aria-describedby="sounds-error">
       <span class="track" aria-hidden="true"></span>
     </label>
     <p class="error" id="sounds-error" role="alert"></p>
-    <div class="field">
-      <label for="session_idle_seconds">End a conversation after this many seconds of quiet</label>
-      <input type="number" id="session_idle_seconds" inputmode="numeric" step="1" aria-describedby="idle-note session_idle_seconds-error">
-      <p class="note" id="idle-note"></p>
-      <p class="error" id="session_idle_seconds-error" role="alert"></p>
+    <div class="setting">
+      <label class="name" for="session_idle_seconds">End a conversation after this many seconds of quiet</label>
+      <div class="stepper">
+        <button type="button" data-step="-5" aria-label="5 seconds less"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
+        <input type="number" id="session_idle_seconds" inputmode="numeric" step="1" aria-describedby="session_idle_seconds-error">
+        <button type="button" data-step="5" aria-label="5 seconds more"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+      </div>
     </div>
+    <p class="error" id="session_idle_seconds-error" role="alert"></p>
   </section>
 </main>
 
