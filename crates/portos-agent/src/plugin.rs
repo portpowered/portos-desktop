@@ -235,6 +235,7 @@ impl Droid {
             avatar,
             brain: None,
             login: None,
+            failure: None,
             signed_in_early: false,
             call_up: false,
             calls_pending: 0,
@@ -340,6 +341,9 @@ struct Actor {
     brain: Option<Arc<CodexBrain>>,
     frame: Frame,
     login: Option<Login>,
+    /// The code of the last failure ([`Actor::fail`]), for the page while
+    /// the droid is in the "error" state.
+    failure: Option<String>,
     /// Codex reported the sign-in complete before the droid had its
     /// device code (a fast sign-in races `account/login/start`'s reply).
     signed_in_early: bool,
@@ -388,6 +392,14 @@ impl Drop for AbortOnDrop {
 /// Why a click waiting for Codex to start is refused, once it has waited
 /// [`Deadlines::starting_click`].
 const STILL_STARTING: &str = "Codex is still starting";
+/// Codex stopped ([`BrainEvent::Exited`]): the page's code for it.
+const CODEX_EXITED: &str = "CODEX_EXITED";
+
+/// An error's code for the page: its `data.reason`, else its `data.type`.
+fn code(e: &RpcError) -> Option<String> {
+    let reason = e.data.as_ref().and_then(|d| d.get("reason")).and_then(Value::as_str);
+    reason.or_else(|| e.kind()).map(str::to_owned)
+}
 
 impl Actor {
     async fn run(
@@ -680,7 +692,7 @@ impl Actor {
                 self.brain = None;
                 self.call_up = false;
                 self.problems.push(format!("Codex stopped: {why}"));
-                self.handle(Event::Failed("Codex stopped".into()));
+                self.fail(Some(CODEX_EXITED.to_owned()), "Codex stopped".into());
             }
         }
     }
@@ -709,7 +721,7 @@ impl Actor {
             Done::Brain(Err(e)) => {
                 self.starting = None;
                 self.problems.push(e.message.clone());
-                self.handle(Event::Failed(format!("Codex is not available: {}", e.message)));
+                self.fail(code(&e), format!("Codex is not available: {}", e.message));
             }
             Done::Signed(Ok(None)) => {
                 self.signed_in_early = false;
@@ -726,7 +738,7 @@ impl Actor {
             }
             Done::Signed(Err(e)) => {
                 self.problems.push(e.message.clone());
-                self.handle(Event::Failed(format!("Codex sign-in failed: {}", e.message)));
+                self.fail(code(&e), format!("Codex sign-in failed: {}", e.message));
             }
             Done::Turn { session, result } => {
                 if self.machine.session() != Some(session.as_str()) {
@@ -748,7 +760,7 @@ impl Actor {
                     Err(e) if e.data.as_ref().and_then(|d| d.get("reason")).and_then(Value::as_str) == Some(TURN_CANCELLED) => {
                         self.handle(Event::EndSession(session));
                     }
-                    Err(e) => self.handle(Event::Failed(e.message)),
+                    Err(e) => self.fail(code(&e), e.message.clone()),
                 }
             }
         }
@@ -826,6 +838,13 @@ impl Actor {
         })
     }
 
+    /// The droid failed: the "error" state, with the caption `message` and
+    /// the page's `reason` (`code`).
+    fn fail(&mut self, code: Option<String>, message: String) {
+        self.failure = code;
+        self.handle(Event::Failed(message));
+    }
+
     /// Handles an event nobody waits on: a refusal is not an error here.
     fn handle(&mut self, event: Event) {
         if let Ok(effects) = self.machine.handle(event, Instant::now()) {
@@ -886,6 +905,7 @@ impl Actor {
         let state = self.machine.state();
         self.frame.state = state.as_str().to_owned();
         self.frame.session = self.machine.session().map(str::to_owned);
+        self.frame.reason = if matches!(state, State::Error(_)) { self.failure.clone() } else { None };
         self.frame.login = self.login.clone();
         self.frame.voice = self.settings.voice != Voice::Off && self.brain.is_some();
         self.frame.camera = self.settings.sees();

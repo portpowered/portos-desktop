@@ -45,7 +45,8 @@ pub fn mark_done(home: &Home) -> std::io::Result<()> {
 
 /// The Codex step from `portos agent doctor` and the droid's frame:
 /// `{state, message, login}`, where `state` is `missing`, `starting`,
-/// `signing-in`, `signed-in` or `error`.
+/// `signing-in`, `signed-in` or `error`; an error has the droid's `reason`
+/// too (its code, or `null`).
 #[must_use]
 pub fn codex_step(doctor: &Value, frame: Option<&Value>) -> Value {
     let advice = doctor["advice"].as_str().unwrap_or("Install Codex: npm install -g @openai/codex");
@@ -65,7 +66,8 @@ pub fn codex_step(doctor: &Value, frame: Option<&Value>) -> Value {
         }),
         (Some("setup"), None) => json!({"state": "starting", "message": format!("Codex {version}. Signing in..."), "login": null}),
         (Some("error"), None) => {
-            json!({"state": "error", "message": frame["caption"].as_str().unwrap_or("The droid cannot start Codex."), "login": null})
+            let message = frame["caption"].as_str().unwrap_or("The droid cannot start Codex.");
+            json!({"state": "error", "reason": frame["reason"], "message": message, "login": null})
         }
         _ => json!({"state": "signed-in", "message": format!("Codex {version}, signed in."), "login": null}),
     }
@@ -215,6 +217,9 @@ mod tests {
         assert_eq!(codex_step(&found, Some(&json!({"state": "idle", "login": null})))["state"], "signed-in");
         let error = json!({"state": "error", "caption": "Codex exited"});
         assert_eq!(codex_step(&found, Some(&error))["message"], "Codex exited");
+        assert_eq!(codex_step(&found, Some(&error))["reason"], Value::Null, "no code: the page's generic card");
+        let error = json!({"state": "error", "reason": "CODEX_EXITED", "caption": "Codex stopped"});
+        assert_eq!(codex_step(&found, Some(&error))["reason"], "CODEX_EXITED");
     }
 
     struct Recorder(RefCell<Vec<Vec<String>>>, i32);

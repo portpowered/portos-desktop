@@ -381,8 +381,8 @@ fn the_carousel_lists_the_agents_plays_a_sample_and_chooses_one() {
     let chosen = "document.getElementById('agents-live').textContent === 'Shibu is your agent now.'";
     let deadline = Instant::now() + Duration::from_secs(60);
     while page.eval(chosen).unwrap_or(Value::Null) != Value::Bool(true) {
-        let error = text(&mut page, "document.getElementById('agents-error').textContent");
-        assert_eq!(error, "", "choosing Shibu failed");
+        let error = browser::error_card(&mut page, "#agents-error");
+        assert_eq!(error["hidden"], true, "choosing Shibu failed: {error}");
         assert!(Instant::now() < deadline, "Shibu was never chosen");
         std::thread::sleep(POLL);
     }
@@ -439,16 +439,52 @@ fn the_boot_screen_says_why_port_os_did_not_start_and_retries() {
     let mut page = browser.page();
     page.open_with(IPC, &format!("http://127.0.0.1:{}/setup.html?view=boot", server.port)).unwrap();
 
-    // The first step failed, plainly, with its code and a retry.
+    // The first step failed, plainly: the error card, with a title, the
+    // code, what happened and what to do in plain words, the start's own
+    // words under Details, and Try again at the bottom right.
     until(&mut page, "!document.getElementById('boot-error').hidden", Duration::from_secs(30));
     assert_eq!(text(&mut page, "document.getElementById('h-boot').textContent"), "Port OS did not start");
-    assert_eq!(text(&mut page, "document.getElementById('boot-reason').textContent"), "PORTOS_FAILED");
-    let message = text(&mut page, "document.getElementById('boot-message').textContent");
-    assert!(message.as_str().unwrap().contains("cannot run"), "{message}");
+    let card = browser::error_card(&mut page, "#boot-error");
+    assert_eq!(card["role"], "alert", "{card}");
+    assert_eq!(card["heading"], "H3", "{card}");
+    assert_eq!(card["title"], "Couldn't start Port OS", "{card}");
+    assert_eq!(card["code_line"], "Code: PORTOS_FAILED", "{card}");
+    assert_eq!(card["what"], "Port OS couldn't run its own program (portos).", "{card}");
+    assert_eq!(card["fix"], "Try again. If it keeps failing, run portos doctor to see what's wrong.", "{card}");
+    assert!(card["detail"].as_str().unwrap().contains("cannot run"), "{card}");
+    assert_eq!(card["actions"], json!(["Try again"]), "{card}");
+    assert_eq!((&card["last"], &card["right_gap"]), (&json!(true), &json!(0)), "Try again, at the bottom right: {card}");
+    assert_eq!(text(&mut page, "document.querySelector('#boot-error details').open"), false, "Details, closed");
     let steps = text(&mut page, "[...document.querySelectorAll('#boot-steps li')].map((li) => li.className)");
     assert_eq!(steps, json!(["failed", "", ""]));
-    assert_eq!(text(&mut page, "document.getElementById('boot-error').getAttribute('role')"), "alert");
     keeps_to_the_type_scale(&mut page, "the boot screen, failed");
+    // Try again is a button the keyboard reaches.
+    text(&mut page, "document.getElementById('boot-retry').focus()");
+    assert_eq!(text(&mut page, "document.activeElement.id"), "boot-retry");
+
+    // The droid's plugin missing from the installation: what that means and
+    // what to do, not the command's words (those are under Details).
+    let missing = "`portos agent setup` failed: the agent plugin is not bundled with this portos; pass --from <plugin dir>";
+    let failed = json!({"boot": {"stage": "failed", "reason": "DROID_SETUP_FAILED", "message": missing}});
+    text(&mut page, &format!("window.portosSetup({failed})"));
+    let card = browser::error_card(&mut page, "#boot-error");
+    assert_eq!(card["title"], "Couldn't set up the droid", "{card}");
+    assert_eq!(card["code"], "DROID_SETUP_FAILED", "{card}");
+    assert_eq!(card["what"], "Port OS couldn't find the droid's plugin that comes with it.", "{card}");
+    assert_eq!(card["fix"], "Reinstall Port OS, then try again.", "{card}");
+    assert_eq!(card["detail"], missing, "{card}");
+    assert_eq!(card["right_gap"], 0, "{card}");
+    keeps_to_the_type_scale(&mut page, "the boot screen, the droid not set up");
+    // A code the page does not know: Error, the code, and the generic advice.
+    let odd = json!({"boot": {"stage": "failed", "reason": "SOMETHING_NEW", "message": "a new kind of failure"}});
+    text(&mut page, &format!("window.portosSetup({odd})"));
+    let card = browser::error_card(&mut page, "#boot-error");
+    assert_eq!(card["title"], "Error", "{card}");
+    assert_eq!(card["code"], "SOMETHING_NEW", "{card}");
+    assert_eq!(card["what"], "Something went wrong.", "{card}");
+    assert_eq!(card["fix"], "Try again; if it keeps failing, run portos doctor or check logs\\daemon.log in the Port OS home.", "{card}");
+    assert_eq!(card["detail"], "a new kind of failure", "{card}");
+    keeps_to_the_type_scale(&mut page, "the boot screen, an unknown code");
 
     // Try again: the page goes back to the first step and asks the tray.
     text(&mut page, "document.getElementById('boot-retry').click()");
@@ -501,6 +537,7 @@ fn buttons(page: &mut Cdp, id: &str) -> Value {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // one story, read top to bottom
 fn the_setup_steps_after_the_agent_are_a_line_each() {
     let Some(exe) = browser::find_or_skip("the_setup_steps_after_the_agent_are_a_line_each") else { return };
     let th = TestHome::new();
@@ -566,9 +603,31 @@ fn the_setup_steps_after_the_agent_are_a_line_each() {
     let fix = shown(&mut page, "view-codex");
     assert!(fix.as_array().unwrap().contains(&json!("Install Codex: npm install -g @openai/codex")), "{fix}");
     assert!(buttons(&mut page, "view-codex").as_array().unwrap().contains(&json!("Check again")));
+    // The droid cannot run Codex: the error card, with Try again (Check
+    // again) and Open the droid, and no status line or other buttons.
+    let error = json!({"state": "error", "reason": "CODEX_EXITED", "caption": "Codex stopped"});
+    let failed = first_run::codex_step(&doctor, Some(&error));
+    text(&mut page, &format!("window.portosSetup({})", json!({"codex": failed})));
+    let card = browser::error_card(&mut page, "#codex-error");
+    assert_eq!(card["title"], "Codex stopped", "{card}");
+    assert_eq!(card["code"], "CODEX_EXITED", "{card}");
+    assert_eq!(card["what"], "Codex, which the droid thinks with, stopped running.", "{card}");
+    assert_eq!(card["detail"], "Codex stopped", "{card}");
+    assert_eq!(card["actions"], json!(["Open the droid", "Try again"]), "{card}");
+    assert_eq!(card["right_gap"], 0, "{card}");
+    assert_eq!(buttons(&mut page, "view-codex"), json!(["Open the droid", "Try again"]));
+    keeps_to_the_type_scale(&mut page, "the Codex step, failed");
+    let before = tray.commands.lock().unwrap().len();
+    text(&mut page, "document.getElementById('codex-retry').click()");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while tray.commands.lock().unwrap().len() == before {
+        assert!(Instant::now() < deadline, "Try again did not ask the tray");
+        std::thread::sleep(POLL);
+    }
     // Signed in again, it is one line again.
     text(&mut page, &format!("window.portosSetup({})", json!({"codex": signed_in})));
     assert_eq!(shown(&mut page, "view-codex"), json!(["You've already logged in! Using Codex."]));
+    assert_eq!(browser::error_card(&mut page, "#codex-error")["hidden"], true);
 
     // The camera: one switch, "Grant permissions to camera", by that name.
     text(&mut page, "document.getElementById('next').click()");

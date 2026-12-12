@@ -322,6 +322,7 @@
 
   async function wake() {
     clearHold();
+    clearProblem();
     refused = null;
     hungUp = null;
     stopHangUpPending();
@@ -330,19 +331,23 @@
     if (!current) connecting = setTimeout(() => ((connecting = 0), renderStatus()), CONNECT_WAIT_MS);
     renderStatus();
     maybeCall();
+    // Why the click was not taken: the worker's words (a 409: the droid is
+    // not ready; errors.js tells its cases apart), or that the droid did not
+    // answer.
     let why = null;
+    let code;
     try {
       const res = await fetch(url("/v1/wake"), { method: "POST", body: "", cache: "no-store" });
-      if (res.status === 409) why = (await res.text()) || "The droid can't talk now";
-      else if (!res.ok) why = "Couldn't reach the droid";
-    } catch {
-      why = "Couldn't reach the droid";
+      if (res.status === 409) [why, code] = [(await res.text()) || "The droid can't talk now", "AGENT_NOT_READY"];
+      else if (!res.ok) [why, code] = [`the droid's page server answered ${res.status}`, "DROID_UNREACHABLE"];
+    } catch (err) {
+      [why, code] = [`the droid didn't answer: ${err && err.message ? err.message : err}`, "DROID_UNREACHABLE"];
     }
     if (why) {
       console.warn("droid: wake refused:", why);
       stopConnecting();
       stopHangUpPending();
-      fail(why, current);
+      fail(why, current, code);
     }
   }
 
@@ -374,20 +379,19 @@
 
   // The pill under the window strip says where the call is: connecting from
   // the click until the call is up, then listening, thinking or speaking;
-  // briefly that the call ended, or why it failed. Idle, it is hidden: the
-  // droid looks asleep and the call button says Talk.
+  // briefly that the call ended. Idle, it is hidden: the droid looks asleep
+  // and the call button says Talk. Why a call failed is the error card's.
   const status = document.getElementById("status");
   const CONNECT_WAIT_MS = 10000; // a click with no session after this is over
   // Codex answers a call in a second or two; one that has not after this is
   // slow (busy, or being restarted by the worker), and the pill says so.
   const SLOW_CALL_MS = 5000;
   const ENDED_MS = 2500;
-  const FAILED_MS = 8000;
   let current = null; // the worker's session, from its last frame
   let voiceOn = false; // the worker makes a call for each session
   let starting = false; // Codex is starting: a click waits for it
   let connecting = 0; // a click is waiting for its session (a timer)
-  let hold = null; // {text, kind, session, timer}: an ended or failed call
+  let hold = null; // {text, kind, session, timer}: an ended call
   let statusClear = 0;
 
   function stopConnecting() {
@@ -413,9 +417,14 @@
     renderStatus();
   }
 
-  function fail(why, session) {
+  // A call or a click that failed: the error card says why (`why`, under
+  // Details) and what to do, by `code` (errors.js; from `why` when none).
+  function fail(why, session, code) {
     earcon("fail");
-    holdStatus(why, "failed", session, FAILED_MS);
+    clearHold();
+    problem = { code, message: why, session };
+    renderProblem();
+    renderStatus();
   }
 
   function liveStatus() {
@@ -464,6 +473,46 @@
     callButton.hidden = state === "setup" && !starting && !connecting;
   }
 
+  // ---- Error card ------------------------------------------------------------
+
+  // Why a call or a click failed, or why the droid is in its error state
+  // (the worker's caption, with its code in the frame's `reason`), and what
+  // to do: the error card (errors.js), under the window strip. It stays
+  // until Try again (a wake, as Talk is), Dismiss, or the next session.
+  const problemCard = document.getElementById("problem");
+  let problem = null; // {code, message, session}: a call or click that failed
+  let reason = null; // the error state's code, from the worker's frame
+  let dismissed = null; // the error state's caption the user dismissed
+  let problemShown = ""; // what the card shows, so a frame does not redo it
+
+  function clearProblem() {
+    problem = null;
+    renderProblem();
+  }
+
+  function stateProblem() {
+    return state === "error" && caption && caption !== dismissed ? { code: reason, message: caption } : null;
+  }
+
+  function renderProblem() {
+    const p = problem || stateProblem();
+    const key = p ? JSON.stringify([p.code, p.message]) : "";
+    if (key !== problemShown) {
+      problemShown = key;
+      if (p) window.PortosErrors.show(problemCard, p);
+      else window.PortosErrors.hide(problemCard);
+    }
+    document.body.classList.toggle("problem", !!p);
+  }
+
+  document.getElementById("problem-retry").addEventListener("click", () => wake());
+  document.getElementById("problem-dismiss").addEventListener("click", () => {
+    if (!problem && state === "error") dismissed = caption;
+    problem = null;
+    renderProblem();
+    if (!callButton.hidden) callButton.focus();
+  });
+
   // ---- Caption and sign-in -------------------------------------------------
 
   let caption = null; // the worker's caption
@@ -474,8 +523,9 @@
   function renderCaption() {
     // During a call whose events carry the droid's words, the subtitles show
     // them in time with its voice; the worker's transcript caption would
-    // repeat them. Any other caption (a text reply, an error) shows.
-    const text = notice || (call && call.captioned && captionSpoken ? null : caption);
+    // repeat them. Any other caption (a text reply) shows; an error's is the
+    // error card's.
+    const text = notice || (state === "error" || (call && call.captioned && captionSpoken) ? null : caption);
     if (text) bubble.textContent = text;
     bubble.classList.toggle("shown", !!text);
   }
@@ -610,7 +660,6 @@
       const name = err && err.name ? err.name : String(err);
       console.warn("droid: the microphone did not open:", name);
       const notice = window.DroidCaptions.micNotice(name);
-      showNotice(notice);
       throw Object.assign(new Error(notice), { mic: notice.toLowerCase() });
     }
   }
@@ -668,7 +717,7 @@
           renderStatus();
         }
         if (pc.connectionState === "failed" || pc.connectionState === "closed") {
-          if (!c.closed && !c.up) fail("Couldn't connect: the call's connection failed", c.session);
+          if (!c.closed && !c.up) fail("the call's connection failed", c.session, "CALL_FAILED");
           endCall(c, true);
         }
       };
@@ -704,7 +753,7 @@
       console.warn("droid: call failed:", err);
       if (!c.closed) {
         refused = session;
-        fail(`Couldn't connect: ${callFailure(err)}`, session);
+        fail(callFailure(err), session, callCode(err));
       }
       endCall(c, true);
     }
@@ -716,6 +765,14 @@
     if (err && err.mic) return err.mic;
     if (err instanceof TypeError) return "the droid didn't answer";
     return err && err.message ? err.message : String(err);
+  }
+
+  // The code of why a call did not start (errors.js).
+  function callCode(err) {
+    if (err && err.why) return "CALL_FAILED";
+    if (err && err.mic) return "MICROPHONE_UNAVAILABLE";
+    if (err instanceof TypeError) return "DROID_UNREACHABLE";
+    return "CALL_FAILED";
   }
 
   // Close a call. `report` tells the worker the call ended on our side
@@ -1225,6 +1282,9 @@
     setState(frame.state);
     caption = typeof frame.caption === "string" && frame.caption ? frame.caption : null;
     captionSpoken = frame.caption_spoken === true;
+    reason = typeof frame.reason === "string" && frame.reason ? frame.reason : null;
+    // Out of the error state, a dismissed error may show again next time.
+    if (state !== "error") dismissed = null;
     renderCaption();
     renderLogin(frame.login);
     sounds = frame.sounds !== false;
@@ -1237,18 +1297,22 @@
     }
     // The worker ended the session (or moved to another): close quietly.
     if (call && (frame.state === "idle" || !session || session !== call.session)) endCall(call, false);
-    // A session that ended: briefly say so, unless it failed (that stays).
-    if (current && current !== session && !(hold && hold.kind === "failed" && hold.session === current)) {
+    // A session that ended: briefly say so, unless it failed (the error
+    // card says why).
+    if (current && current !== session && !(problem && problem.session === current)) {
       // The user's End call already sounded.
       if (current !== hungUp) earcon("end");
       holdStatus("Call ended", "ended", current, ENDED_MS);
     }
     if (session) stopConnecting();
+    // A new session: the last failure is over.
+    if (session && problem && problem.session !== session) problem = null;
     current = session;
     voiceOn = frame.voice === true;
     starting = frame.starting === true;
     if (!session) refused = hungUp = null;
     maybeCall();
+    renderProblem();
     renderStatus();
   }
 

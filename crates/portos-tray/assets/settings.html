@@ -8,6 +8,7 @@
 <link rel="stylesheet" href="fonts.css">
 <link rel="stylesheet" href="tokens.css">
 <link rel="stylesheet" href="type.css">
+<link rel="stylesheet" href="error-card.css">
 <style>
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; }
@@ -154,6 +155,10 @@
 </header>
 
 <main id="form" aria-busy="true">
+  <!-- Loading or saving failed: the error card (error-card.css, errors.js). -->
+  <div class="error-card" id="settings-error" role="alert" hidden>
+    <div class="error-card-actions"><button class="primary" id="settings-retry">Try again</button></div>
+  </div>
   <section aria-labelledby="h-character">
     <h2 id="h-character">Character &amp; voice</h2>
     <div class="setting">
@@ -281,6 +286,7 @@
   <button class="primary" id="save" disabled>Save</button>
 </footer>
 
+<script src="errors.js"></script>
 <script src="settings.js"></script>
 </body>
 </html>

@@ -58,6 +58,9 @@ const A2UI_STYLE: &[u8] = include_bytes!("../../assets/a2ui.css");
 // The shared Port OS brand assets (repository `assets/brand`).
 const TOKENS: &[u8] = include_bytes!("../../../../assets/brand/tokens.css");
 const TYPE_SCALE: &[u8] = include_bytes!("../../../../assets/brand/type.css");
+// The error card, shared with the tray's windows.
+const ERROR_CARD: &[u8] = include_bytes!("../../../../assets/brand/error-card.css");
+const ERRORS: &[u8] = include_bytes!("../../../../assets/brand/errors.js");
 const FONT: &[u8] = include_bytes!("../../../../assets/brand/manrope.woff2");
 const ICON: &[u8] = include_bytes!("../../../../assets/brand/portos.ico");
 
@@ -105,6 +108,11 @@ pub struct Frame {
     /// "setup", "idle", "listening", "thinking", "speaking" or "error".
     pub state: String,
     pub caption: Option<String>,
+    /// In the "error" state, the code of what went wrong (its `data.reason`,
+    /// such as `CODEX_EXITED`, or its `data.type`) when there is one: the
+    /// page's error card says what it means and what to do. The caption is
+    /// the message.
+    pub reason: Option<String>,
     /// The caption is the voice call's transcript of what the droid just
     /// said. The page's subtitles show those words in time with the voice,
     /// so it hides such a caption during a call; any other caption (a text
@@ -574,6 +582,8 @@ async fn route(stream: &mut TcpStream, shared: &Shared, mut head: Head) -> Done 
         "/a2ui.css" => Some((A2UI_STYLE, CSS)),
         "/tokens.css" => Some((TOKENS, CSS)),
         "/type.css" => Some((TYPE_SCALE, CSS)),
+        "/error-card.css" => Some((ERROR_CARD, CSS)),
+        "/errors.js" => Some((ERRORS, JAVASCRIPT)),
         "/manrope.woff2" => Some((FONT, WOFF2)),
         "/favicon.ico" => Some((ICON, ICO)),
         _ => None,

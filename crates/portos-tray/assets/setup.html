@@ -9,6 +9,7 @@
 <link rel="stylesheet" href="fonts.css">
 <link rel="stylesheet" href="tokens.css">
 <link rel="stylesheet" href="type.css">
+<link rel="stylesheet" href="error-card.css">
 <style>
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; }
@@ -112,12 +113,7 @@
   ol.boot-steps li.failed .mark-step { border-color: var(--color-destructive); background: var(--color-destructive); color: var(--color-background); }
   ol.boot-steps li.failed .mark-step::after { content: "!"; }
   @keyframes spin { to { transform: rotate(360deg); } }
-  .boot-error {
-    width: 100%; text-align: left; display: flex; flex-direction: column; gap: var(--space-2);
-    border: 1px solid var(--color-destructive); border-radius: var(--radius); padding: var(--space-4);
-  }
-  .boot-error p { margin: 0; user-select: text; }
-  .boot-error code { font-family: var(--font-mono); font-size: var(--type-caption-size); }
+  /* A failed start: the error card (error-card.css, errors.js). */
 
   /* ---- Agents: the carousel ------------------------------------------ */
   /* One full-width slide per agent, as an Instagram carousel: the character
@@ -241,7 +237,7 @@
   .toast .dismiss:hover { background: var(--color-muted); }
   @keyframes toast-in { from { opacity: 0; transform: translateY(6px) scale(0.96); } }
   @keyframes toast-out { to { opacity: 0; transform: translateY(4px); } }
-  .error:empty { display: none; }
+  .error:empty, .note:empty { display: none; }
   @media (max-width: 420px) {
     body { padding: var(--space-4); }
     .hi { inset: 0 4%; }
@@ -271,10 +267,8 @@
     <li data-stage="droid"><span class="mark-step" aria-hidden="true"></span><span>Setting up your agent</span></li>
     <li data-stage="ready"><span class="mark-step" aria-hidden="true"></span><span>Ready</span></li>
   </ol>
-  <div class="boot-error" id="boot-error" role="alert" hidden>
-    <p id="boot-message"></p>
-    <p class="note">Code <code id="boot-reason"></code>. The details are in <code>logs\daemon.log</code> in the Port OS home, and <code>portos doctor</code> checks the rest.</p>
-    <div class="row"><button class="primary" id="boot-retry">Try again</button></div>
+  <div class="error-card" id="boot-error" role="alert" hidden>
+    <div class="error-card-actions"><button class="primary" id="boot-retry">Try again</button></div>
   </div>
 </section>
 
@@ -294,7 +288,10 @@
       <p class="about" id="agent-about"></p>
     </div>
   </div>
-  <p class="error" id="agents-error" role="alert"></p>
+  <div class="error-card" id="agents-error" role="alert" hidden>
+    <div class="error-card-actions"><button class="primary" id="agents-retry">Try again</button></div>
+  </div>
+  <p class="note" id="agents-note" role="status"></p>
   <p class="sr-only" id="agents-live" aria-live="polite"></p>
   <p class="sr-only" id="toast-live" aria-live="polite"></p>
   <audio id="player" preload="auto"></audio>
@@ -306,14 +303,20 @@
   <h2 id="h-codex">Codex</h2>
   <div class="codex-fix" id="codex-fix">
     <p class="note">The droid thinks with Codex, signed in with your ChatGPT account.</p>
-    <div class="status"><span class="dot wait" id="codex-dot"></span><span id="codex-message">Checking Codex...</span></div>
+    <div class="status" id="codex-status"><span class="dot wait" id="codex-dot"></span><span id="codex-message">Checking Codex...</span></div>
+    <div class="error-card" id="codex-error" role="alert" hidden>
+      <div class="error-card-actions">
+        <button id="codex-error-droid">Open the droid</button>
+        <button class="primary" id="codex-retry">Try again</button>
+      </div>
+    </div>
     <div id="codex-login" hidden>
       <div class="code" id="codex-code"></div>
       <div class="row" style="margin-top: var(--space-3)">
         <button class="primary" id="codex-link">Open the sign-in page</button>
       </div>
     </div>
-    <div class="row">
+    <div class="row" id="codex-actions">
       <button id="codex-refresh">Check again</button>
       <button id="codex-droid">Open the droid</button>
     </div>
@@ -339,6 +342,7 @@
   <button class="primary" id="next">Next</button>
 </footer>
 
+<script src="errors.js"></script>
 <script src="poses.js"></script>
 <script src="setup.js"></script>
 </body>

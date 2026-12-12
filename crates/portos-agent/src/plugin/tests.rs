@@ -73,6 +73,10 @@ async fn start_without_codex_reports_error() {
     let f = droid_with(dir.path().join("no-codex"), false).await;
     let s = until(&f.droid, "error", |s| s.state == "error").await;
     assert!(s.problem.unwrap_or_default().contains("no-codex"));
+    // The page's error card gets the code with the caption.
+    let frame = Events::open(f.droid.url().unwrap()).await.first;
+    assert_eq!((&frame["state"], &frame["reason"]), (&json!("error"), &json!("CODEX_NOT_FOUND")), "{frame}");
+    assert!(frame["caption"].as_str().unwrap().starts_with("Codex is not available: "), "{frame}");
     let e = f.droid.handle().start_session(Some("hi".into()), Origin::PortOs).await.unwrap_err();
     assert_eq!(e.code, error_codes::UNAVAILABLE);
     assert_eq!(reason(&e), Some("AGENT_NOT_READY"));
@@ -148,6 +152,8 @@ fn attributes_are_the_catalog_ones() {
 struct Events {
     stream: tokio::net::TcpStream,
     buf: String,
+    /// The frame the page gets as it connects: the droid's state then.
+    first: Value,
 }
 
 impl Events {
@@ -159,8 +165,8 @@ impl Events {
         let token = query.split_once("t=").unwrap().1;
         let mut stream = tokio::net::TcpStream::connect(host).await.unwrap();
         stream.write_all(format!("GET /v1/events?t={token} HTTP/1.1\r\nHost: {host}\r\n\r\n").as_bytes()).await.unwrap();
-        let mut events = Events { stream, buf: String::new() };
-        events.next_where(|_| true).await;
+        let mut events = Events { stream, buf: String::new(), first: Value::Null };
+        events.first = events.next_where(|_| true).await;
         events
     }
 

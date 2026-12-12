@@ -444,3 +444,44 @@ pub fn type_scale_problems(page: &mut Cdp, skip: &str) -> Vec<String> {
     let value = page.eval(&format!("{script}({})", json!(skip))).unwrap_or_else(|e| panic!("the type scale: {e}"));
     value.as_array().unwrap_or_else(|| panic!("the type scale: {value}")).iter().filter_map(|p| p.as_str().map(str::to_owned)).collect()
 }
+
+/// What the error card (`assets/brand/error-card.css`, `errors.js`) at
+/// `selector` shows, as `{hidden, role, heading, title, code, what, fix,
+/// detail, actions, last, right_gap}`: its title and the heading element
+/// it is, the code (`Code: X`, or `null`), what happened, what to do, the
+/// raw message under Details, the buttons shown (in order), whether the
+/// actions are the card's last part, and how far the last button's right
+/// edge is from the card's right padding (0 when it is right-aligned).
+///
+/// # Panics
+/// When the page cannot be read.
+pub fn error_card(page: &mut Cdp, selector: &str) -> Value {
+    let script = r#"((selector) => {
+  const card = document.querySelector(selector);
+  if (!card) return null;
+  const part = (cls) => card.querySelector(`.${cls}`);
+  const shown = (e) => !!e && !e.hidden && e.getClientRects().length > 0;
+  const say = (cls) => (shown(part(cls)) ? part(cls).textContent.trim() : null);
+  const buttons = [...card.querySelectorAll(".error-card-actions button")].filter(shown);
+  const cs = getComputedStyle(card);
+  const last = buttons[buttons.length - 1];
+  // The right padding's inner edge, inside a scrollbar when the card scrolls.
+  const inner = card.getBoundingClientRect().left + card.clientLeft + card.clientWidth - parseFloat(cs.paddingRight);
+  const parts = [...card.children].filter(shown);
+  return {
+    hidden: card.hidden || !card.getClientRects().length,
+    role: card.getAttribute("role"),
+    heading: part("error-card-title") ? part("error-card-title").tagName : null,
+    title: say("error-card-title"),
+    code: shown(part("error-card-code")) ? part("error-card-code").querySelector("code").textContent : null,
+    code_line: say("error-card-code"),
+    what: say("error-card-what"),
+    fix: say("error-card-fix"),
+    detail: part("error-card-raw") && shown(part("error-card-details")) ? part("error-card-raw").textContent : null,
+    actions: buttons.map((b) => b.textContent.trim()),
+    last: parts.length > 0 && parts[parts.length - 1].classList.contains("error-card-actions"),
+    right_gap: last ? Math.round(inner - last.getBoundingClientRect().right) : null,
+  };
+})"#;
+    page.eval(&format!("{script}({})", json!(selector))).unwrap_or_else(|e| panic!("the error card {selector}: {e}"))
+}

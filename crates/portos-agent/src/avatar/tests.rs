@@ -90,6 +90,8 @@ async fn serves_page_with_token() {
         ("/a2ui.css", "text/css; charset=utf-8", A2UI_STYLE),
         ("/tokens.css", "text/css; charset=utf-8", TOKENS),
         ("/type.css", "text/css; charset=utf-8", TYPE_SCALE),
+        ("/error-card.css", "text/css; charset=utf-8", ERROR_CARD),
+        ("/errors.js", "text/javascript; charset=utf-8", ERRORS),
         ("/manrope.woff2", "font/woff2", FONT),
         ("/favicon.ico", "image/x-icon", ICON),
     ] {
@@ -147,7 +149,18 @@ async fn favicon_needs_the_token() {
 #[test]
 fn page_links_the_brand_assets_with_its_token() {
     let page = std::str::from_utf8(PAGE).unwrap();
-    for path in ["/tokens.css", "/type.css", "/manrope.woff2", "/favicon.ico", "/avatar.css", "/avatar.js", "/a2ui.css", "/a2ui.js"] {
+    for path in [
+        "/tokens.css",
+        "/type.css",
+        "/error-card.css",
+        "/errors.js",
+        "/manrope.woff2",
+        "/favicon.ico",
+        "/avatar.css",
+        "/avatar.js",
+        "/a2ui.css",
+        "/a2ui.js",
+    ] {
         assert!(page.contains(&format!("\"{path}\" + q")), "{path}");
     }
     // The real Port OS tokens and font, not stand-ins.
@@ -268,6 +281,7 @@ async fn events_stream_latest_frame() {
     server.publish(Frame {
         state: "setup".into(),
         caption: Some("Sign in\nplease".into()),
+        reason: None,
         caption_spoken: false,
         login: Some(crate::codex::Login { url: "https://example.test/device".into(), code: "AB-12".into() }),
         voice: false,

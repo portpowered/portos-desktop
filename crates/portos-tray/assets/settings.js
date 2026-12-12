@@ -175,11 +175,16 @@
 
   window.portosSettings = (state) => {
     saving = false;
+    if (state.error) {
+      window.PortosErrors.show($("settings-error"), { code: state.error.reason, message: state.error.message });
+    } else {
+      window.PortosErrors.hide($("settings-error"));
+    }
     if (state.errors) {
       showErrors(state.errors);
       status("Not saved: fix the fields marked in red.", "bad");
     } else if (state.error) {
-      status(state.error.message, "bad");
+      status("");
     } else if (state.loaded) {
       fill(state);
       status(state.saved ? "Saved — applies to your next call" : "", state.saved ? "ok" : "");
@@ -250,6 +255,13 @@
     about.addEventListener("focusin", () => about.classList.add("focused"));
     about.addEventListener("focusout", () => about.classList.remove("focused", "dismissed"));
   }
+  // Try again: loads the settings again if they never loaded, or saves the
+  // changes again.
+  $("settings-retry").addEventListener("click", () => {
+    window.PortosErrors.hide($("settings-error"));
+    if (loaded) $("save").click();
+    else post({ cmd: "settings-load" });
+  });
   $("choose-agent").addEventListener("click", () => post({ cmd: "choose-agent" }));
   $("cancel").addEventListener("click", () => post({ cmd: "settings-close" }));
   $("save").addEventListener("click", () => {

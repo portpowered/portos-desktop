@@ -52,6 +52,9 @@ const FILES: &[(&str, &str, &[u8])] = &[
     ("/settings.js", "text/javascript", include_bytes!("../assets/settings.js")),
     ("/tokens.css", "text/css", include_bytes!("../../../assets/brand/tokens.css")),
     ("/type.css", "text/css", include_bytes!("../../../assets/brand/type.css")),
+    // The error card, shared with the droid's window.
+    ("/error-card.css", "text/css", include_bytes!("../../../assets/brand/error-card.css")),
+    ("/errors.js", "text/javascript", include_bytes!("../../../assets/brand/errors.js")),
     ("/fonts.css", "text/css", include_bytes!("../../../assets/brand/fonts.css")),
     ("/manrope.woff2", "font/woff2", include_bytes!("../../../assets/brand/manrope.woff2")),
     ("/portos.svg", "image/svg+xml", include_bytes!("../../../assets/brand/portos.svg")),
@@ -192,6 +195,8 @@ mod tests {
             "/outline.js",
             "/tokens.css",
             "/type.css",
+            "/error-card.css",
+            "/errors.js",
             "/agents/droid/line-1.webm",
             "/settings.html",
             "/settings.js",

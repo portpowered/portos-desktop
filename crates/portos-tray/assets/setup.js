@@ -76,11 +76,10 @@
       li.setAttribute("aria-current", i === at && !failed && boot.stage !== "ready" ? "step" : "false");
     });
     $("h-boot").textContent = failed ? "Port OS did not start" : boot.stage === "ready" ? "Port OS is ready" : "Starting Port OS";
-    $("boot-error").hidden = !failed;
-    if (failed) {
-      $("boot-message").textContent = boot.message || "";
-      $("boot-reason").textContent = boot.reason || "";
-    }
+    // A failed start: the error card says what went wrong and what to do
+    // (errors.js), with the start's own words under Details.
+    if (failed) window.PortosErrors.show($("boot-error"), { code: boot.reason, message: boot.message });
+    else window.PortosErrors.hide($("boot-error"));
   }
 
   // ---- The agents carousel ------------------------------------------------
@@ -773,7 +772,7 @@
       if (toast !== t) return;
       // Not allowed to play by itself: the play button is there.
       if (e.name !== "NotAllowedError" && e.name !== "AbortError") {
-        $("agents-error").textContent = `This sample cannot play here: ${e.message}`;
+        $("agents-note").textContent = `This sample cannot play here: ${e.message}`;
       }
       later(t, reading(t.line.text));
     });
@@ -930,7 +929,7 @@
     }
     if (a.error) {
       choosing = false;
-      $("agents-error").textContent = a.error.message;
+      window.PortosErrors.show($("agents-error"), { code: a.error.reason, message: a.error.message });
     }
     if (a.chosen) {
       choosing = false;
@@ -958,6 +957,13 @@
       $("h-codex").textContent = signedIn ? "You've already logged in! Using Codex." : "Codex";
       $("codex-dot").className = "dot " + dot;
       $("codex-message").textContent = c.message;
+      // The droid could not start or sign in to Codex: the error card, with
+      // Try again (Check again) and Open the droid.
+      const failed = c.state === "error";
+      $("codex-status").hidden = failed;
+      $("codex-actions").hidden = failed;
+      if (failed) window.PortosErrors.show($("codex-error"), { code: c.reason, message: c.message });
+      else window.PortosErrors.hide($("codex-error"));
       login = c.login;
       $("codex-login").hidden = !login;
       if (login) $("codex-code").textContent = login.code;
@@ -982,7 +988,11 @@
     $("codex-message").textContent = "Checking Codex...";
     send({ cmd: "refresh" });
   };
+  $("codex-retry").onclick = () => $("codex-refresh").click();
   $("codex-droid").onclick = () => send({ cmd: "open-droid" });
+  $("codex-error-droid").onclick = () => send({ cmd: "open-droid" });
+  // Try again chooses the agent shown again.
+  $("agents-retry").onclick = () => $("next").click();
   $("codex-link").onclick = () => login && send({ cmd: "open-url", url: login.url });
   $("camera").onchange = (e) => {
     $("camera-error").textContent = "";
@@ -999,7 +1009,8 @@
       if (!agent || choosing) return;
       quiet();
       choosing = true;
-      $("agents-error").textContent = "";
+      window.PortosErrors.hide($("agents-error"));
+      $("agents-note").textContent = "";
       render();
       send({ cmd: "choose", agent: agent.id });
       return;

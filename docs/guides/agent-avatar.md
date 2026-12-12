@@ -87,14 +87,22 @@ A small pill under the window strip says where a call is. While the droid sleeps
 | **Thinking** | The droid is working on what you said. |
 | **Speaking** | The droid is talking, or showing its reply. |
 | **Call ended** | For 2.5 seconds after the session ends, or after you press End call. |
-| **Couldn't connect: …** | For 8 seconds when the call fails, with the reason (the microphone, Codex's answer, a connection that failed). |
-| The reason | For 8 seconds when the droid cannot take a click: **Codex isn't ready** (Codex is missing or stopped), **Codex is still starting** (a click waited 8 seconds for Codex to start), **Sign in to ChatGPT first**, or **Couldn't reach the droid** (its worker is not running). |
 
-It is a polite live region, so screen readers read each change. It is hidden while the droid sets up or has an error (the caption says why). During sign-in it is hidden: the sign-in card says what to do. A click after a failed call tries again. The worker logs a click, wake word or call it refuses, with the reason (`agent: wake ignored: …`, `agent: voice call refused: …`, `portos logs`).
+It is a polite live region, so screen readers read each change. During sign-in it is hidden: the sign-in card says what to do.
+
+**When something fails**, an error card under the window strip says so, as every Port OS window does: a short title, the code (**Code: CALL_FAILED**), what happened and what to do in plain words, the original message under **Details**, and **Dismiss** and **Try again** at its bottom right. Try again is a click on **Talk**. The card is an alert, so screen readers read it at once, and it stays until you dismiss it, try again or a new call starts; the pill is hidden while it shows. It shows when:
+
+| Title (code) | When |
+|---|---|
+| **Couldn't connect** (`CALL_FAILED`) | The voice call did not start: Codex refused it, or its connection failed. |
+| **Couldn't use the microphone** (`MICROPHONE_UNAVAILABLE`) | The microphone did not open: blocked (by Windows or macOS privacy settings), missing, in use by another app (close it, or wait for it to let go), or unavailable for another reason, with the error's name in the page's console. |
+| **The droid isn't ready** (`AGENT_NOT_READY`) | The droid cannot take a click: Codex is missing or stopped, still starting (a click waited 8 seconds for it), or you have not signed in to ChatGPT. |
+| **Couldn't reach the droid** (`DROID_UNREACHABLE`) | Its worker did not answer. |
+| By the droid's code | The droid has an error, such as **Codex stopped** (`CODEX_EXITED`) or **Codex isn't installed** (`CODEX_NOT_FOUND`); the droid's caption is under Details. |
+
+A code the window does not know shows **Error**, the code, **Something went wrong.** and what to try. The worker logs a click, wake word or call it refuses, with the reason (`agent: wake ignored: …`, `agent: voice call refused: …`, `portos logs`).
 
 Asleep (idle, no session), the droid looks it: the fallback eyes half close, dim and glow slowly, as if breathing, and stop blinking; a VRM character takes its resting pose (Echo's `sleeping`: head down, eyes closed, a slow doze). A click, the wake word or a session from another agent wakes it at once, in its usual state. The breathing is a CSS animation of opacity only, so an idle window costs almost nothing, and with **reduce motion** set in the system it does not animate.
-
-When the microphone does not open, the window says why: **Microphone blocked** (access is denied, by Windows or macOS privacy settings), **No microphone**, **Microphone in use by another app** (another program holds it; close that program, or wait for it to let go, then talk again), or **Microphone unavailable** for any other failure, with the error's name in the page's console.
 
 The window's webview keeps its data (WebView2's user data folder on Windows: its cache and site storage) in the droid's data folder, `<home>/instances/agent/data/webview`, which the plugin passes to `portos-avatar` as `--data`. Nothing is written beside `portos-avatar` in the installed plugin release, so the release keeps matching the bundled copy. Port OS 0.5.0 left that folder in the release on Windows (`plugins/agent/<version>/bin/portos-avatar.exe.WebView2`), so `portos agent doctor` showed the plugin as `allow-unsigned` instead of `bundled`; `portos agent setup` removes it. Close the droid's window first: while a 0.5.0 window is open, the folder cannot be removed, and a reinstall fails with "Access is denied". The tray's own window keeps its webview data in `<home>/state/tray-webview`.
 
