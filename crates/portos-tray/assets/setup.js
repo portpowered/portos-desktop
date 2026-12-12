@@ -198,6 +198,74 @@
     }
   }
 
+  // ---- Poses (poses.js) ---------------------------------------------------
+  //
+  // Each agent rests in its own pose while its slide is drawn: a VRM agent
+  // in a looping emote the page hands the runtime by name (a data: URL of
+  // its definition), back in it after each click's gesture; a character
+  // pack in its state. With reduced motion a VRM pose holds still: one
+  // frame, which also holds the bones the pose leaves out at the runtime's
+  // idle rest (REST), so nothing sways.
+
+  const POSES = window.portosPoses || {};
+  // The runtime's idle rest (body.ts's rest pose and its idle stance), in
+  // poses.js's degrees.
+  const REST = {
+    hips: [0, 15.5, 3.4],
+    spine: [0, 0, -1.9],
+    chest: [0, 0, -1],
+    upperChest: [0, -0.7, 0],
+    neck: [0, -1, -0.5],
+    head: [0, -1.9, -1.2],
+    leftShoulder: [0, 0, 0],
+    rightShoulder: [0, 0, 0],
+    leftUpperArm: [-5.7, 0, -75.6],
+    rightUpperArm: [-5.7, 0, 75.6],
+    leftLowerArm: [0, -18.3, 0],
+    rightLowerArm: [0, 18.3, 0],
+    leftHand: [0, -6.9, -6.9],
+    rightHand: [0, 6.9, 6.9],
+  };
+  const poseUrls = new Map(); // an emote name -> a data: URL of its definition
+
+  // The emote of pose `p` (an entry of poses.js), held still or not.
+  function poseEmote(p, name, held) {
+    const key = (t_ms, bones) => ({ t_ms, bones, hands: p.hands || {}, expressions: p.expressions || {} });
+    if (held) {
+      const bones = { ...REST, ...p.bones };
+      return { format: 1, name, duration_ms: 1000, loop: false, keyframes: [key(0, bones), key(1000, bones)] };
+    }
+    const period = p.period || 6000;
+    const drifted = {};
+    for (const [bone, r] of Object.entries(p.bones)) {
+      const d = p.drift?.[bone] || [0, 0, 0];
+      drifted[bone] = r.map((v, i) => v + d[i]);
+    }
+    return { format: 1, name, duration_ms: period, loop: true, keyframes: [key(0, p.bones), key(period / 2, drifted), key(period, p.bones)] };
+  }
+
+  // The emote name of `agent`'s pose (a VRM agent's), if it has one.
+  function pose(agent) {
+    const p = POSES[agent.id];
+    if (!p?.pose || !p.bones) return undefined;
+    const held = still();
+    const name = `pose_${p.pose}${held ? "_still" : ""}`;
+    if (!poseUrls.has(name)) poseUrls.set(name, `data:application/json,${encodeURIComponent(JSON.stringify(poseEmote(p, name, held)))}`);
+    return name;
+  }
+
+  // The state `agent`'s character rests in: a pack's pose, else idle.
+  const restState = (agent) => (agent && POSES[agent.id]?.state) || "idle";
+
+  // Puts a VRM slide's character in its pose.
+  function strike(slide) {
+    const name = slide.character && slide.agent.format !== "character" ? pose(slide.agent) : undefined;
+    if (!name) return;
+    slide.pane.dataset.pose = name;
+    slide.character.emotion(name);
+  }
+  motion?.addEventListener?.("change", () => slides.forEach(strike));
+
   const idle = (f) => (window.requestIdleCallback ? requestIdleCallback(f, { timeout: 1500 }) : setTimeout(f, 200));
   const painted = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
 
@@ -311,7 +379,7 @@
     const options = {
       stage: sharp,
       model: src,
-      emote: (name) => `agents/emotes/${encodeURIComponent(name)}`,
+      emote: (name) => poseUrls.get(name) || `agents/emotes/${encodeURIComponent(name)}`,
       seed: 7,
       ready: () => drawn(slide),
       failed: () => {
@@ -329,6 +397,7 @@
     slide.outline = outline;
     outline?.show(slide === shown && pointed());
     handle.state(slide === shown && speaking ? "speaking" : "idle");
+    strike(slide);
   }
 
   // A pack's art as a still, placed as the pack places it (the loader's
@@ -388,7 +457,7 @@
     }
     if (slide.dead) return handle.dispose();
     slide.character = handle;
-    handle.state(slide === shown && speaking ? "speaking" : "idle");
+    handle.state(slide === shown && speaking ? "speaking" : restState(agent));
     if (slide !== shown && slide.ready) handle.pause?.(true);
   }
 
@@ -756,7 +825,7 @@
     const character = shown?.character;
     character?.mouth("closed");
     character?.level?.(0);
-    if (was) character?.state("idle");
+    if (was) character?.state(restState(shown?.agent));
     shown?.face?.style.setProperty("--level", "0");
     if (toast?.play) {
       toast.play.textContent = "▶";
@@ -824,11 +893,12 @@
       void slide.face.offsetWidth;
       slide.face.classList.add("emote");
     }
+    // Then back to its pose (a VRM's), or to its state.
     emoteTimer = setTimeout(() => {
       delete $("carousel").dataset.emote;
       slide?.face?.classList.remove("emote");
       try {
-        if (!slide?.dead) slide?.character?.emotion?.(undefined);
+        if (!slide?.dead) slide?.character?.emotion?.(slide.agent.format === "character" ? undefined : pose(slide.agent));
       } catch {
         /* nothing to stop */
       }

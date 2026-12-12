@@ -150,7 +150,7 @@ node scripts/voice_samples.mjs [--only <id>]
 
 It needs Node 22, Codex signed in to ChatGPT, Chrome or Edge, and ffmpeg. It talks to OpenAI through Codex, using a copy of your Codex sign-in in a temporary Codex home that it deletes at the end, and checks each recording against the call's transcript. Commit the clips with the catalog change.
 
-Adding an agent: its entry in `agents.json` (with the model's size and SHA-256), its model and clips, its clips in `CLIPS` in `crates/portos-tray/src/agents.rs`, a folder and a component in `packaging/windows/portos.wxs`, and a row in `NOTICE.md`.
+Adding an agent: its entry in `agents.json` (with the model's size and SHA-256), its model and clips, its clips in `CLIPS` in `crates/portos-tray/src/agents.rs`, its pose in Choose agent in `crates/portos-tray/assets/poses.js` (check its hands stay inside the slide), a folder and a component in `packaging/windows/portos.wxs`, and a row in `NOTICE.md`.
 
 ## Rolling back
 
