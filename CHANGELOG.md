@@ -6,6 +6,8 @@ Each release also calls out every change to permissions, data retention, network
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-11
+
 ### Added
 
 - **The droid's window shows where the call is.** After a click on the character, nothing on screen said the droid was connecting, listening, or that the call had ended or failed. A small status pill under the window strip now says **Connecting…** from the click until the voice call is up, then **Listening**, **Thinking** or **Speaking**, briefly **Call ended** when the session ends, and why when it fails: **Couldn't connect: …** with the reason, or the reason a click was refused, such as **Codex isn't ready**. It is read by screen readers (a polite live region). See [Talk to it](docs/guides/agent-avatar.md#2-talk-to-it).
@@ -31,6 +33,14 @@ Each release also calls out every change to permissions, data retention, network
 - **The droid's window no longer writes into the installed plugin release.** The agent plugin started `portos-avatar` without `--data`, so on Windows WebView2 created its user data folder beside the executable, `plugins/agent/<version>/bin/portos-avatar.exe.WebView2`. The release then no longer matched the bundled copy: `portos agent doctor` showed it as `allow-unsigned` instead of `bundled` (refused without `allow_unsigned = true`), and `portos agent setup` (also with `--copy-codex-auth`) and `portos plugin install --force` tried to reinstall it and failed with "Access is denied (os error 5)" while the window was open. The window now keeps its webview data in the droid's data folder, `<home>/instances/agent/data/webview`, and `portos-avatar` started without `--data` uses the temp folder, never its own. The tray's setup and Choose agent window had the same problem beside `portos-tray.exe`; it now uses `<home>/state/tray-webview`. `portos agent setup` removes the folder 0.5.0 left in the installed release (close the droid's window first). See [the droid's window](docs/guides/agent-avatar.md#2-talk-to-it).
 - **The daemon answers while it applies a configuration change.** Loading the configuration checks a bundled plugin by hashing all its files, and it did that on the daemon's async threads, as did the second check before a worker starts and the worker's process start. On a busy machine that took longer than 10 seconds, and the daemon answered nothing meanwhile: after an upgrade, the tray's `portos agent setup` could fail with `DROID_SETUP_FAILED` ("daemon did not answer: request timed out") while the daemon set the new droid plugin up. These steps now run off the async threads.
 - **Google Cast: `play-uri` keeps playing.** The command answered `completed` and the Default Media Receiver started, but about a second later nothing played and the device showed no app. When the plugin disconnected, it closed its virtual connection to the receiver app with a `CLOSE`, and the receiver quits when its last sender leaves that way. Reading the device's state (`portos devices show`, and each poll) did the same, so it also stopped anything playing in the receiver. The plugin now closes only its connection to the device itself and leaves an app's to end with the socket, as other Cast senders do. `stop` on the Default Media Receiver now closes it explicitly; on other apps it is unchanged.
+
+### Upgrade notes
+
+- **Close the droid's window before upgrading from 0.5.0** (its ✕ is new in this release, so quit the tray, or run `portos-tray --quit`). 0.5.0's window kept its WebView2 data inside the installed agent plugin, and an open window locks it. `portos agent setup` (which the tray runs) then removes that folder and installs the new plugin; with the window open it fails with "Access is denied".
+- **MSI:** upgrading replaces the bundled droid plugin in your home when the tray starts, as before. Your droid's settings are kept.
+- **Archive:** reinstall the bundled plugins from the release (`portos agent setup`, and `portos plugin install --from <the release's plugins/computer-use>`); until then the old home copies no longer match the bundle and are refused unless `allow_unsigned` is set.
+- **Google Cast:** nothing changes unless you set `close_when_done = true` on a Cast instance. Reinstall the plugin to get the `play-uri` fix.
+- **`POST /v1/wake`** on the avatar page's local server can now answer 409 with the reason the droid cannot take the click, instead of 204 and nothing happening.
 
 ## [0.5.0] - 2026-12-11
 
