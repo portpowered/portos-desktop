@@ -294,13 +294,11 @@
         let at = heardAt(r, line);
         // A line stays its reading time before the next replaces it, unless
         // its reply was cut: the voice that follows is already speaking. A
-        // streamed line grows as its words are heard. A line heard start
-        // after a pause, the voice is on to it: the line before stays the
-        // least time only (it was on screen as long as it was said; with
-        // the reading time, 0.5 s late on a real call).
-        if (shown && !shown.r.cut && !line.grow) {
-          at = Math.max(at, shown.at + (line.live && line.onset !== null ? MIN_HOLD_MS : hold(shown.text)));
-        }
+        // streamed line grows as its words are heard, and the line before
+        // it stays the least time only: it was on screen while it was said,
+        // and GPT-Live says up to 21 characters a second (with the reading
+        // time, lines were up to 0.75 s late on real calls).
+        if (shown && !shown.r.cut && !line.grow) at = Math.max(at, shown.at + (line.live ? MIN_HOLD_MS : hold(shown.text)));
         if (endedAt !== null && at > endedAt) {
           replies = [];
           return;

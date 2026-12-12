@@ -44,7 +44,8 @@
 //!   voice. The test records the reply's words as they arrive, the level of
 //!   its voice as the page plays it and each line as it shows, prints when
 //!   each was heard (where its voice goes on after a pause), and fails a
-//!   line more than a second out. `PORTOS_L3_PROBE_OUT`: that record
+//!   line more than 0.6 s out, or with no pause before it, more than 1.1 s
+//!   after its words. `PORTOS_L3_PROBE_OUT`: that record
 //!   as JSON, for a closer look.
 //!
 //! Needs: `codex` on `PATH` (or `PORTOS_L3_CODEX_PATH`), signed in
@@ -1225,8 +1226,10 @@ const PAUSE_MS: f64 = 120.0;
 /// pause once that word arrived (GPT-Live's words run ahead of its voice),
 /// if that is within 1.2 s: a sentence or clause most often starts there.
 /// An estimate: a line that starts with no pause before it may be matched
-/// to a later one, and the rate is the reply's mean.
-fn subtitle_timing(probe: &Value, from: f64) -> Vec<(String, f64)> {
+/// to a later one, and the rate is the reply's mean. Each line: its text,
+/// how late, and with no pause to time it by, how long after its words
+/// arrived.
+fn subtitle_timing(probe: &Value, from: f64) -> Vec<(String, f64, Option<f64>)> {
     let log = probe["log"].as_array().unwrap();
     let at = |e: &Value| e["at"].as_f64().unwrap();
     let reply: Vec<&Value> = log.iter().filter(|e| at(e) > from).collect();
@@ -1276,12 +1279,13 @@ fn subtitle_timing(probe: &Value, from: f64) -> Vec<(String, f64)> {
             arrived.push((words[..k].chars().count(), at(e)));
         }
     }
+    // When a line's first word was heard, and if no pause told, when it arrived.
     let line_heard = |k: usize| {
         if k == 0 {
-            return start;
+            return (start, None);
         }
-        let Some(&(_, came)) = arrived.iter().rev().find(|a| a.0 <= k) else { return heard(k) };
-        pauses.iter().map(|p| p.0).find(|&o| o >= came).filter(|&o| o - came <= 1200.0).unwrap_or_else(|| heard(k))
+        let Some(&(_, came)) = arrived.iter().rev().find(|a| a.0 <= k) else { return (heard(k), Some(f64::NAN)) };
+        pauses.iter().map(|p| p.0).find(|&o| o >= came).filter(|&o| o - came <= 1200.0).map_or((heard(k), Some(came)), |o| (o, None))
     };
     let gaps: Vec<String> = pauses.iter().map(|p| format!("{:.0}+{:.0}", p.0 - p.1 - start, p.1)).collect();
     eprintln!(
@@ -1326,9 +1330,11 @@ fn subtitle_timing(probe: &Value, from: f64) -> Vec<(String, f64)> {
         };
         said = k + text.len();
         let k = words[..k].chars().count();
-        let late = shown - line_heard(k);
-        eprintln!("  line {:>6.0} ms, heard ~{:>6.0}: {late:+6.0} {text:?}", shown - start, line_heard(k) - start);
-        out.push((text, late));
+        let (heard, came) = line_heard(k);
+        let late = shown - heard;
+        let by = came.map_or_else(|| "after a pause".to_owned(), |c| format!("by the rate; {:.0} ms after its words", shown - c));
+        eprintln!("  line {:>6.0} ms, heard ~{:>6.0} ({by}): {late:+6.0} {text:?}", shown - start, heard - start);
+        out.push((text, late, came.map(|c| shown - c)));
     }
     out
 }
@@ -1378,12 +1384,21 @@ fn l3_real_codex_subtitles_keep_up_with_the_voice() {
     }
     let timing = subtitle_timing(&probe, spoke);
     assert!(timing.len() >= 3, "fewer than three lines: {timing:?}");
-    let worst_late = timing.iter().map(|t| t.1).fold(f64::MIN, f64::max);
-    let worst_early = timing.iter().map(|t| t.1).fold(f64::MAX, f64::min);
-    eprintln!("lines {}: latest {worst_late:+.0} ms, earliest {worst_early:+.0} ms", timing.len());
-    // The aim is 250 ms either way; the estimate of when a word is heard is
-    // rougher than that. A line shown with its last word was 2.4 to 5.4 s
-    // late.
-    assert!(worst_late < 1000.0 && worst_early > -1000.0, "subtitles out of time with the voice: {timing:?}");
+    let paused: Vec<f64> = timing.iter().filter(|t| t.2.is_none()).map(|t| t.1).collect();
+    let worst_late = paused.iter().copied().fold(f64::MIN, f64::max);
+    let worst_early = paused.iter().copied().fold(f64::MAX, f64::min);
+    let close = paused.iter().filter(|l| l.abs() <= 250.0).count();
+    eprintln!(
+        "lines {}: {} after a pause, {close} of them within 250 ms, latest {worst_late:+.0} ms, earliest {worst_early:+.0} ms",
+        timing.len(),
+        paused.len()
+    );
+    // The aim is 250 ms either way. Lines after a pause are within 20 ms or
+    // so; the bound leaves room for one matched to the wrong pause. A
+    // clause the voice runs on into has no pause to time it by: it shows a
+    // second after its words at most. A line shown with its last word was
+    // 2.4 to 5.4 s late.
+    assert!(worst_late < 600.0 && worst_early > -600.0, "subtitles out of time with the voice: {timing:?}");
+    assert!(timing.iter().filter_map(|t| t.2).all(|after| after <= 1100.0), "a line long after its words: {timing:?}");
     eprintln!("passed in {:.1} s", started.elapsed().as_secs_f64());
 }

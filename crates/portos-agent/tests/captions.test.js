@@ -418,6 +418,21 @@
     ok("streamed: that line is no longer than a line", C.LINE_CHARS >= lines[0].text.length, lines);
   }
   {
+    // A full line said faster than it is read (21 characters a second, as
+    // GPT-Live can): the next shows when heard, not after its reading time.
+    const clk = clock();
+    const cap = C.create({ now: clk.now });
+    const words = "A quiet beach at sunset feels hushed as the light softens and the horizon glows".split(" ");
+    const pieces = words.map((w, k) => ({ t: 1000 + k * 250, text: ` ${w}` }));
+    const warm = 1000 + words.length * 250;
+    pieces.push({ t: warm, text: " warm." });
+    const lines = play(cap, clk, pieces, []);
+    eq("streamed: the next line when heard", lines.map((l) => [l.text, l.at]), [
+      [words.join(" "), 1000 + C.LEAD_MS],
+      ["warm.", warm + C.LEAD_MS],
+    ]);
+  }
+  {
     // Words that run on into a sentence with no space ("behind.The"): it
     // starts a line all the same.
     const clk = clock();
