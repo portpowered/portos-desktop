@@ -72,6 +72,12 @@
   input:checked + .track::after { transform: translateX(16px); background: var(--portos-brand-ink); }
   .note { color: var(--color-muted-foreground); font-size: 13px; margin: 0; }
   .error { color: var(--color-destructive); font-size: 13px; margin: 0; min-height: 1em; }
+  /* Signed in, the Codex step is its heading alone. */
+  #view-codex.ready h2 { font-size: 18px; }
+  .codex-fix { display: flex; flex-direction: column; gap: var(--space-4); }
+  #view-codex.ready .codex-fix { display: none; }
+  #view-done { align-items: center; justify-content: center; }
+  #view-done h2 { font-size: 48px; font-weight: 800; letter-spacing: -0.02em; }
   footer { display: flex; justify-content: space-between; align-items: center; }
   footer #next { margin-left: auto; }
   .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
@@ -249,7 +255,7 @@
   <img class="mark" src="portos.svg" alt="">
   <div>
     <h1 id="title">Set up Port OS</h1>
-    <p class="sub" id="subtitle">The droid answers when you talk to it, and when your agents finish.</p>
+    <p class="sub" id="subtitle" hidden></p>
   </div>
 </header>
 <ol class="steps" id="progress" aria-hidden="true"><li></li><li></li><li></li><li></li></ol>
@@ -291,38 +297,38 @@
   <audio id="player" preload="auto"></audio>
 </section>
 
+<!-- Signed in, the step is one line (its heading); otherwise what is
+     needed to fix it. -->
 <section id="view-codex" aria-labelledby="h-codex">
   <h2 id="h-codex">Codex</h2>
-  <p class="note">The droid thinks with Codex, signed in with your ChatGPT account.</p>
-  <div class="status"><span class="dot wait" id="codex-dot"></span><span id="codex-message">Checking Codex...</span></div>
-  <div id="codex-login" hidden>
-    <div class="code" id="codex-code"></div>
-    <div class="row" style="margin-top: var(--space-3)">
-      <button class="primary" id="codex-link">Open the sign-in page</button>
+  <div class="codex-fix" id="codex-fix">
+    <p class="note">The droid thinks with Codex, signed in with your ChatGPT account.</p>
+    <div class="status"><span class="dot wait" id="codex-dot"></span><span id="codex-message">Checking Codex...</span></div>
+    <div id="codex-login" hidden>
+      <div class="code" id="codex-code"></div>
+      <div class="row" style="margin-top: var(--space-3)">
+        <button class="primary" id="codex-link">Open the sign-in page</button>
+      </div>
     </div>
-  </div>
-  <div class="row">
-    <button id="codex-refresh">Check again</button>
-    <button id="codex-droid">Open the droid</button>
+    <div class="row">
+      <button id="codex-refresh">Check again</button>
+      <button id="codex-droid">Open the droid</button>
+    </div>
   </div>
 </section>
 
 <section id="view-devices" aria-labelledby="h-devices">
-  <h2 id="h-devices">Microphone and camera</h2>
-  <p class="note">The droid listens through your microphone while you talk to it. Your system asks the first time.</p>
+  <h2 id="h-devices" class="sr-only">Camera</h2>
   <label class="toggle">
-    <span>Let the droid see through your camera</span>
+    <span>Grant permissions to camera</span>
     <input type="checkbox" id="camera" role="switch">
     <span class="track" aria-hidden="true"></span>
   </label>
-  <p class="note">Off by default. You can change it here at any time (Setup... in the Port OS menu).</p>
   <p class="error" id="camera-error" role="status"></p>
 </section>
 
 <section id="view-done" aria-labelledby="h-done">
-  <h2 id="h-done">Done</h2>
-  <p>Port OS runs in the background. Click its icon to open the droid; its menu has Choose agent..., Setup..., Start at sign-in and Quit.</p>
-  <p class="note">Quit closes the icon and the droid's window. Port OS itself keeps running for your other agents.</p>
+  <h2 id="h-done">Done!</h2>
 </section>
 
 <footer id="footer">

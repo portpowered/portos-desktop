@@ -57,12 +57,12 @@
       return;
     }
     $("title").textContent = "Set up Port OS";
-    $("subtitle").textContent = "The droid answers when you talk to it, and when your agents finish.";
-    // The agents step is the character alone.
-    $("subtitle").hidden = SETUP[step] === "view-agents";
+    // The steps have the title alone.
+    $("subtitle").hidden = true;
     show(SETUP[step]);
     document.querySelectorAll("#progress li").forEach((li, i) => li.classList.toggle("on", i <= step));
-    $("back").hidden = step === 0;
+    // Done is "Done!" and the button that closes the window.
+    $("back").hidden = step === 0 || step === SETUP.length - 1;
     const onAgents = SETUP[step] === "view-agents";
     $("next").textContent = onAgents ? pick : step === SETUP.length - 1 ? "Finish" : "Next";
     $("next").disabled = onAgents && (!agent || !agent.installed || choosing);
@@ -853,6 +853,10 @@
     if (state.codex) {
       const c = state.codex;
       const dot = { "signed-in": "ok", missing: "bad", error: "bad" }[c.state] || "wait";
+      // Signed in, the step is one line; otherwise how to fix it.
+      const signedIn = c.state === "signed-in";
+      $("view-codex").classList.toggle("ready", signedIn);
+      $("h-codex").textContent = signedIn ? "You've already logged in! Using Codex." : "Codex";
       $("codex-dot").className = "dot " + dot;
       $("codex-message").textContent = c.message;
       login = c.login;
