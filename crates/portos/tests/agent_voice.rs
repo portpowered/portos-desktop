@@ -66,12 +66,21 @@ const SAY_MS_PER_CHAR: f64 = 67.0;
 /// droid's first reply starting, it tells the fake peer
 /// ([`realtime::READ_TYPE`]), which times the rest of its script from then:
 /// a page held up while it loads reads the same script as a quick one.
+///
+/// What the page shows on the subtitle strip and posts as its speaking flag
+/// is also tagged with the event the page was handling then (`event`, an
+/// index into `events`; `null` for a timer or anything else): a check can
+/// then tell that the page acted as it handled an event, however long its
+/// thread took to get there or to lay the line out.
 const PROBE: &str = r#"
 (() => {
   const p = (window.__probe = { media: [], speaking: [], events: [], subtitles: [], frames: [] });
   const now = () => performance.now();
   const starts = ["output_audio_buffer.started", "output_transcript.added"];
   let read = false;
+  // While the page's own `onmessage` runs: the index in `p.events` of the
+  // message it handles.
+  let handling = null;
   // For a call that times out: the page's warnings, and how its call went.
   const log = (window.__log = []);
   for (const k of ["warn", "error"]) {
@@ -100,23 +109,44 @@ const PROBE: &str = r#"
   md.getUserMedia = (c) => { p.media.push(JSON.parse(JSON.stringify(c))); return gum(c); };
   const fetch0 = window.fetch;
   window.fetch = (u, o) => {
-    if (String(u).startsWith("/v1/speaking")) p.speaking.push({ at: now(), on: String(o && o.body) === "1" });
+    if (String(u).startsWith("/v1/speaking")) p.speaking.push({ at: now(), on: String(o && o.body) === "1", event: handling });
     return fetch0(u, o);
   };
   const channel = RTCPeerConnection.prototype.createDataChannel;
+  const onmessage = Object.getOwnPropertyDescriptor(RTCDataChannel.prototype, "onmessage");
   RTCPeerConnection.prototype.createDataChannel = function (...args) {
     const dc = channel.apply(this, args);
     dc.addEventListener("open", () => log.push({ at: now(), k: "channel open" }));
     dc.addEventListener("close", () => log.push({ at: now(), k: "channel closed" }));
+    // Runs before the page's `onmessage` (set later), for the same message.
+    let reading = null;
     dc.addEventListener("message", (e) => {
+      reading = null;
       try {
         const type = JSON.parse(e.data).type;
-        p.events.push({ at: now(), type });
+        reading = p.events.push({ at: now(), type }) - 1;
         if (!read && starts.includes(type)) {
           read = true;
           dc.send(JSON.stringify({ type: "probe.read" }));
         }
       } catch {}
+    });
+    let handler = null;
+    Object.defineProperty(dc, "onmessage", {
+      configurable: true,
+      get: () => handler,
+      set(f) {
+        handler = f;
+        const tagged = function (e) {
+          handling = reading;
+          try {
+            return f.call(this, e);
+          } finally {
+            handling = null;
+          }
+        };
+        onmessage.set.call(dc, typeof f === "function" ? tagged : f);
+      },
     });
     return dc;
   };
@@ -129,14 +159,22 @@ const PROBE: &str = r#"
     s.addEventListener("look", (e) => log.push({ at: now(), k: "look", text: e.data }));
     return s;
   };
+  // Each line as the page sets it on the strip: before the page lays it out
+  // (a mutation observer reads it only once the page's whole task is done).
   document.addEventListener("DOMContentLoaded", () => {
     const strip = document.getElementById("subtitle");
+    const content = Object.getOwnPropertyDescriptor(Node.prototype, "textContent");
     let last = "";
-    new MutationObserver(() => {
-      const text = strip.textContent;
-      if (text !== last) p.subtitles.push({ at: now(), text });
-      last = text;
-    }).observe(strip, { childList: true, characterData: true, subtree: true });
+    Object.defineProperty(strip, "textContent", {
+      configurable: true,
+      get() { return content.get.call(this); },
+      set(v) {
+        const text = v == null ? "" : String(v);
+        if (text !== last) p.subtitles.push({ at: now(), text, event: handling });
+        last = text;
+        content.set.call(this, v);
+      },
+    });
   });
 })();
 "#;
@@ -613,63 +651,78 @@ fn jsonl(dir: &Path, file: &str) -> Vec<Value> {
     text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
 }
 
-/// When the page received the `n`th event of `kind` (ms, page clock).
-fn event_at(p: &Value, kind: &str, n: usize) -> f64 {
-    p["events"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|e| e["type"] == kind)
-        .nth(n)
-        .and_then(|e| e["at"].as_f64())
-        .unwrap_or_else(|| panic!("no {kind} #{n} in {p}"))
+/// The `n`th event of `kind` the page received: its index in the probe's
+/// `events`, as the probe tags what the page did while handling it.
+fn event_index(p: &Value, kind: &str, n: usize) -> usize {
+    let events = p["events"].as_array().unwrap();
+    events.iter().enumerate().filter(|(_, e)| e["type"] == kind).nth(n).map_or_else(|| panic!("no {kind} #{n} in {p}"), |(i, _)| i)
 }
 
-/// The speaking flag the page posted: (when, on).
-fn speaking(p: &Value) -> Vec<(f64, bool)> {
-    p["speaking"].as_array().unwrap().iter().map(|s| (s["at"].as_f64().unwrap(), s["on"].as_bool().unwrap())).collect()
+/// When the page received the `n`th event of `kind` (ms, page clock).
+fn event_at(p: &Value, kind: &str, n: usize) -> f64 {
+    p["events"][event_index(p, kind, n)]["at"].as_f64().unwrap()
+}
+
+/// The event the probe tagged a record with: the one the page was handling.
+fn handled(record: &Value) -> Option<usize> {
+    record["event"].as_u64().map(|i| i as usize)
+}
+
+/// The speaking flag the page posted: (when, on, the event it was handling).
+fn speaking(p: &Value) -> Vec<(f64, bool, Option<usize>)> {
+    p["speaking"].as_array().unwrap().iter().map(|s| (s["at"].as_f64().unwrap(), s["on"].as_bool().unwrap(), handled(s))).collect()
+}
+
+/// What makes a subtitle line due.
+enum Due {
+    /// The page handling this event (its index in the probe's `events`).
+    On(usize),
+    /// This time on the page's clock, on its own timer.
+    At(f64),
 }
 
 /// The subtitles and the speaking flag: in order, on time, and the cut
 /// reply's later lines never.
 fn check_subtitles_and_barge_in(p: &Value, voice: Voice) {
-    let shown: Vec<(f64, &str)> = p["subtitles"]
+    let shown: Vec<(f64, &str, Option<usize>)> = p["subtitles"]
         .as_array()
         .unwrap()
         .iter()
-        .filter_map(|s| Some((s["at"].as_f64()?, s["text"].as_str()?)))
-        .filter(|(_, t)| !t.is_empty())
+        .filter_map(|s| Some((s["at"].as_f64()?, s["text"].as_str()?, handled(s))))
+        .filter(|(_, t, _)| !t.is_empty())
         .collect();
-    let lines: Vec<&str> = shown.iter().map(|(_, t)| *t).collect();
+    let lines: Vec<&str> = shown.iter().map(|(_, t, _)| *t).collect();
 
-    // When the droid's voice starts, is cut off and starts again, and when
-    // its first two lines are due. All on the page's clock, as the page read
-    // the events, so a runner slow to deliver them moves the bounds too.
+    // When the droid's voice starts, is cut off (and the event that cuts it)
+    // and starts again, all on the page's clock as the page read the events;
+    // and what makes its first two lines due:
     // - A Realtime API reply's first line is due when the page has both its
-    //   audio start and its words; the second 29 characters (1.94 s) of
-    //   speech later, on the page's own timer.
+    //   audio start and its words: as it handles the later of the two. The
+    //   second is due 29 characters (1.94 s) of speech after the voice
+    //   started, on the page's own timer.
     // - GPT-Live's lines are due as their pieces arrive: the first line ends
     //   in the second piece, the second line is the third piece.
-    let (started, cut, next, first_due, second_due) = match voice {
+    let (started, cut_by, next, first_by, second) = match voice {
         Voice::Realtime => {
             let started = event_at(p, "output_audio_buffer.started", 0);
-            let words = event_at(p, "response.output_audio_transcript.delta", 0);
+            let words = event_index(p, "response.output_audio_transcript.delta", 0);
             (
                 started,
-                event_at(p, "output_audio_buffer.cleared", 0),
+                event_index(p, "output_audio_buffer.cleared", 0),
                 event_at(p, "output_audio_buffer.started", 1),
-                started.max(words),
-                started + 29.0 * SAY_MS_PER_CHAR,
+                event_index(p, "output_audio_buffer.started", 0).max(words),
+                Due::At(started + 29.0 * SAY_MS_PER_CHAR),
             )
         }
         Voice::Live => (
             event_at(p, "output_transcript.added", 0),
-            event_at(p, "turn.done", 0),
+            event_index(p, "turn.done", 0),
             event_at(p, "output_transcript.added", 3),
-            event_at(p, "output_transcript.added", 1),
-            event_at(p, "output_transcript.added", 2),
+            event_index(p, "output_transcript.added", 1),
+            Due::On(event_index(p, "output_transcript.added", 2)),
         ),
     };
+    let cut = p["events"][cut_by]["at"].as_f64().unwrap();
     // The lines in order; the cut reply's words after the cut never. A line
     // already due when the page reads the cut was heard, so it shows: on
     // the Realtime API the third line is due 48 characters into the reply,
@@ -686,21 +739,31 @@ fn check_subtitles_and_barge_in(p: &Value, voice: Voice) {
     assert_eq!(lines, want, "subtitles (cut read {:.0} ms into the reply): {p}", cut - started);
     assert!(!lines.contains(&script::AFTER_CUT), "words after the cut showed: {p}");
 
-    // A line shows when it is due, never before. A line the page's events
-    // make due shows as the page handles that event (the probe reads it in
-    // the same task), so 150 ms is plenty. A line the page's timer makes due
-    // may show late on a busy page, as a timer fires when the page is free.
-    let (first, second) = (shown[0].0, shown[1].0);
-    let late = |line: f64, due: f64, slack: f64| line < due - 50.0 || line > due + slack;
-    assert!(!late(first, first_due, 150.0), "first line at {first}, due at {first_due} (voice from {started})");
-    let slack = if voice == Voice::Realtime { 600.0 } else { 150.0 };
-    assert!(!late(second, second_due, slack), "second line at {second}, due at {second_due} (first at {first})");
+    // A line shows when it is due, never before. A line an event makes due
+    // shows as the page handles that event: the probe tags the line with
+    // the event the page was handling as it set it. No time bound: the page
+    // may take its time over the event (a loaded Windows runner once took
+    // 181 ms from reading the words to the line's layout), but it shows the
+    // line in that same task, neither before nor in a later one. A line the page's
+    // timer makes due may show late on a busy page, as a timer fires when
+    // the page is free.
+    let on = |n: usize, by: usize| {
+        let (at, text, event) = shown[n];
+        assert_eq!(event, Some(by), "{text:?} shown at {at} while the page handled event {event:?}, not {by} ({}): {p}", p["events"][by]);
+    };
+    on(0, first_by);
+    match second {
+        Due::On(by) => on(1, by),
+        Due::At(due) => {
+            let (first, second) = (shown[0].0, shown[1].0);
+            assert!((due - 50.0..=due + 600.0).contains(&second), "second line at {second}, due at {due} (first at {first})");
+        }
+    }
 
-    // The server's cut: the page says the voice stopped right away.
+    // The server's cut: the page says the voice stopped as it handles it.
     let speaking = speaking(p);
-    let stop = speaking.iter().find(|(at, on)| !on && *at >= cut - 1.0).unwrap_or_else(|| panic!("no stop after the cut: {p}"));
-    assert!(stop.0 - cut < 200.0, "speaking stopped {} ms after the cut", stop.0 - cut);
-    assert!(speaking.iter().any(|(at, on)| *on && *at < cut), "speaking never started: {p}");
+    assert!(speaking.iter().any(|(_, on, by)| !on && *by == Some(cut_by)), "no stop as the page handled the cut (event {cut_by}): {p}");
+    assert!(speaking.iter().any(|(at, on, _)| *on && *at < cut), "speaking never started: {p}");
 
     // And the worker leaves `speaking` before the next reply starts.
     let frames: Vec<(f64, &str)> =
@@ -716,7 +779,7 @@ fn check_false_trigger(p: &Value) {
     let end = event_at(p, "output_audio_buffer.stopped", 0);
     let speaking = speaking(p);
     assert!(
-        !speaking.iter().any(|(at, on)| !on && (trigger - 1.0..end - 1.0).contains(at)),
+        !speaking.iter().any(|(at, on, _)| !on && (trigger - 1.0..end - 1.0).contains(at)),
         "the voice was reported stopped after a false trigger: {p}"
     );
 }
@@ -874,9 +937,12 @@ fn realtime_a_cut_read_late() {
     check_subtitles_and_barge_in(p, Voice::Realtime);
     let subtitles = p["subtitles"].as_array().unwrap();
     assert!(subtitles.iter().any(|s| s["text"] == script::CUT), "the page was busy past the third line, which shows: {p}");
-    let next = event_at(p, "output_audio_buffer.started", 1);
-    let shown = subtitles.iter().find(|s| s["text"] == script::NEXT).and_then(|s| s["at"].as_f64()).unwrap();
-    assert!(shown - next < 300.0, "the next reply's line showed {} ms after its voice", shown - next);
+    // The next reply's line is whole with its transcript (`...done`, after
+    // its voice started): it replaces the cut reply's line as the page
+    // handles that, with no wait for the cut line's reading time.
+    let whole = event_index(p, "response.audio_transcript.done", 0);
+    let shown = subtitles.iter().find(|s| s["text"] == script::NEXT).unwrap();
+    assert_eq!(handled(shown), Some(whole), "the next reply's line {shown} showed apart from its transcript ({}): {p}", p["events"][whole]);
 }
 
 /// A call Codex answers later than the session's idle time
@@ -1010,7 +1076,7 @@ fn check_gesture_while_speaking(seen: &Seen, name: &str) {
     let p = &seen.probe;
     let (started, cut) = (event_at(p, "output_audio_buffer.started", 0), event_at(p, "output_audio_buffer.cleared", 0));
     assert!((started..cut).contains(&at), "gesture at {at}, speech from {started} to {cut}");
-    assert!(speaking(p).iter().any(|(t, on)| *on && *t < at), "not speaking when the gesture started: {p}");
+    assert!(speaking(p).iter().any(|(t, on, _)| *on && *t < at), "not speaking when the gesture started: {p}");
     // It moved the eyes, and ended on time (a nod is 1.1 s).
     let ms = portos_agent::gestures::builtins().into_iter().find(|b| b.name == name).unwrap().duration_ms as f64;
     let ended = played[0]["ended"].as_f64().unwrap_or_else(|| panic!("the gesture never ended: {g}"));
