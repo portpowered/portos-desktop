@@ -225,7 +225,8 @@ impl Droid {
             problems,
             status: status_tx,
             paused: paused_tx,
-            _wake_loop: wake_loop,
+            wake_loop,
+            tray: None,
         };
         actor.handle(Event::SetupNeeded("Starting Codex".into()));
         let task = tokio::spawn(actor.run(paths, cmds, requests, wakes));
@@ -329,7 +330,9 @@ struct Actor {
     problems: Vec<String>,
     status: watch::Sender<Status>,
     paused: watch::Sender<bool>,
-    _wake_loop: Option<wake::WakeLoop>,
+    wake_loop: Option<wake::WakeLoop>,
+    /// The `portos-tray` beside `portos`, for the window's menu.
+    tray: Option<crate::tray::Tray>,
 }
 
 impl Actor {
@@ -344,6 +347,7 @@ impl Actor {
         let (events_tx, mut events) = mpsc::channel::<BrainEvent>(64);
         let start = done_tx.clone();
         self.realtime_evidence = paths.codex_home.parent().map(|data| (paths.codex.clone(), data.to_owned()));
+        self.tray = Some(crate::tray::Tray::beside(&paths.portos, &paths.portos_home));
         let camera = self.settings.sees().then(|| self.avatar.camera());
         let (gestures, surfaces) = (Some(self.avatar.gestures()), Some(self.avatar.surfaces()));
         tokio::spawn(async move {
@@ -357,9 +361,7 @@ impl Actor {
                 Some(cmd) = cmds.recv() => self.command(cmd, &done_tx),
                 Some(req) = requests.recv() => self.request(req, &done_tx),
                 Some(()) = wakes.recv() => {
-                    if self.brain.is_some() {
-                        let _ = self.try_handle(Event::Wake(Origin::Wake), &done_tx);
-                    }
+                    let _ = self.wake(Origin::Wake, &done_tx);
                 }
                 Some(event) = events.recv() => self.brain_event(event, &done_tx),
                 Some(d) = done.recv() => self.done(d, &done_tx),
@@ -408,10 +410,22 @@ impl Actor {
                 };
                 let _ = reply.send(started);
             }
-            AvatarRequest::Wake => {
-                if self.brain.is_some() {
-                    self.handle(Event::Wake(Origin::User));
-                }
+            AvatarRequest::Wake { reply } => {
+                let _ = reply.send(self.wake(Origin::User, done));
+            }
+            AvatarRequest::Tray { action, reply } => {
+                let tray = self.tray.clone();
+                tokio::spawn(async move {
+                    let answer = match (tray, action) {
+                        (None, _) => Err(crate::tray::NOT_INSTALLED.to_owned()),
+                        (Some(tray), None) => Ok(tray.status().await),
+                        (Some(tray), Some(action)) => tray.act(action).await,
+                    };
+                    if let Err(why) = &answer {
+                        eprintln!("agent: tray action {action:?} not done: {why}");
+                    }
+                    let _ = reply.send(answer);
+                });
             }
             AvatarRequest::Speaking(on) => self.handle(Event::Speaking(on)),
             AvatarRequest::Ended => {
@@ -420,9 +434,19 @@ impl Actor {
                 self.handle(Event::CallEnded);
             }
             AvatarRequest::Call { sdp, reply } => {
-                let Some(brain) = self.brain.clone().filter(|_| self.settings.voice != Voice::Off && self.machine.session().is_some())
-                else {
-                    let _ = reply.send(Err("no voice call now".into()));
+                let refused = if self.brain.is_none() {
+                    Some("Codex isn't ready")
+                } else if self.settings.voice == Voice::Off {
+                    Some("the voice is off")
+                } else if self.machine.session().is_none() {
+                    Some("the session ended before the call started")
+                } else {
+                    None
+                };
+                let (Some(brain), None) = (self.brain.clone(), refused) else {
+                    let why = refused.unwrap_or("Codex isn't ready");
+                    eprintln!("agent: voice call refused: {why}");
+                    let _ = reply.send(Err(why.to_owned()));
                     return;
                 };
                 self.call_up = true;
@@ -495,10 +519,28 @@ impl Actor {
                 }
                 self.handle(Event::Activity);
             }
-            BrainEvent::CallClosed => {
-                self.words = Said::default();
-                self.call_up = false;
-                self.handle(Event::CallEnded);
+            BrainEvent::CallClosed { thread, reason } => {
+                // Only the close of the call that is up ends it: Codex also
+                // closes a call it replaces with the one being set up, and
+                // reports again the close of a call already hung up.
+                let current = self.call_up && self.calls_pending == 0;
+                let spoiled = reason.as_deref() == Some(crate::codex::HISTORY_RECOVERY_REQUIRED);
+                // A call Codex ended on its side (a lost connection) can
+                // leave its thread taking no more calls until it is reloaded:
+                // the next call starts a new thread. Not while a call is
+                // being set up on it.
+                if (current || spoiled)
+                    && self.calls_pending == 0
+                    && let Some(brain) = self.brain.clone()
+                {
+                    tokio::spawn(async move { brain.forget_thread(thread).await });
+                }
+                if current {
+                    eprintln!("agent: Codex ended the voice call ({})", reason.as_deref().unwrap_or("no reason"));
+                    self.words = Said::default();
+                    self.call_up = false;
+                    self.handle(Event::CallEnded);
+                }
             }
             BrainEvent::LoginCompleted { success } => {
                 self.login = None;
@@ -604,6 +646,20 @@ impl Actor {
         }
     }
 
+    /// A wake (a click or the wake word): the session it opens or finds, or
+    /// why the droid cannot take it, which the worker logs.
+    fn wake(&mut self, origin: Origin, done: &mpsc::Sender<Done>) -> Result<(), String> {
+        let taken = if self.brain.is_some() { self.try_handle(Event::Wake(origin), done) } else { Err(MachineError::NotReady) };
+        taken.map_err(|_| {
+            let why = match self.machine.state() {
+                State::Setup(_) if self.brain.is_some() => "Sign in to ChatGPT first",
+                _ => "Codex isn't ready",
+            };
+            eprintln!("agent: wake ignored: {why}");
+            why.to_owned()
+        })
+    }
+
     /// Handles an event nobody waits on: a refusal is not an error here.
     fn handle(&mut self, event: Event) {
         if let Ok(effects) = self.machine.handle(event, Instant::now()) {
@@ -668,6 +724,7 @@ impl Actor {
         self.frame.voice = self.settings.voice != Voice::Off && self.brain.is_some();
         self.frame.camera = self.settings.sees();
         self.frame.camera_stills = self.settings.stills();
+        self.frame.wake_word = self.wake_loop.is_some();
         self.avatar.publish(self.frame.clone());
         let _ = self.paused.send(self.machine.session().is_some() || !matches!(state, State::Idle | State::Error(_)));
         let status = Status {

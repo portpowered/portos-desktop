@@ -61,7 +61,7 @@ async fn call_returns_the_sdp_answer_and_close_is_reported() {
     assert_eq!(brain.call("v=0 offer", Voice::Live, None).await.unwrap(), "v=0 fake-answer");
     brain.end_call().await;
     let event = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.unwrap();
-    assert_eq!(event, Some(BrainEvent::CallClosed));
+    assert!(matches!(event, Some(BrainEvent::CallClosed { .. })), "{event:?}");
     brain.stop().await;
 }
 
@@ -133,7 +133,7 @@ async fn hanging_up_stops_a_running_turn() {
     assert_eq!(e.code, error_codes::OUTCOME_UNKNOWN);
     assert_eq!(reason(&e), Some(TURN_CANCELLED));
     let event = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.unwrap();
-    assert_eq!(event, Some(BrainEvent::CallClosed));
+    assert!(matches!(event, Some(BrainEvent::CallClosed { .. })), "{event:?}");
     logged(home.path(), "interrupted turn-1").await;
     // Codex is still there for the next turn.
     assert_eq!(brain.turn("again").await.unwrap(), "You said: again");
@@ -364,7 +364,10 @@ fn transcript_and_login_notes_become_events() {
         note(json!({"method": "account/login/completed", "params": {"success": false}})),
         Some(BrainEvent::LoginCompleted { success: false })
     );
-    assert_eq!(note(json!({"method": "thread/realtime/closed", "params": {"threadId": "t"}})), Some(BrainEvent::CallClosed));
+    assert_eq!(
+        note(json!({"method": "thread/realtime/closed", "params": {"threadId": "t", "reason": "transport_closed"}})),
+        Some(BrainEvent::CallClosed { thread: "t".into(), reason: Some("transport_closed".into()) })
+    );
     assert_eq!(note(json!({"method": "item/started", "params": {}})), None);
 }
 

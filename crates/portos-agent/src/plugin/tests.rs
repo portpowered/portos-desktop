@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use portos_testkit::workspace_bin;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::*;
 
@@ -382,4 +382,198 @@ async fn the_stock_codex_refusing_the_realtime_voice_is_reported_and_kept() {
     let evidence: crate::doctor::RealtimeEvidence = serde_json::from_str(&evidence).unwrap();
     assert_eq!((evidence.codex, evidence.works), (codex, false));
     assert!(evidence.refusal.unwrap().contains("AVAS"));
+}
+
+/// Posts `body` to the avatar page's `path`, as the page does; the raw
+/// response.
+async fn page_post(droid: &Droid, path: &str, body: &[u8]) -> String {
+    page_request(droid, "POST", path, body).await
+}
+
+/// Sends a `method` request with `body` to the avatar page's `path`; the
+/// raw response.
+async fn page_request(droid: &Droid, method: &str, path: &str, body: &[u8]) -> String {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let url = droid.url().unwrap().to_owned();
+    let (host, token) = url.trim_start_matches("http://").split_once("/?t=").unwrap();
+    let mut stream = tokio::net::TcpStream::connect(host).await.unwrap();
+    let head = format!("{method} {path}?t={token} HTTP/1.1\r\nHost: {host}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+    stream.write_all(head.as_bytes()).await.unwrap();
+    stream.write_all(body).await.unwrap();
+    let mut reply = String::new();
+    tokio::time::timeout(Duration::from_secs(10), stream.read_to_string(&mut reply)).await.unwrap().unwrap();
+    reply
+}
+
+/// A droid on the fake Codex with `voice = "live"` whose Codex home has
+/// `files` (name, contents).
+async fn live_droid(files: &[(&str, &str)]) -> (tempfile::TempDir, Droid) {
+    let dir = tempfile::tempdir().unwrap();
+    let codex_home = dir.path().join("codex");
+    std::fs::create_dir_all(&codex_home).unwrap();
+    for (name, contents) in files {
+        std::fs::write(codex_home.join(name), contents).unwrap();
+    }
+    let paths = Paths {
+        codex_home,
+        codex: workspace_bin("portos-fake-codex"),
+        portos: dir.path().join("portos"),
+        portos_home: dir.path().join("home"),
+        avatar_window: dir.path().join("no-window"),
+        avatar_data: dir.path().join("webview"),
+    };
+    let settings =
+        Settings::from_config(&json!({"avatar": "none", "wake_engine": "off", "session_idle_seconds": 30, "voice": "live"})).unwrap();
+    let droid = Droid::start(settings, paths, None).await.unwrap();
+    until(&droid, "idle", |s| s.state == "idle").await;
+    (dir, droid)
+}
+
+/// A click on the character, then the call the page makes for the session
+/// it opens: the call is answered.
+async fn click_and_call(droid: &Droid) -> String {
+    let reply = page_post(droid, "/v1/wake", b"").await;
+    assert!(reply.starts_with("HTTP/1.1 204"), "{reply}");
+    let s = until(droid, "a session", |s| s.state == "listening" && s.session.is_some()).await;
+    let reply = page_post(droid, "/v1/call", b"v=0 offer").await;
+    assert!(reply.starts_with("HTTP/1.1 200") && reply.ends_with("v=0 fake-answer"), "{reply}");
+    s.session.unwrap()
+}
+
+/// Codex loses the call on its side (its realtime connection is reset)
+/// and cannot save the call's history, so that thread takes no more calls
+/// (as on the user's machine): the session ends, and the next click starts
+/// a new session whose call is answered, on a new thread. Before, every
+/// later call went to the old thread and failed, until a restart.
+#[tokio::test]
+async fn a_call_codex_drops_does_not_stop_the_next_click() {
+    let (dir, droid) = live_droid(&[("fake-call-drop-ms", "300"), ("fake-call-drop-recovery", "")]).await;
+    let first = click_and_call(&droid).await;
+    let s = until(&droid, "the dropped call to end the session", |s| s.session.is_none()).await;
+    assert_eq!(s.state, "idle");
+    let second = click_and_call(&droid).await;
+    assert_ne!(first, second);
+    let calls = std::fs::read_to_string(dir.path().join("codex").join("calls.log")).unwrap();
+    assert_eq!(calls.lines().filter(|l| l.starts_with("v3")).count(), 2, "{calls}");
+    let threads = std::fs::read_to_string(dir.path().join("codex").join("threads.log")).unwrap_or_default();
+    assert_eq!(threads.lines().count(), 2, "a new thread for the second call: {threads}");
+}
+
+/// A second call in the same session (the window reloaded mid-call):
+/// Codex closes the first call on that thread as the new one starts, and
+/// that close is not the new call's end. Before, it ended the session
+/// while the new call was being set up.
+#[tokio::test]
+async fn closing_the_call_a_new_one_replaces_keeps_the_session() {
+    let (_dir, droid) = live_droid(&[]).await;
+    let session = click_and_call(&droid).await;
+    let reply = page_post(&droid, "/v1/call", b"v=0 offer").await;
+    assert!(reply.starts_with("HTTP/1.1 200") && reply.ends_with("v=0 fake-answer"), "{reply}");
+    // The close was read before the answer; a wake after both is served
+    // in order, so the session is still there for it to find.
+    let reply = page_post(&droid, "/v1/wake", b"").await;
+    assert!(reply.starts_with("HTTP/1.1 204"), "{reply}");
+    let s = droid.status();
+    assert_eq!((s.state.as_str(), s.session.as_deref()), ("listening", Some(session.as_str())));
+}
+
+/// A click the droid cannot serve is answered with why, not a quiet 204.
+#[tokio::test]
+async fn a_wake_before_codex_is_ready_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths {
+        codex_home: dir.path().join("codex"),
+        codex: dir.path().join("no-codex"),
+        portos: dir.path().join("portos"),
+        portos_home: dir.path().join("home"),
+        avatar_window: dir.path().join("no-window"),
+        avatar_data: dir.path().join("webview"),
+    };
+    let settings = Settings::from_config(&json!({"avatar": "none", "wake_engine": "off", "voice": "live"})).unwrap();
+    let droid = Droid::start(settings, paths, None).await.unwrap();
+    until(&droid, "the missing Codex", |s| s.state == "error").await;
+    let reply = page_post(&droid, "/v1/wake", b"").await;
+    assert!(reply.starts_with("HTTP/1.1 409"), "{reply}");
+    assert!(reply.ends_with("Codex isn't ready"), "{reply}");
+    assert_eq!(droid.status().session, None);
+}
+
+/// A droid whose `portos` is in `bin`, with the given `portos-tray` (a
+/// copy of the fake) beside it or none.
+async fn droid_beside_tray(with_tray: bool) -> (tempfile::TempDir, PathBuf, Droid) {
+    let dir = tempfile::tempdir().unwrap();
+    let (bin, home) = (dir.path().join("bin"), dir.path().join("home"));
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(dir.path().join("codex")).unwrap();
+    if with_tray {
+        std::fs::copy(workspace_bin("portos-fake-tray"), bin.join(exe("portos-tray"))).unwrap();
+    }
+    let paths = Paths {
+        codex_home: dir.path().join("codex"),
+        codex: dir.path().join("no-codex"),
+        portos: bin.join(exe("portos")),
+        portos_home: home.clone(),
+        avatar_window: dir.path().join("no-window"),
+        avatar_data: dir.path().join("webview"),
+    };
+    let settings = Settings::from_config(&json!({"avatar": "none", "wake_engine": "off"})).unwrap();
+    let droid = Droid::start(settings, paths, None).await.unwrap();
+    (dir, home, droid)
+}
+
+/// The response's status line and body.
+fn status_and_body(reply: &str) -> (&str, &str) {
+    let (head, body) = reply.split_once("\r\n\r\n").unwrap();
+    (head.lines().next().unwrap(), body)
+}
+
+/// The window's menu (`/v1/tray`) runs the `portos-tray` beside `portos`
+/// for the droid's home: Choose agent and Setup only when a tray runs,
+/// Start at sign-in whenever the tray can, and a tray that fails says why.
+#[tokio::test]
+async fn the_window_menu_runs_the_tray_beside_portos() {
+    let (_dir, home, droid) = droid_beside_tray(true).await;
+    let reply = page_request(&droid, "GET", "/v1/tray", b"").await;
+    let (line, body) = status_and_body(&reply);
+    assert!(line.starts_with("HTTP/1.1 200"), "{reply}");
+    let want = json!({"available": true, "running": false, "startAtSignIn": false, "reason": crate::tray::NOT_RUNNING});
+    assert_eq!(serde_json::from_str::<Value>(body).unwrap(), want);
+
+    // No tray runs: Choose agent says so, and starts none.
+    let reply = page_post(&droid, "/v1/tray", b"choose-agent").await;
+    assert!(reply.starts_with("HTTP/1.1 409") && reply.ends_with(crate::tray::NOT_RUNNING), "{reply}");
+    // Start at sign-in needs no running tray.
+    let reply = page_post(&droid, "/v1/tray", b"start-at-sign-in on").await;
+    let (line, body) = status_and_body(&reply);
+    assert!(line.starts_with("HTTP/1.1 200"), "{reply}");
+    assert_eq!(serde_json::from_str::<Value>(body).unwrap()["startAtSignIn"], json!(true), "{reply}");
+
+    std::fs::write(home.join("fake-tray-running"), "").unwrap();
+    for action in ["choose-agent", "setup", "start-at-sign-in off"] {
+        let reply = page_post(&droid, "/v1/tray", action.as_bytes()).await;
+        assert!(reply.starts_with("HTTP/1.1 200"), "{action}: {reply}");
+    }
+    let log = std::fs::read_to_string(home.join("fake-tray.log")).unwrap();
+    let acted: Vec<&str> = log.lines().filter(|l| *l != "--status").collect();
+    assert_eq!(acted, ["--start-at-sign-in on", "--choose-agent", "--setup", "--start-at-sign-in off"]);
+
+    std::fs::write(home.join("fake-tray-fail"), "").unwrap();
+    let reply = page_post(&droid, "/v1/tray", b"setup").await;
+    assert!(reply.starts_with("HTTP/1.1 409") && reply.ends_with("The Port OS tray failed: the running tray did not answer"), "{reply}");
+    let reply = page_post(&droid, "/v1/tray", b"quit").await;
+    assert!(reply.starts_with("HTTP/1.1 400"), "{reply}");
+}
+
+/// With no `portos-tray` beside `portos` (Linux, a developer build), the
+/// menu says the tray isn't installed.
+#[tokio::test]
+async fn the_window_menu_without_a_tray_says_it_is_not_installed() {
+    let (_dir, _home, droid) = droid_beside_tray(false).await;
+    let reply = page_request(&droid, "GET", "/v1/tray", b"").await;
+    let (_, body) = status_and_body(&reply);
+    let want = json!({"available": false, "running": false, "startAtSignIn": null, "reason": crate::tray::NOT_INSTALLED});
+    assert_eq!(serde_json::from_str::<Value>(body).unwrap(), want);
+    let reply = page_post(&droid, "/v1/tray", b"setup").await;
+    assert!(reply.starts_with("HTTP/1.1 409") && reply.ends_with(crate::tray::NOT_INSTALLED), "{reply}");
 }

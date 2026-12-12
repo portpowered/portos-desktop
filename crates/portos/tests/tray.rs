@@ -276,3 +276,50 @@ fn an_upgraded_bundle_replaces_the_home_copy_of_the_droid() {
     let installed = th.home.plugin_dir("agent", "0.1.0").join("config.schema.json");
     assert_eq!(std::fs::read_to_string(installed).unwrap(), format!("{text}\n"));
 }
+
+/// `--choose-agent` hands its request to the tray already running for the
+/// home, and `--status` (with the home in `PORTOS_HOME`, as the droid's
+/// window menu runs it) sees that tray. A stand-in listens on the tray's
+/// endpoint and holds its lock, so no real tray starts.
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn choose_agent_and_status_reach_the_running_tray() {
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
+
+    let th = TestHome::new();
+    std::fs::create_dir_all(th.home.state_dir()).unwrap();
+    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(th.home.state_dir().join("tray.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+    let got = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen = Arc::clone(&got);
+    let on: portos_runtime::ipc::OnConnection = Arc::new(move |stream, _| {
+        let seen = Arc::clone(&seen);
+        tokio::spawn(async move {
+            let (r, mut w) = tokio::io::split(stream);
+            let mut line = String::new();
+            if tokio::io::BufReader::new(r).read_line(&mut line).await.is_ok() {
+                seen.lock().unwrap().push(line.trim().to_owned());
+                let _ = w.write_all(b"ok\n").await;
+                let _ = w.flush().await;
+            }
+        });
+    });
+    let stop = tokio_util::sync::CancellationToken::new();
+    let _server = {
+        let _in = rt.enter();
+        portos_runtime::ipc::listen(&portos_runtime::ipc::tray_endpoint(&th.home), on, stop.clone()).unwrap()
+    };
+
+    let tray = workspace_bin("portos-tray");
+    let o = Command::new(&tray).arg("--home").arg(th.path()).arg("--choose-agent").stdin(Stdio::null()).output().unwrap();
+    assert!(o.status.success(), "{}", text(&o));
+    let o = Command::new(&tray).arg("--status").env("PORTOS_HOME", th.path()).stdin(Stdio::null()).output().unwrap();
+    assert!(o.status.success(), "{}", text(&o));
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["running"], true, "{v}");
+    assert!(v["startAtSignIn"].is_boolean(), "{v}");
+    assert_eq!(*got.lock().unwrap(), ["choose", "ping"]);
+    stop.cancel();
+}

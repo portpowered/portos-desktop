@@ -265,6 +265,7 @@ async fn events_stream_latest_frame() {
         voice: false,
         camera: false,
         camera_stills: false,
+        wake_word: false,
         session: None,
         say: None,
         show: None,
@@ -297,8 +298,17 @@ async fn events_stream_latest_frame() {
 async fn wake_speaking_ended_are_forwarded() {
     let (server, mut rx) = plain_server().await;
 
+    let worker = tokio::spawn(async move {
+        for answer in [Ok(()), Err("Codex isn't ready".to_owned())] {
+            let AvatarRequest::Wake { reply } = next_request(&mut rx).await else { panic!("not a wake") };
+            reply.send(answer).unwrap();
+        }
+        rx
+    });
     assert_eq!(request(&server, "POST", "/v1/wake", b"").await.status, 204);
-    assert!(matches!(next_request(&mut rx).await, AvatarRequest::Wake));
+    let refused = request(&server, "POST", "/v1/wake", b"").await;
+    assert_eq!((refused.status, refused.body.as_slice()), (409, b"Codex isn't ready".as_slice()));
+    let mut rx = worker.await.unwrap();
 
     assert_eq!(request(&server, "POST", "/v1/speaking", b"1").await.status, 204);
     assert!(matches!(next_request(&mut rx).await, AvatarRequest::Speaking(true)));

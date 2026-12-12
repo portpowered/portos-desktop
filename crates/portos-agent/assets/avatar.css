@@ -106,6 +106,30 @@ body[data-state="error"] .ball {
   box-shadow: 0 0 3vw rgba(255, 106, 85, 0.9), 0 0 9vw rgba(255, 106, 85, 0.5);
 }
 
+/* Asleep (idle, no session): the eyes half close, dim and breathe slowly.
+   Only opacity animates, so the compositor does it without repainting; a
+   session wakes them in the eyes' usual 220 ms. */
+body.asleep .eye {
+  transform: scaleY(0.36) translateY(22%);
+  opacity: 0.6;
+  transition: transform 900ms ease, filter 900ms ease, opacity 900ms ease;
+  animation: droid-breathe 6s ease-in-out infinite;
+}
+
+body.asleep .ball {
+  box-shadow: 0 0 1.5vw rgba(79, 216, 255, 0.55), 0 0 4vw rgba(79, 216, 255, 0.25);
+}
+
+@keyframes droid-breathe {
+  0%,
+  100% {
+    opacity: 0.42;
+  }
+  50% {
+    opacity: 0.72;
+  }
+}
+
 @keyframes think {
   0%,
   100% {
@@ -287,6 +311,92 @@ body[data-gesture="thinking"] .eyes {
 #bubble.shown {
   opacity: 1;
   transform: none;
+}
+
+/* ---- Call status ---------------------------------------------------------- */
+
+/* A small pill under the window strip: connecting, listening, thinking,
+   speaking, a call that ended or failed; idle, sleeping or waiting for the
+   wake word. Hidden during setup and errors. */
+#status {
+  position: fixed;
+  top: calc(22px + var(--space-2, 8px));
+  left: 50%;
+  max-width: calc(100vw - 2 * var(--space-4, 16px));
+  box-sizing: border-box;
+  padding: var(--space-1, 4px) var(--space-3, 12px);
+  border-radius: 999px;
+  background: var(--droid-surface);
+  color: var(--droid-text);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 0;
+  transform: translate(-50%, -4px);
+  transition: opacity 200ms ease, transform 200ms ease;
+  pointer-events: none;
+}
+
+#status.shown {
+  opacity: 0.92;
+  transform: translate(-50%, 0);
+}
+
+#status::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 6px;
+  border-radius: 50%;
+  vertical-align: 1px;
+  background: currentColor;
+  opacity: 0.6;
+}
+
+#status[data-kind="busy"]::before {
+  animation: droid-status-pulse 1s ease-in-out infinite alternate;
+}
+
+#status[data-kind="live"]::before {
+  background: #4ade80;
+  opacity: 1;
+}
+
+/* Sleeping or waiting: quieter, with a dim dot. */
+#status[data-kind="idle"] {
+  color: var(--droid-muted);
+}
+
+#status[data-kind="failed"] {
+  white-space: normal;
+  border-radius: var(--radius-2xl, 16px);
+  text-align: center;
+}
+
+#status[data-kind="failed"]::before {
+  background: #f87171;
+  opacity: 1;
+}
+
+/* Signing in: the sign-in card says what to do. */
+body.login #status {
+  display: none;
+}
+
+@keyframes droid-status-pulse {
+  from { opacity: 0.25; }
+  to { opacity: 0.9; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #status, #status[data-kind="busy"]::before, body.asleep .eye {
+    transition: none;
+    animation: none;
+  }
 }
 
 /* ---- Sign-in card ------------------------------------------------------- */

@@ -194,7 +194,7 @@ const NO_CAMERA: &str = r#"
 /// eyes' movement and the voice's level each frame.
 const GESTURE_PROBE: &str = r#"
 (() => {
-  const g = (window.__gestures = { frames: 0, played: [], samples: [], emotions: [], fetched: [], mouths: [], mounted: false });
+  const g = (window.__gestures = { frames: 0, played: [], samples: [], emotions: [], fetched: [], mouths: [], states: [], mounted: false });
   const now = () => performance.now();
   const Source = window.EventSource;
   window.EventSource = function (...args) {
@@ -273,7 +273,7 @@ const VRM_STUB: &str = r#"
       ready = o.ready;
       g().mounted = true;
       return {
-        state() {},
+        state(name) { g().states.push(name); },
         mouth(shape) { g().mouths.push({ at: now(), shape: shape === undefined ? null : shape }); },
         emotion(name) {
           g().emotions.push({ at: now(), name: name === undefined ? null : name });
@@ -1141,4 +1141,124 @@ fn each_gesture_plays_on_the_page() {
     let length = last["ended"].as_f64().unwrap() - last["at"].as_f64().unwrap();
     assert!((1350.0..1900.0).contains(&length), "thumbs_up played {length} ms, not about 1400");
     eprintln!("gestures: {} played, {each:?} each from start-session to the page playing it", played.len());
+
+    // With no session the character sleeps (Echo's "sleeping" pose); the
+    // next session wakes it.
+    let o = run(h, &["--no-ephemeral", "--json", "devices", "show", "agent/assistant"]);
+    let id = serde_json::from_slice::<Value>(&o.stdout).unwrap()["attributes"]["session-id"].as_str().unwrap().to_owned();
+    let body = json!({"sessionId": id}).to_string();
+    let o = run(h, &["--no-ephemeral", "devices", "control", "agent/assistant", "assistant-session", "end-session", "--body", &body]);
+    assert!(o.status.success(), "{}", text(&o));
+    let last_pose = |page: &mut browser::Cdp| page.eval("window.__gestures.states.at(-1) || null").ok();
+    wait_for(Duration::from_secs(10), "the character to sleep", || (last_pose(&mut page)? == "sleeping").then_some(()));
+    start_session(h, &json!({"initialText": "hello"}));
+    wait_for(Duration::from_secs(10), "the character to wake", || {
+        last_pose(&mut page)?.as_str().is_some_and(|s| s != "sleeping").then_some(())
+    });
+}
+
+/// Records the call status line's text each time it changes
+/// (`window.__status`), and every `getUserMedia` and `/v1/call`.
+const STATUS_PROBE: &str = r#"
+(() => {
+  const s = (window.__status = { shown: [], media: 0, calls: 0 });
+  const md = navigator.mediaDevices;
+  const gum = md.getUserMedia.bind(md);
+  md.getUserMedia = (c) => { s.media++; return gum(c); };
+  const f = window.fetch;
+  window.fetch = (u, o) => {
+    if (!String(u).startsWith("/v1/call")) return f(u, o);
+    s.calls++;
+    // A call the test has the worker refuse, as the worker would (502).
+    if (window.__refuseCall) return Promise.resolve(new Response(window.__refuseCall, { status: 502 }));
+    return f(u, o);
+  };
+  document.addEventListener("DOMContentLoaded", () => {
+    const el = document.getElementById("status");
+    if (!el) return;
+    let last = null;
+    new MutationObserver(() => {
+      const text = el.classList.contains("shown") ? el.textContent : "";
+      if (text !== last) s.shown.push({ text, kind: el.dataset.kind || "" });
+      last = text;
+    }).observe(el, { attributes: true, childList: true, characterData: true, subtree: true });
+  });
+})();
+"#;
+
+/// The lines of the fake Codex's `calls.log`.
+fn calls(codex: &Path) -> Vec<String> {
+    std::fs::read_to_string(codex.join("calls.log")).unwrap_or_default().lines().map(str::to_owned).collect()
+}
+
+/// A GPT-Live call that Codex loses on its side (its realtime connection
+/// is reset, as on the user's machine: `thread/realtime/closed` with no
+/// hang-up from anyone, and a thread that takes no more calls): the page
+/// shows the call ended, and the next click on the character starts a new
+/// session and a new call. Before, the clicks after such a drop did
+/// nothing. The status pill shows each step, and a call that fails shows
+/// why.
+#[test]
+fn live_a_call_codex_drops_then_a_click_calls_again() {
+    let Some(exe) = browser::find_or_skip("live_a_call_codex_drops_then_a_click_calls_again") else { return };
+    let th = home_with_droid("live", false, "");
+    let h = th.path();
+    let _daemon = start_daemon(h);
+    wait_for(Duration::from_secs(30), "the droid", || (state(h) == "idle").then_some(()));
+    let codex = th.home.instance_data_dir("agent").join("codex");
+    std::fs::create_dir_all(&codex).unwrap();
+    // Long enough for the page to see the call up, even on a busy machine.
+    std::fs::write(codex.join("fake-call-drop-ms"), "4000").unwrap();
+    std::fs::write(codex.join("fake-call-drop-recovery"), "").unwrap();
+    let url = std::fs::read_to_string(th.home.instance_data_dir("agent").join("avatar-url")).unwrap();
+    let extra: Vec<OsString> = vec![format!("--use-file-for-fake-audio-capture={}", microphone(h).display()).into()];
+    let browser = Browser::launch(&exe, &h.join("browser-profile"), &h.join("browser.log"), &extra);
+    let mut page = browser.page();
+    page.open_with(&[PROBE, STATUS_PROBE].join("\n"), url.trim()).unwrap();
+    wait_for(Duration::from_secs(60), "the page", || {
+        let p = page.eval("window.__probe || null").ok()?;
+        p["frames"].as_array().is_some_and(|f| !f.is_empty()).then_some(())
+    });
+    let click = |page: &mut browser::Cdp| page.eval("document.getElementById('stage').click(), true").unwrap();
+
+    for n in 1..=2 {
+        click(&mut page);
+        wait_for(Duration::from_secs(30), "the call", || (calls(&codex).iter().filter(|l| l.starts_with("v3")).count() == n).then_some(()));
+        wait_for(Duration::from_secs(30), "Codex to drop the call", || {
+            (calls(&codex).iter().filter(|l| *l == "dropped").count() == n).then_some(())
+        });
+        wait_for(Duration::from_secs(10), "the session to end", || (state(h) == "idle").then_some(()));
+    }
+    // A call that fails: the pill says why, and not that the call ended.
+    page.eval("window.__refuseCall = 'the call was refused', true").unwrap();
+    click(&mut page);
+    let failed = "Couldn't connect: the call was refused";
+    wait_for(Duration::from_secs(30), "the failure shown", || {
+        let s = page.eval("window.__status").ok()?;
+        s["shown"].as_array()?.iter().any(|s| s["text"] == failed && s["kind"] == "failed").then_some(())
+    });
+    wait_for(Duration::from_secs(10), "the session to end", || (state(h) == "idle").then_some(()));
+
+    // Idle again: once the failure has shown, the droid sleeps, its eyes
+    // half closed and breathing.
+    let sleeping = "Sleeping · click to talk";
+    wait_for(Duration::from_secs(15), "the droid to sleep", || {
+        let s = page.eval("window.__status").ok()?;
+        (s["shown"].as_array()?.last()?["text"] == sleeping).then_some(())
+    });
+    let eyes =
+        page.eval("[document.body.classList.contains('asleep'), getComputedStyle(document.querySelector('.eye')).animationName]").unwrap();
+    assert_eq!(eyes, json!([true, "droid-breathe"]));
+
+    let status = page.eval("window.__status").unwrap();
+    let shown: Vec<&str> = status["shown"].as_array().unwrap().iter().filter_map(|s| s["text"].as_str()).collect();
+    assert_eq!(shown.first(), Some(&sleeping), "{shown:?}");
+    assert_eq!(status["calls"], 3, "{status}");
+    assert_eq!(calls(&codex).iter().filter(|l| l.starts_with("v3")).count(), 2);
+    assert_eq!(shown.iter().filter(|s| **s == "Connecting…").count(), 3, "{shown:?}");
+    assert_eq!(shown.iter().filter(|s| **s == "Call ended").count(), 2, "{shown:?}");
+    assert!(shown.contains(&"Listening"), "{shown:?}");
+    // The failure is not followed by "Call ended".
+    let last = shown.iter().rposition(|s| *s == failed).unwrap();
+    assert!(!shown[last..].contains(&"Call ended"), "{shown:?}");
 }

@@ -1,7 +1,8 @@
 //! The droid window's frame (`assets/window.js`, which `portos-avatar` adds
 //! to the avatar page) in headless Chrome or Edge, so CI needs no Node: the
 //! strip drags, its labelled, keyboard-reachable buttons minimize and close
-//! the window, and the click-to-talk area stays clear
+//! the window, its menu offers the tray's actions (against a stand-in for
+//! the page's `/v1/tray`), and the click-to-talk area stays clear
 //! (`tests/window_frame.test.js`). With no browser, the test fails in CI
 //! (`CI` set) and is skipped elsewhere.
 
@@ -23,6 +24,20 @@ const PAGE: &str = r#"
   document.body.appendChild(stage);
   window.__sent = [];
   window.ipc = { postMessage: (m) => window.__sent.push(m) };
+  // The page's server for `/v1/tray`: answers with `__tray`, or a 409 with
+  // `__trayFail`; records each request as "METHOD url [body]".
+  window.__tray = { available: true, running: true, startAtSignIn: false, reason: null };
+  window.__trayFail = null;
+  window.__trayCalls = [];
+  window.fetch = async (url, opts) => {
+    const method = (opts && opts.method) || "GET";
+    window.__trayCalls.push([method, url, opts && opts.body].filter(Boolean).join(" "));
+    if (method === "POST" && window.__trayFail) return new Response(window.__trayFail, { status: 409 });
+    if (method === "POST" && String(opts.body).startsWith("start-at-sign-in")) {
+      window.__tray = { ...window.__tray, startAtSignIn: opts.body.endsWith(" on") };
+    }
+    return new Response(JSON.stringify(window.__tray), { status: 200, headers: { "content-type": "application/json" } });
+  };
   return true;
 })()
 "#;
