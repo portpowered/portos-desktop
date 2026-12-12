@@ -105,6 +105,10 @@ const ENV_ALLOW: &[&str] = &[
     "PATH",
     "SYSTEMROOT",
     "SystemRoot",
+    // Windows' own tools need it: without it `taskkill` (WMI) takes about
+    // 6 seconds instead of a fraction of one, so the droid's kill of a
+    // Codex that did not start gave up before its children were gone.
+    "SystemDrive",
     "WINDIR",
     "TEMP",
     "TMP",

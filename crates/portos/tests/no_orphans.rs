@@ -1,7 +1,9 @@
 //! Test plan F23: stopping the runtime leaves no worker processes behind,
 //! whether it stops cleanly, is killed outright, or was a one-shot command.
 //!
-//! The mock light worker writes `worker.pid` into its data directory.
+//! The mock light worker writes `worker.pid` into its data directory. The
+//! droid's window is `portos-fake-window` standing in for `portos-avatar`:
+//! it stays open and writes `window.pid` into the webview's data folder.
 //! Needs `cargo build --workspace` first.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::zombie_processes)]
@@ -26,6 +28,67 @@ fn home_with_light() -> (TestHome, PathBuf) {
     th.add_mock_instance("lights", "");
     let pid_file = th.home.instance_data_dir("lights").join("worker.pid");
     (th, pid_file)
+}
+
+/// A home with the droid (`avatar = "window"`) on the fake Codex, its
+/// window the fake one, set to stay open. Returns where the window writes
+/// its process id.
+fn home_with_droid_window() -> (TestHome, PathBuf) {
+    let th = TestHome::new();
+    let rel = th.path().join("agent-release");
+    std::fs::create_dir_all(rel.join("bin")).unwrap();
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../portos-agent/plugin");
+    for f in ["plugin.toml", "config.schema.json"] {
+        std::fs::copy(src.join(f), rel.join(f)).unwrap();
+    }
+    let exe = |name: &str| format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    std::fs::copy(workspace_bin("portos-agent-worker"), rel.join("bin").join(exe("portos-agent-worker"))).unwrap();
+    std::fs::copy(workspace_bin("portos-fake-window"), rel.join("bin").join(exe("portos-avatar"))).unwrap();
+    let o = portos(th.path()).args(["plugin", "install", "--from"]).arg(&rel).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let q = |p: &Path| toml::Value::String(p.display().to_string()).to_string();
+    let body = format!(
+        "schema_version = 1
+[instance]
+id = \"agent\"
+plugin = \"agent\"
+version = \"0.1.0\"
+[config]
+avatar = \"window\"
+         voice = \"off\"
+wake_engine = \"off\"
+codex_path = {}
+portos_path = {}
+",
+        q(&workspace_bin("portos-fake-codex")),
+        q(Path::new(PORTOS)),
+    );
+    std::fs::write(th.home.instances_dir().join("agent.toml"), body).unwrap();
+    let webview = th.home.instance_data_dir("agent").join("webview");
+    std::fs::create_dir_all(&webview).unwrap();
+    std::fs::write(webview.join("fake-stay"), "").unwrap();
+    (th, webview.join("window.pid"))
+}
+
+/// The process that started `pid`.
+fn parent_of(pid: u32) -> u32 {
+    let out = if cfg!(windows) {
+        let query = format!("(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').ParentProcessId");
+        Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", &query]).output().unwrap()
+    } else {
+        Command::new("ps").args(["-o", "ppid=", "-p", &pid.to_string()]).output().unwrap()
+    };
+    String::from_utf8_lossy(&out.stdout).trim().parse().unwrap_or_else(|_| panic!("no parent for {pid}: {out:?}"))
+}
+
+/// Kills `pid` outright, and only it (not what it started).
+fn kill_hard(pid: u32) {
+    let status = if cfg!(windows) {
+        Command::new("taskkill").args(["/PID", &pid.to_string(), "/F"]).stdout(Stdio::null()).status().unwrap()
+    } else {
+        Command::new("kill").args(["-KILL", &pid.to_string()]).status().unwrap()
+    };
+    assert!(status.success(), "could not kill {pid}");
 }
 
 fn alive(pid: u32) -> bool {
@@ -54,13 +117,14 @@ fn until(within: Duration, what: &str, mut f: impl FnMut() -> bool) {
     }
 }
 
-/// Starts a daemon and returns it with the running worker's PID.
+/// Starts a daemon and returns it with the PID in `pid_file` once it is
+/// running (a worker's, or the droid window's).
 fn daemon_with_worker(home: &Path, pid_file: &Path) -> (Guard, u32) {
     let child = portos(home).arg("daemon").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
     let child = Guard(child);
-    until(Duration::from_secs(20), "the worker to start", || pid_file.is_file());
+    until(Duration::from_secs(20), "the process to start", || pid_file.is_file());
     let pid: u32 = std::fs::read_to_string(pid_file).unwrap().trim().parse().unwrap();
-    assert!(alive(pid), "worker {pid} should be running");
+    assert!(alive(pid), "process {pid} should be running");
     (child, pid)
 }
 
@@ -105,4 +169,30 @@ fn f23_one_shot_commands_leave_no_workers() {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let pid: u32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
     until(Duration::from_secs(5), "the temporary runtime's worker to exit", || !alive(pid));
+}
+
+#[test]
+fn stopping_the_daemon_closes_the_droid_window() {
+    let (th, pid_file) = home_with_droid_window();
+    let (mut daemon, window) = daemon_with_worker(th.path(), &pid_file);
+    assert!(portos(th.path()).arg("stop").status().unwrap().success());
+    assert!(exits_within(&mut daemon.0, Duration::from_secs(15)), "daemon did not stop");
+    until(Duration::from_secs(10), "the droid window to close", || !alive(window));
+}
+
+#[test]
+fn killing_the_daemon_outright_closes_the_droid_window() {
+    let (th, pid_file) = home_with_droid_window();
+    let (mut daemon, window) = daemon_with_worker(th.path(), &pid_file);
+    daemon.0.kill().unwrap();
+    daemon.0.wait().unwrap();
+    until(Duration::from_secs(10), "the droid window to close", || !alive(window));
+}
+
+#[test]
+fn killing_the_droid_worker_outright_closes_its_window() {
+    let (th, pid_file) = home_with_droid_window();
+    let (_daemon, window) = daemon_with_worker(th.path(), &pid_file);
+    kill_hard(parent_of(window));
+    until(Duration::from_secs(10), "the droid window to close", || !alive(window));
 }
