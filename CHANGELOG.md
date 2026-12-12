@@ -6,6 +6,8 @@ Each release also calls out every change to permissions, data retention, network
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-12
+
 ### Added
 
 - **The droid's window can be resized.** Grips in its bottom-left and bottom-right corners scale it, keeping its shape, so the character gets bigger or smaller with the same framing; a handle in the middle of its bottom edge changes only its height, showing more or less of the character, from the head (never less than the face) down to where the figure ends. Ctrl+scroll or a pinch, and Ctrl+= / Ctrl+-, scale it too, and Ctrl+0 puts back the first size, 360 × 480. The window is 240 to 900 wide and 200 to 1600 tall, within its monitor, and remembers its size in `window.json` in its data folder. The status pill, buttons and subtitles stay in place at any size, the fallback eyes scale with the window, and a card the droid shows scrolls when the window is short. See [Resizing the window](docs/guides/agent-avatar.md#resizing-the-window).
@@ -39,6 +41,15 @@ Each release also calls out every change to permissions, data retention, network
 
 - The droid's window page can now also ask the agent worker to run the `portos-tray` beside `portos` with `--settings` (besides `--status`, `--choose-agent`, `--setup` and `--start-at-sign-in on|off`), which opens the running tray's Droid settings window. No other argument is allowed.
 - A character pack's script runs in the droid's window with the window page's access. The droid loads a pack only from the characters installed with Port OS or its own data folder, and `portos agent avatar` installs one there only with `--trust`; a `character` setting pointing anywhere else is not loaded. The droid's page server serves only the files a pack's manifest lists. Nothing leaves the computer.
+
+### Upgrade notes
+
+- **Close the droid's window before upgrading** (quit the tray, or run `portos-tray --quit`), as for 0.6.0: an open window locks the droid's installed plugin while `portos agent setup` replaces it.
+- **MSI:** the tray replaces the bundled droid plugin in your home when it starts, as before. Your droid's settings and character are kept.
+- **Archive:** reinstall the bundled plugins from the release (`portos agent setup`, and `portos plugin install --from <the release's plugins/computer-use>`); until then the old home copies no longer match the bundle and are refused unless `allow_unsigned` is set.
+- **Claudia's voice:** a droid already set up as Claudia keeps the `ember` voice it was given; choose Claudia again in Choose agent... (or set `voice_name = "vale"`) for her new voice.
+- **Character packs:** a pack whose `character.json` has `frame.framing` (Claudia's does now) is refused by Port OS 0.6 and earlier, so don't copy a 0.7 home's characters back to an older install.
+- **Droid settings:** the new keys are optional; without them the droid behaves as in 0.6.0. Saving settings restarts the droid, which ends a call in progress.
 
 ## [0.6.0] - 2026-12-11
 
