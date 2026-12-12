@@ -19,6 +19,10 @@ path = "src/bin/fake_codex.rs"
 name = "portos-fake-window"
 path = "src/bin/fake_window.rs"
 
+[[bin]]
+name = "portos-fake-tray"
+path = "src/bin/fake_tray.rs"
+
 [dependencies]
 portos-domain.workspace = true
 portos-plugin-sdk.workspace = true

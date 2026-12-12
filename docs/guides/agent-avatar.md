@@ -69,7 +69,27 @@ The plugin rewrites `config.toml` and `AGENTS.md` in the droid's Codex home ever
 
 Say the wake word, or click the character. The droid starts a session and listens. While a session is open, the window owns the microphone and the wake word is not heard. The session ends after `session_idle_seconds` (30 by default) without speech or replies. It does not run out while the window's voice call is being set up, and counts from when the call is up. A window that does not ask for its call within that time finds the session over: wake the droid again.
 
-The window is small, frameless and stays on top. A faint grip marks the strip along its top: drag the strip to move the window. Hovering the strip shows a bar with two buttons at its right, **–** (minimize) and **✕** (close); they are also reachable with Tab, which shows the bar, and are labelled for screen readers. The strip covers only the top 22 pixels, so clicking the character still wakes the droid. Closing the window does not stop the droid, and the droid does not open it again by itself: the tray's **Open droid** (or clicking the tray icon, `show-avatar`) opens it again, as does `portos instances restart agent`.
+The window is small, frameless and stays on top. A faint grip marks the strip along its top: drag the strip to move the window. Hovering the strip shows a bar with three buttons at its right, **⋯** (the Port OS menu), **–** (minimize) and **✕** (close); they are also reachable with Tab, which shows the bar, and are labelled for screen readers. The strip covers only the top 22 pixels, so clicking the character still wakes the droid. Closing the window does not stop the droid, and the droid does not open it again by itself: the tray's **Open droid** (or clicking the tray icon, `show-avatar`) opens it again, as does `portos instances restart agent`.
+
+The **⋯** menu has the tray's actions: **Choose agent…** and **Setup…** open the tray's window at its agents or its setup, and **Start at sign-in** turns starting Port OS at sign-in on or off (a tick shows it is on). Enter, Space or ↓ opens it, the arrow keys, Home and End move through it, and Escape closes it; a click outside only closes it. The droid runs the `portos-tray` beside `portos` for this (`--choose-agent`, `--setup`, `--start-at-sign-in`, `--status`; see [the tray launcher](cli.md#the-tray-launcher-portos-tray)). Choose agent and Setup need the tray to be running, and the droid never starts one itself; where there is no tray (Linux, a build from source) or none runs, the items are greyed out and the menu says why: **The Port OS tray isn't installed here** or **The Port OS tray isn't running**. A tray that fails says why in the menu too.
+
+A small pill under the window strip says what the droid is doing:
+
+| The pill | When |
+|---|---|
+| **Sleeping · click to talk** | Idle, with no session and no wake word. |
+| **Waiting · say the wake word or click** | Idle, with no session, while the wake word listens. |
+| **Connecting…** | From the click or the wake word until the voice call is up (with `voice = "off"`, until the session opens). |
+| **Listening** | In a session, while you can talk. |
+| **Thinking** | The droid is working on what you said. |
+| **Speaking** | The droid is talking, or showing its reply. |
+| **Call ended** | For 2.5 seconds after the session ends. |
+| **Couldn't connect: …** | For 8 seconds when the call fails, with the reason (the microphone, Codex's answer, a connection that failed). |
+| The reason | For 8 seconds when the droid cannot take a click: **Codex isn't ready** (Codex is starting, missing or stopped), **Sign in to ChatGPT first**, or **Couldn't reach the droid** (its worker is not running). |
+
+It is a polite live region, so screen readers read each change. It is hidden while the droid sets up or has an error (the caption says why). During sign-in it is hidden: the sign-in card says what to do. A click after a failed call tries again. The worker logs a click, wake word or call it refuses, with the reason (`agent: wake ignored: …`, `agent: voice call refused: …`, `portos logs`).
+
+Asleep (idle, no session), the droid looks it: the fallback eyes half close, dim and glow slowly, as if breathing, and stop blinking; a VRM character takes its resting pose (Echo's `sleeping`: head down, eyes closed, a slow doze). A click, the wake word or a session from another agent wakes it at once, in its usual state. The breathing is a CSS animation of opacity only, so an idle window costs almost nothing, and with **reduce motion** set in the system it does not animate.
 
 When the microphone does not open, the window says why: **Microphone blocked** (access is denied, by Windows or macOS privacy settings), **No microphone**, **Microphone in use by another app** (another program holds it; close that program, or wait for it to let go, then talk again), or **Microphone unavailable** for any other failure, with the error's name in the page's console.
 

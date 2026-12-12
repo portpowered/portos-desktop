@@ -31,14 +31,16 @@ While Port OS starts, the window shows it step by step: **Starting Port OS** (th
 
 **Start at sign-in** writes, or removes, the value `PortOS` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` on Windows, or `~/Library/LaunchAgents/com.portoperatingsystem.portos-tray.plist` on macOS. Only this user's sign-in is affected. The tray is the only program that writes it: the MSI has the tray turn it on after a first install and off before an uninstall, and an upgrade or repair leaves it as you set it.
 
-Only one tray runs per home (it holds `state/tray.lock` in the home). Starting it again opens the droid in the running one instead (with `--setup`, its setup window).
+Only one tray runs per home (it holds `state/tray.lock` in the home). Starting it again opens the droid in the running one instead (with `--setup`, its setup window; with `--choose-agent`, Choose agent). The droid's window has these in its **⋯** menu: it runs the `portos-tray` beside `portos` with the home in `PORTOS_HOME` (see [the droid's window](agent-avatar.md#2-talk-to-it)).
 
 | Option | What it does |
 |---|---|
 | `--home <dir>` | Use this home instead of the default. |
 | `--setup` | Open the setup window. |
+| `--choose-agent` | Open Choose agent (the setup window's agents). |
+| `--status` | Print `{"running": true\|false, "startAtSignIn": true\|false\|null}` and exit 0: whether a tray runs for the home, and whether Port OS starts at sign-in (`null` on Linux). The droid's window menu asks it. |
 | `--quit` | Ask the running tray to quit, and wait for it. Exit code 0 when it has (or none was running), 1 if it did not quit within 10 seconds. A tray asked this way quits at once, without closing the droid's window (the installer runs this before it changes files, then stops the daemon). |
-| `--start-at-sign-in on\|off` | Turn start at sign-in on or off, as the menu item does, and exit: 0 when done, 1 if it could not be written, 2 on Linux. The installer runs it. |
+| `--start-at-sign-in on\|off` | Turn start at sign-in on or off, as the menu item does, and exit: 0 when done, 1 if it could not be written, 2 on Linux. A running tray's menu shows the change. The installer runs it, as does the droid window's menu. |
 | `--check [--show]` | Do the tray's start without the tray, print the result as JSON and exit: 0 when the daemon and the droid are up, 1 otherwise, with the [error](../reference/errors.md#tray-launcher) in `error`. `--show` also opens the droid. For scripts and tests; it works on Linux too. |
 
 Other exit codes: 2 for a usage error, or for running the tray on Linux, where it is not supported.

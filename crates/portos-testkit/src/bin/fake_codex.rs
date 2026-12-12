@@ -49,6 +49,20 @@
 //! - With `CODEX_HOME/fake-call-delay-ms` (holding a number), a realtime
 //!   start's SDP answer comes that many milliseconds late, as from a slow
 //!   network.
+//! - With `CODEX_HOME/fake-call-drop-ms` (holding a number), each call is
+//!   lost that many milliseconds after its SDP answer, as when Codex's
+//!   realtime connection is reset: the peer hangs up and Codex sends
+//!   `thread/realtime/closed` (reason `transport_closed`) on its own, and
+//!   `dropped` is appended to `calls.log`. A call stopped or replaced first
+//!   is not dropped. With `CODEX_HOME/fake-call-drop-recovery` too, the
+//!   drop leaves the thread needing history recovery, as Codex does when it
+//!   cannot save a lost call's history: every later realtime start on that
+//!   thread fails (`thread/realtime/error`, "realtime history recovery
+//!   required; reload the thread before continuing"), and a stop on it
+//!   sends `thread/realtime/closed` with reason `history_recovery_required`.
+//! - A realtime start on a thread whose call is still up first closes that
+//!   call, as Codex does (`thread/realtime/closed`, reason
+//!   `transport_closed`, for the same thread, before the new call's SDP).
 //! - A realtime start with a real SDP offer (the droid's page) is answered
 //!   by a fake realtime peer on loopback ([`portos_testkit::realtime`]): it
 //!   plays the barge-in script on the `oai-events` data channel and appends
@@ -59,10 +73,12 @@
 //! Run as `portos-fake-codex app-server`; `--version` prints
 //! `codex-cli 0.0.0-portos`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use base64::Engine as _;
 use portos_testkit::realtime::{self, FakePeer};
@@ -282,6 +298,45 @@ fn gesture_in_call(opened: std::sync::Arc<std::sync::OnceLock<std::time::Instant
     });
 }
 
+/// The voice calls: the current one's fake realtime peer, held until it is
+/// hung up (dropped), which call is the current one (a dropped call's
+/// thread checks it), the threads with a call up, and the threads a drop
+/// left needing history recovery.
+#[derive(Clone, Default)]
+struct Calls {
+    peer: Arc<Mutex<Option<FakePeer>>>,
+    current: Arc<AtomicU64>,
+    up: Arc<Mutex<HashSet<String>>>,
+    spoiled: Arc<Mutex<HashSet<String>>>,
+}
+
+/// Loses call `this_call` `ms` after its answer, from its own thread, as
+/// Codex does when its realtime connection is reset: the peer hangs up and
+/// `thread/realtime/closed` follows, unasked. Nothing when the call was
+/// stopped or replaced before then.
+fn drop_call(calls: Calls, this_call: u64, thread: Value, ms: u64) {
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+        let mut held = calls.peer.lock().unwrap_or_else(PoisonError::into_inner);
+        if calls.current.load(Ordering::SeqCst) != this_call {
+            return;
+        }
+        *held = None;
+        drop(held);
+        let home = codex_home();
+        if let Some(t) = thread.as_str() {
+            let mut up = calls.up.lock().unwrap_or_else(PoisonError::into_inner);
+            up.remove(t);
+            if home.join("fake-call-drop-recovery").exists() {
+                calls.spoiled.lock().unwrap_or_else(PoisonError::into_inner).insert(t.to_owned());
+            }
+        }
+        append(&home, "calls.log", "dropped");
+        let params = json!({"threadId": thread, "reason": "transport_closed"});
+        send(&mut std::io::stdout(), &json!({"method": "thread/realtime/closed", "params": params}));
+    });
+}
+
 /// Passes `lines` (`role: words`) on as the call's transcript,
 /// [`realtime::script::GESTURE_MS`] into the call's script, from its own
 /// thread, as [`gesture_in_call`] does.
@@ -328,8 +383,7 @@ fn main() {
     let mut turns = 0u32;
     // A "hold" turn waiting for `turn/interrupt`: its thread and id.
     let mut held: Option<(Value, String)> = None;
-    // The voice call's fake realtime peer, held until it is hung up (dropped).
-    let mut _peer: Option<FakePeer> = None;
+    let voice_calls = Calls::default();
     // Each thread's `dynamicTools` names.
     let mut tools: HashMap<String, Vec<String>> = HashMap::new();
     // `camera` calls waiting for the client: request id -> the "look" turn
@@ -493,8 +547,20 @@ fn main() {
                     send(&mut out, &json!({"method": "thread/realtime/error", "params": {"threadId": thread, "message": message}}));
                     continue;
                 }
-                // One call at a time: a new one hangs the last up.
-                _peer = None;
+                let key = thread.as_str().unwrap_or_default().to_owned();
+                if voice_calls.spoiled.lock().unwrap_or_else(PoisonError::into_inner).contains(&key) {
+                    let message = "realtime history recovery required; reload the thread before continuing";
+                    send(&mut out, &json!({"method": "thread/realtime/error", "params": {"threadId": thread, "message": message}}));
+                    continue;
+                }
+                // One call at a time: a new one hangs the last up, and a
+                // call still up on this thread is closed first.
+                let this_call = voice_calls.current.fetch_add(1, Ordering::SeqCst) + 1;
+                *voice_calls.peer.lock().unwrap_or_else(PoisonError::into_inner) = None;
+                if voice_calls.up.lock().unwrap_or_else(PoisonError::into_inner).remove(&key) {
+                    let params = json!({"threadId": thread, "reason": "transport_closed"});
+                    send(&mut out, &json!({"method": "thread/realtime/closed", "params": params}));
+                }
                 // A slow answer: before the peer exists, whose ICE would
                 // otherwise give up on a page that has not had its answer.
                 if let Some(ms) = std::fs::read_to_string(home.join("fake-call-delay-ms")).ok().and_then(|t| t.trim().parse().ok()) {
@@ -511,8 +577,12 @@ fn main() {
                 if let (Some(peer), Ok(lines)) = (&call, std::fs::read_to_string(home.join("fake-transcript-in-call"))) {
                     transcript_in_call(peer.opened(), thread.clone(), lines);
                 }
-                _peer = call;
+                *voice_calls.peer.lock().unwrap_or_else(PoisonError::into_inner) = call;
+                voice_calls.up.lock().unwrap_or_else(PoisonError::into_inner).insert(key);
                 send(&mut out, &json!({"method": "thread/realtime/sdp", "params": {"threadId": thread, "sdp": sdp}}));
+                if let Some(ms) = std::fs::read_to_string(home.join("fake-call-drop-ms")).ok().and_then(|t| t.trim().parse().ok()) {
+                    drop_call(voice_calls.clone(), this_call, thread.clone(), ms);
+                }
                 // Asked what it sees: the agent looks.
                 let sees = thread.as_str().and_then(|t| tools.get(t)).is_some_and(|names| names.iter().any(|n| n == "camera"));
                 if sees {
@@ -523,9 +593,17 @@ fn main() {
                 }
             }
             "thread/realtime/stop" => {
-                _peer = None;
+                voice_calls.current.fetch_add(1, Ordering::SeqCst);
+                *voice_calls.peer.lock().unwrap_or_else(PoisonError::into_inner) = None;
+                let key = thread.as_str().unwrap_or_default();
+                voice_calls.up.lock().unwrap_or_else(PoisonError::into_inner).remove(key);
                 send(&mut out, &json!({"id": id, "result": {}}));
-                send(&mut out, &json!({"method": "thread/realtime/closed", "params": {"threadId": thread}}));
+                if voice_calls.spoiled.lock().unwrap_or_else(PoisonError::into_inner).contains(key) {
+                    let params = json!({"threadId": thread, "reason": "history_recovery_required"});
+                    send(&mut out, &json!({"method": "thread/realtime/closed", "params": params}));
+                } else {
+                    send(&mut out, &json!({"method": "thread/realtime/closed", "params": {"threadId": thread}}));
+                }
             }
             other => send(&mut out, &json!({"id": id, "error": {"code": -32601, "message": format!("fake codex: no {other}")}})),
         }

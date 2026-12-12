@@ -162,6 +162,8 @@ fn wake_tone_starts_listening() {
     let a = wait_state(th.path(), "listening");
     assert_eq!(a["origin"], "wake");
     assert!(a["session-id"].as_str().is_some_and(|s| s.starts_with("s-")));
+    // The page knows a wake word listens: idle, it says "Waiting".
+    assert_eq!(PageEvents::open(&th).first["wake_word"], true);
 }
 
 #[test]
@@ -204,6 +206,8 @@ fn told_to_do_things_through_the_local_api_and_mcp() {
 /// The avatar page's event stream (`/v1/events`), read as the window does.
 struct PageEvents {
     lines: BufReader<std::net::TcpStream>,
+    /// The first frame: the latest when it connected.
+    first: Value,
 }
 
 impl PageEvents {
@@ -216,8 +220,8 @@ impl PageEvents {
         let mut stream = std::net::TcpStream::connect(host).unwrap();
         stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
         write!(stream, "GET /v1/events?t={token} HTTP/1.1\r\nHost: {host}\r\n\r\n").unwrap();
-        let mut events = PageEvents { lines: BufReader::new(stream) };
-        events.next_where(|_| true);
+        let mut events = PageEvents { lines: BufReader::new(stream), first: Value::Null };
+        events.first = events.next_where(|_| true);
         events
     }
 
@@ -245,6 +249,8 @@ fn another_agent_starts_a_session_through_mcp_and_the_droid_comes_forward() {
     let _d = start_daemon(h);
     wait_state(h, "idle");
     let mut page = PageEvents::open(&th);
+    // No wake word: idle, the page says "Sleeping".
+    assert_eq!(page.first["wake_word"], false);
 
     // `show-avatar` and `close-avatar` are for local clients only: an MCP
     // client is refused as docs/reference/errors.md#local_only says, before

@@ -27,6 +27,13 @@ pub enum Request {
     Show,
     /// Open the setup page (`--setup`).
     Setup,
+    /// Open Choose agent, the setup page's agents (`--choose-agent`).
+    Choose,
+    /// Start at sign-in changed (`--start-at-sign-in on|off`): show it in
+    /// the menu.
+    SignIn,
+    /// Nothing: whether a tray runs (`--status`).
+    Ping,
     /// Quit, as the menu's Quit does (`--quit`; the installer's, before it
     /// changes files).
     Quit,
@@ -38,6 +45,9 @@ impl Request {
         match self {
             Self::Show => "show",
             Self::Setup => "setup",
+            Self::Choose => "choose",
+            Self::SignIn => "sign-in",
+            Self::Ping => "ping",
             Self::Quit => "quit",
         }
     }
@@ -47,6 +57,9 @@ impl Request {
         match line.trim() {
             "show" => Some(Self::Show),
             "setup" => Some(Self::Setup),
+            "choose" => Some(Self::Choose),
+            "sign-in" => Some(Self::SignIn),
+            "ping" => Some(Self::Ping),
             "quit" => Some(Self::Quit),
             _ => None,
         }
@@ -168,7 +181,7 @@ mod tests {
 
     #[test]
     fn requests_are_one_word_lines() {
-        for r in [Request::Show, Request::Setup, Request::Quit] {
+        for r in [Request::Show, Request::Setup, Request::Choose, Request::SignIn, Request::Ping, Request::Quit] {
             assert_eq!(Request::parse(&format!("{}\n", r.as_str())), Some(r));
         }
         assert_eq!(Request::parse("exit"), None);
@@ -188,7 +201,8 @@ mod tests {
         let _owner = listen(&home, move |r| seen.lock().unwrap().push(r), stop.clone()).unwrap();
         assert!(send(&home, Request::Show).await.unwrap());
         assert!(send(&home, Request::Setup).await.unwrap());
-        assert_eq!(*got.lock().unwrap(), [Request::Show, Request::Setup]);
+        assert!(send(&home, Request::Choose).await.unwrap());
+        assert_eq!(*got.lock().unwrap(), [Request::Show, Request::Setup, Request::Choose]);
         // Nothing to quit in another home; here the tray gets `quit` (and,
         // as this one does not stop listening, quitting times out).
         assert!(!quit(&Home::new(dir.path().join("none")), Duration::from_secs(1)).await.unwrap());

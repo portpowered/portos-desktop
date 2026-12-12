@@ -426,6 +426,13 @@ impl Tray {
             Event::UserEvent(User::Menu(e)) if e.id == *self.quit.id() => self.quit(flow, true),
             Event::UserEvent(User::Launch(instance::Request::Show)) => self.show_droid(target),
             Event::UserEvent(User::Launch(instance::Request::Setup)) => self.open_setup(target, View::Setup),
+            Event::UserEvent(User::Launch(instance::Request::Choose)) => self.open_setup(target, View::Agents),
+            Event::UserEvent(User::Launch(instance::Request::SignIn)) => {
+                if let Some(autostart) = &self.autostart {
+                    self.start_at_sign_in.set_checked(autostart.enabled());
+                }
+            }
+            Event::UserEvent(User::Launch(instance::Request::Ping)) => {}
             Event::UserEvent(User::Launch(instance::Request::Quit)) => self.quit(flow, false),
             Event::UserEvent(User::DroidClosed) => *flow = ControlFlow::Exit,
             Event::NewEvents(StartCause::ResumeTimeReached { .. }) if self.quitting.is_some() => *flow = ControlFlow::Exit,
@@ -534,7 +541,7 @@ pub fn run(home: Home, cli: Cli, request: instance::Request) -> Result<(), Strin
     .map_err(|e| e.to_string())?;
     let agents = Arc::new(Agents::beside(&cli.exe));
 
-    let open_setup_now = request == instance::Request::Setup || first_run::needs_setup(&home);
+    let open_setup_now = matches!(request, instance::Request::Setup | instance::Request::Choose) || first_run::needs_setup(&home);
     let mut tray = Tray {
         home,
         cli,
@@ -561,7 +568,9 @@ pub fn run(home: Home, cli: Cli, request: instance::Request) -> Result<(), Strin
         let _keep = (&rt, &owner);
         if first {
             first = false;
-            tray.open_setup(target, View::Setup);
+            // A first run's setup comes first; otherwise what was asked.
+            let view = if request == instance::Request::Choose && !first_run::needs_setup(&tray.home) { View::Agents } else { View::Setup };
+            tray.open_setup(target, view);
         }
         tray.handle(event, target, flow);
         if *flow != ControlFlow::Exit {

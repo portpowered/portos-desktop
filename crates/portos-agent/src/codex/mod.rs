@@ -66,7 +66,13 @@ pub enum BrainEvent {
         role: String,
         text: String,
     },
-    CallClosed,
+    /// Codex closed a call on `thread`: hung up, lost, or replaced by a
+    /// new one; `reason` as Codex says it (`requested`,
+    /// `transport_closed`, [`HISTORY_RECOVERY_REQUIRED`]).
+    CallClosed {
+        thread: String,
+        reason: Option<String>,
+    },
     LoginCompleted {
         success: bool,
     },
@@ -88,6 +94,13 @@ pub struct CodexBrain {
     cancel: watch::Sender<u64>,
     child: tokio::sync::Mutex<Option<CodexChild>>,
 }
+
+/// Codex's reason for closing a call whose history it could not save: the
+/// thread takes no more calls until it is reloaded.
+pub const HISTORY_RECOVERY_REQUIRED: &str = "history_recovery_required";
+
+/// What Codex says when a call starts on such a thread.
+const HISTORY_RECOVERY_MESSAGE: &str = "history recovery required";
 
 /// `voice = "realtime"` refused by a Codex that is not Echo's patched build.
 pub const REALTIME_NEEDS_PATCHED_CODEX: &str = "REALTIME_NEEDS_PATCHED_CODEX";
@@ -118,6 +131,7 @@ enum Cmd {
     Call(String, Voice, Option<String>, Reply<String>),
     EndCall(oneshot::Sender<()>),
     NewThread,
+    ForgetThread(String),
 }
 
 fn not_found(program: &Path, why: &str) -> RpcError {
@@ -212,6 +226,12 @@ impl CodexBrain {
     pub async fn new_thread(&self) {
         self.cancel_turn();
         let _ = self.cmds.send(Cmd::NewThread).await;
+    }
+
+    /// Forgets `thread` if it is the conversation's, so the next turn or
+    /// call starts a new one; a turn running goes on.
+    pub async fn forget_thread(&self, thread: String) {
+        let _ = self.cmds.send(Cmd::ForgetThread(thread)).await;
     }
 
     /// Runs one agent turn and returns its final message.
@@ -463,6 +483,11 @@ impl Owner {
                     Ok(thread) => self.call(&thread, &offer, voice, speaker.as_deref()).await,
                     Err(e) => Err(e),
                 };
+                // A thread Codex no longer takes calls on: the next call
+                // starts a new one.
+                if r.as_ref().is_err_and(|e| e.message.contains(HISTORY_RECOVERY_MESSAGE)) {
+                    self.thread = None;
+                }
                 let _ = reply.send(r);
             }
             Cmd::EndCall(reply) => {
@@ -472,6 +497,11 @@ impl Owner {
                 let _ = reply.send(());
             }
             Cmd::NewThread => self.thread = None,
+            Cmd::ForgetThread(thread) => {
+                if self.thread.as_deref() == Some(thread.as_str()) {
+                    self.thread = None;
+                }
+            }
         }
     }
 
@@ -721,7 +751,7 @@ fn brain_event(message: &Message) -> Option<BrainEvent> {
     }
     Some(match CodexEvent::from_message(message)?.kind {
         EventKind::TranscriptDone { role, text, .. } => BrainEvent::Transcript { role, text },
-        EventKind::CallClosed { .. } => BrainEvent::CallClosed,
+        EventKind::CallClosed { thread_id, reason } => BrainEvent::CallClosed { thread: thread_id, reason },
         EventKind::LoginCompleted { success, .. } => BrainEvent::LoginCompleted { success },
     })
 }

@@ -53,21 +53,49 @@
   let character; // the VRM character once its first frame is drawn
   let mounting; // the VRM character while it loads
 
-  // Fallback eyes blink at random intervals.
+  // Fallback eyes blink at random intervals (not while asleep: they are
+  // half closed).
   (function blink() {
-    eyes.classList.add("blink");
-    setTimeout(() => eyes.classList.remove("blink"), 120);
+    if (!document.body.classList.contains("asleep")) {
+      eyes.classList.add("blink");
+      setTimeout(() => eyes.classList.remove("blink"), 120);
+    }
     setTimeout(blink, 2500 + Math.random() * 4000);
   })();
 
-  function setState(name) {
-    state = PACK_STATE[name] ? name : "idle";
-    document.body.dataset.state = state;
+  // Asleep: idle with no session and no click waiting for one. The eyes
+  // half close and breathe (CSS, `body.asleep`); the character takes Echo's
+  // "sleeping" pose (it dozes, eyes closed) and wakes when a session starts.
+  let asleep = false;
+  let posed; // the pack state the character was last given
+
+  function packState() {
+    return asleep ? "sleeping" : PACK_STATE[state];
+  }
+
+  function pose() {
+    const next = packState();
+    const who = character || mounting;
+    if (!who || next === posed) return;
+    posed = next;
     try {
-      (character || mounting)?.state(PACK_STATE[state]);
+      who.state(next);
     } catch {
       /* the eyes still show the state */
     }
+  }
+
+  function setAsleep(on) {
+    asleep = on;
+    document.body.classList.toggle("asleep", on);
+    pose();
+  }
+
+  // The character's pose follows in renderStatus(), which also knows
+  // whether the droid is asleep.
+  function setState(name) {
+    state = PACK_STATE[name] ? name : "idle";
+    document.body.dataset.state = state;
   }
 
   let shape; // the mouth shape last sent to the character
@@ -169,13 +197,111 @@
         return showEyes("webgl");
       }
       mounting = pending;
-      pending.state(PACK_STATE[state]);
+      posed = packState();
+      pending.state(posed);
     } catch (err) {
       showEyes(String(err && err.message ? err.message : err));
     }
   }
 
-  stage.addEventListener("click", () => post("/v1/wake"));
+  // A click wakes the droid. One it cannot take says why (409, with the
+  // reason); a worker that does not answer says so too.
+  stage.addEventListener("click", async () => {
+    clearHold();
+    refused = null;
+    stopConnecting();
+    if (!current) connecting = setTimeout(() => ((connecting = 0), renderStatus()), CONNECT_WAIT_MS);
+    renderStatus();
+    maybeCall();
+    let why = null;
+    try {
+      const res = await fetch(url("/v1/wake"), { method: "POST", body: "", cache: "no-store" });
+      if (res.status === 409) why = (await res.text()) || "The droid can't talk now";
+      else if (!res.ok) why = "Couldn't reach the droid";
+    } catch {
+      why = "Couldn't reach the droid";
+    }
+    if (why) {
+      console.warn("droid: wake refused:", why);
+      stopConnecting();
+      fail(why, current);
+    }
+  });
+
+  // ---- Call status -----------------------------------------------------------
+
+  // The pill under the window strip says where the call is: connecting from
+  // the click until the call is up, then listening, thinking or speaking;
+  // briefly that the call ended, or why it failed. Idle, the droid sleeps:
+  // "Sleeping · click to talk", or "Waiting" when a wake word listens.
+  const status = document.getElementById("status");
+  const CONNECT_WAIT_MS = 10000; // a click with no session after this is over
+  const ENDED_MS = 2500;
+  const FAILED_MS = 8000;
+  let current = null; // the worker's session, from its last frame
+  let voiceOn = false; // the worker makes a call for each session
+  let wakeWord = false; // a wake word listens
+  let connecting = 0; // a click is waiting for its session (a timer)
+  let hold = null; // {text, kind, session, timer}: an ended or failed call
+  let statusClear = 0;
+
+  function stopConnecting() {
+    clearTimeout(connecting);
+    connecting = 0;
+  }
+
+  function clearHold() {
+    if (hold) clearTimeout(hold.timer);
+    hold = null;
+  }
+
+  // Shows `text` for a while: it stays over the session it is about until
+  // that session is over and the time is up, or a new session starts.
+  function holdStatus(text, kind, session, ms) {
+    clearHold();
+    const h = { text, kind, session, timer: 0 };
+    h.timer = setTimeout(() => {
+      if (hold === h) hold = null;
+      renderStatus();
+    }, ms);
+    hold = h;
+    renderStatus();
+  }
+
+  function fail(why, session) {
+    holdStatus(why, "failed", session, FAILED_MS);
+  }
+
+  function idleStatus() {
+    if (state !== "idle") return null;
+    return wakeWord ? ["Waiting · say the wake word or click", "idle"] : ["Sleeping · click to talk", "idle"];
+  }
+
+  function liveStatus() {
+    if (!current) return connecting ? ["Connecting…", "busy"] : idleStatus();
+    if (state === "thinking") return ["Thinking", "live"];
+    if (state === "speaking") return ["Speaking", "live"];
+    if (state !== "listening") return null;
+    if (voiceOn && refused !== current && !(call && call.up)) return ["Connecting…", "busy"];
+    return ["Listening", "live"];
+  }
+
+  function renderStatus() {
+    setAsleep(state === "idle" && !current && !connecting);
+    const held = hold && (!current || current === hold.session);
+    const [text, kind] = held ? [hold.text, hold.kind] : liveStatus() || [null, ""];
+    clearTimeout(statusClear);
+    if (text) {
+      if (status.textContent !== text) status.textContent = text;
+      status.dataset.kind = kind;
+    } else if (status.textContent) {
+      // Emptied once faded out, so nothing stale is left to read.
+      statusClear = setTimeout(() => {
+        status.textContent = "";
+      }, 300);
+    }
+    status.classList.toggle("shown", !!text);
+  }
 
   // ---- Caption and sign-in -------------------------------------------------
 
@@ -310,8 +436,9 @@
       // Say what happened: blocked, missing or busy (another app holds it).
       const name = err && err.name ? err.name : String(err);
       console.warn("droid: the microphone did not open:", name);
-      showNotice(window.DroidCaptions.micNotice(name));
-      throw err;
+      const notice = window.DroidCaptions.micNotice(name);
+      showNotice(notice);
+      throw Object.assign(new Error(notice), { mic: notice.toLowerCase() });
     }
   }
 
@@ -332,6 +459,7 @@
       channel: null,
       audio: null,
       raf: 0,
+      up: false, // the WebRTC connection is up: the user can talk
       speaking: false,
       again: 0, // sends the speaking flag again while it is on
       since: 0,
@@ -359,7 +487,14 @@
       c.pc = pc;
       pc.ontrack = (e) => hear(c, e.streams[0] || new MediaStream([e.track]));
       pc.onconnectionstatechange = () => {
-        if (pc.connectionState === "failed" || pc.connectionState === "closed") endCall(c, true);
+        if (pc.connectionState === "connected" && !c.closed) {
+          c.up = true;
+          renderStatus();
+        }
+        if (pc.connectionState === "failed" || pc.connectionState === "closed") {
+          if (!c.closed && !c.up) fail("Couldn't connect: the call's connection failed", c.session);
+          endCall(c, true);
+        }
       };
       // Only the voice goes over WebRTC; the camera is sent as still frames.
       for (const track of c.mic.getAudioTracks()) pc.addTrack(track, c.mic);
@@ -377,14 +512,29 @@
         cache: "no-store",
       });
       const text = await res.text();
-      if (!res.ok) throw new Error(`call ${res.status}: ${text}`);
+      if (!res.ok) {
+        const err = new Error(`call ${res.status}: ${text}`);
+        err.why = text || `the droid answered ${res.status}`;
+        throw err;
+      }
       if (c.closed) return;
       await pc.setRemoteDescription({ type: "answer", sdp: text });
     } catch (err) {
       console.warn("droid: call failed:", err);
-      if (!c.closed) refused = session;
+      if (!c.closed) {
+        refused = session;
+        fail(`Couldn't connect: ${callFailure(err)}`, session);
+      }
       endCall(c, true);
     }
+  }
+
+  // Why a call did not start, in a few words.
+  function callFailure(err) {
+    if (err && err.why) return err.why;
+    if (err && err.mic) return err.mic;
+    if (err instanceof TypeError) return "the droid didn't answer";
+    return err && err.message ? err.message : String(err);
   }
 
   // Close a call. `report` tells the worker the call ended on our side; a
@@ -769,10 +919,23 @@
     const session = frame.session || null;
     // The worker ended the session (or moved to another): close quietly.
     if (call && (frame.state === "idle" || !session || session !== call.session)) endCall(call, false);
-    if (!session) refused = null;
-    if (frame.voice === true && frame.state === "listening" && session && !call && refused !== session) {
-      startCall(session);
+    // A session that ended: briefly say so, unless it failed (that stays).
+    if (current && current !== session && !(hold && hold.kind === "failed" && hold.session === current)) {
+      holdStatus("Call ended", "ended", current, ENDED_MS);
     }
+    if (session) stopConnecting();
+    current = session;
+    voiceOn = frame.voice === true;
+    wakeWord = frame.wake_word === true;
+    if (!session) refused = null;
+    maybeCall();
+    renderStatus();
+  }
+
+  // A call for the session, when it listens and has none (and its last
+  // call did not fail; a click lets it try again).
+  function maybeCall() {
+    if (voiceOn && state === "listening" && current && !call && refused !== current) startCall(current);
   }
 
   let backoff = 1000;

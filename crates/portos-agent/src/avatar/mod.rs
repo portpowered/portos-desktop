@@ -12,6 +12,10 @@
 //! surface's button comes back as `POST /v1/surface/action`, and the user
 //! putting the surface away as `POST /v1/surface/hide`.
 //!
+//! The window's menu asks for the tray's actions on `/v1/tray` (`GET` for
+//! what it can do, `POST` to do one), which the worker runs with
+//! `portos-tray` ([`crate::tray`]).
+//!
 //! Every request must carry the server's random token (`?t=`) and a `Host`
 //! of `127.0.0.1:<port>` or `localhost:<port>` (against DNS rebinding);
 //! anything else gets an empty 403.
@@ -103,6 +107,9 @@ pub struct Frame {
     /// The call also shows the realtime model a frame when the user starts
     /// speaking (`camera` on a Realtime API call).
     pub camera_stills: bool,
+    /// A wake word listens: the idle page says "Waiting" rather than
+    /// "Sleeping".
+    pub wake_word: bool,
     pub session: Option<String>,
     /// A reply to say now: the page brings the window forward and, when
     /// `aloud`, speaks it. Only in the frame that carries it.
@@ -128,8 +135,9 @@ pub struct Say {
 /// What the page asks of the worker.
 #[derive(Debug)]
 pub enum AvatarRequest {
-    /// `POST /v1/wake`: a click on the character.
-    Wake,
+    /// `POST /v1/wake`: a click on the character. Reply whether the droid
+    /// takes it, or why not (the page gets a 409 with the reason).
+    Wake { reply: oneshot::Sender<Result<(), String>> },
     /// `POST /v1/call`: the page's SDP offer. Reply with the SDP answer, or
     /// an error text (the page gets a 502 with it).
     Call { sdp: String, reply: oneshot::Sender<Result<String, String>> },
@@ -137,6 +145,10 @@ pub enum AvatarRequest {
     Speaking(bool),
     /// `POST /v1/ended`: the page closed the call on its side.
     Ended,
+    /// `GET /v1/tray` (`action` none) and `POST /v1/tray`: the window
+    /// menu's tray actions. Reply with what the menu can do now, or why the
+    /// action did not happen.
+    Tray { action: Option<crate::tray::TrayAction>, reply: oneshot::Sender<Result<crate::tray::TrayStatus, String>> },
     /// `POST /v1/surface/action`: a click on a surface's button, as the
     /// brain turn it makes ([`Surfaces::action`]). Reply whether the turn
     /// started.
@@ -553,6 +565,8 @@ async fn route(stream: &mut TcpStream, shared: &Shared, mut head: Head) -> Done 
         "/v1/surface/events" => return surface_events(stream, shared, head_only).await,
         "/v1/surface/action" | "/v1/surface/hide" if !post => http::status(stream, 405).await,
         "/v1/surface/action" | "/v1/surface/hide" => return surface_post(stream, shared, &mut head).await,
+        "/v1/tray" if !get && !post => http::status(stream, 405).await,
+        "/v1/tray" => return tray(stream, shared, &mut head, post).await,
         "/v1/wake" | "/v1/speaking" | "/v1/ended" | "/v1/call" if !post => http::status(stream, 405).await,
         "/v1/wake" | "/v1/speaking" | "/v1/ended" | "/v1/call" => return command(stream, shared, &mut head).await,
         _ => {
@@ -863,7 +877,10 @@ async fn command(stream: &mut TcpStream, shared: &Shared, head: &mut Head) -> Do
         }
     };
     let request = match head.path.as_str() {
-        "/v1/wake" => AvatarRequest::Wake,
+        "/v1/wake" => {
+            wake(stream, shared).await;
+            return Done::Respond;
+        }
         "/v1/ended" => AvatarRequest::Ended,
         "/v1/speaking" => match body.trim_ascii() {
             b"1" => AvatarRequest::Speaking(true),
@@ -881,6 +898,64 @@ async fn command(stream: &mut TcpStream, shared: &Shared, head: &mut Head) -> Do
     let status = if shared.forward(request).await { 204 } else { 503 };
     http::status(stream, status).await;
     Done::Respond
+}
+
+/// How long the page waits for the tray (two `portos-tray` runs, or three).
+const TRAY_TIMEOUT: Duration = Duration::from_secs(35);
+
+/// `GET /v1/tray`: 200 with the [`crate::tray::TrayStatus`] JSON. `POST
+/// /v1/tray` with `choose-agent`, `setup` or `start-at-sign-in on|off`: 200
+/// with the status after it, 409 with the reason when it did not happen
+/// (no tray, none running), 400 for another body, 503 when the worker is
+/// gone or the tray does not answer.
+async fn tray(stream: &mut TcpStream, shared: &Shared, head: &mut Head, post: bool) -> Done {
+    let action = if post {
+        let body = match http::read_body(stream, head).await {
+            Ok(body) => body,
+            Err(ReadError::Gone) => return Done::Close,
+            Err(ReadError::Bad | ReadError::TooLarge) => {
+                http::status(stream, 400).await;
+                return Done::Respond;
+            }
+        };
+        let Some(action) = std::str::from_utf8(&body).ok().and_then(crate::tray::TrayAction::parse) else {
+            http::respond(stream, 400, Some(TEXT), b"unknown tray action", false).await;
+            return Done::Respond;
+        };
+        Some(action)
+    } else {
+        None
+    };
+    let (reply, taken) = oneshot::channel();
+    if !shared.forward(AvatarRequest::Tray { action, reply }).await {
+        http::respond(stream, 503, Some(TEXT), b"the agent is not running", false).await;
+        return Done::Respond;
+    }
+    match timeout(TRAY_TIMEOUT, taken).await {
+        Ok(Ok(Ok(status))) => {
+            let body = serde_json::to_vec(&status).unwrap_or_default();
+            http::respond(stream, 200, Some(JSON), &body, false).await;
+        }
+        Ok(Ok(Err(reason))) => http::respond(stream, 409, Some(TEXT), reason.as_bytes(), false).await,
+        _ => http::respond(stream, 503, Some(TEXT), b"the tray is not answering", false).await,
+    }
+    Done::Respond
+}
+
+/// `POST /v1/wake`: 204 when the droid takes the click, 409 with the
+/// reason when it cannot (Codex not ready, setting up), 503 when the worker
+/// is gone.
+async fn wake(stream: &mut TcpStream, shared: &Shared) {
+    let (reply, taken) = oneshot::channel();
+    if !shared.forward(AvatarRequest::Wake { reply }).await {
+        http::respond(stream, 503, Some(TEXT), b"the agent is not running", false).await;
+        return;
+    }
+    match timeout(FORWARD_TIMEOUT, taken).await {
+        Ok(Ok(Ok(()))) => http::status(stream, 204).await,
+        Ok(Ok(Err(reason))) => http::respond(stream, 409, Some(TEXT), reason.as_bytes(), false).await,
+        _ => http::respond(stream, 503, Some(TEXT), b"the agent is not answering", false).await,
+    }
 }
 
 /// `POST /v1/call`: relays the SDP offer and answers with the worker's SDP.

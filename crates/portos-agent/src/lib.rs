@@ -15,5 +15,6 @@ pub mod plugin;
 pub mod said;
 pub mod settings;
 pub mod surface;
+pub mod tray;
 pub mod vrm;
 pub mod wake;
