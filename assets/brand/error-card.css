@@ -1,0 +1,121 @@
+/* The Port OS error card (errors.js fills it), shared by the tray's setup
+   and Choose agent window, the Droid settings window and the droid's own
+   window. Load it after tokens.css and type.css: it uses their levels.
+
+     [!] Couldn't set up the droid        heading
+     Code: DROID_SETUP_FAILED             caption, the code in the mono face
+     What went wrong, in plain words.     body
+     What to do about it.                 body
+     > Details                            caption: the raw message, closed
+                       [Cancel] [Try again]  the actions, right-aligned
+
+   Buttons take the page's own button style. `.compact` is the droid
+   window's: less padding, and colours from `--error-card-*`. */
+.error-card {
+  box-sizing: border-box;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1, 4px);
+  padding: var(--space-4, 16px);
+  border: 1px solid var(--error-card-edge, color-mix(in srgb, var(--color-destructive) 45%, transparent));
+  border-radius: var(--radius-xl, 12px);
+  background: var(--error-card-surface, var(--color-card));
+  color: var(--error-card-text, var(--color-card-foreground));
+  text-align: left;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.error-card[hidden],
+.error-card [hidden] {
+  display: none;
+}
+
+.error-card p {
+  margin: 0;
+}
+
+.error-card-title {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2, 8px);
+  font: var(--type-heading);
+  letter-spacing: var(--type-heading-tracking);
+}
+
+/* A red "!" before the title; screen readers read the title alone. */
+.error-card-title::before {
+  content: "!" / "";
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--color-destructive);
+  color: #fff;
+  font: 800 var(--type-caption-size) / 1 var(--type-family);
+}
+
+.error-card-code,
+.error-card-details summary,
+.error-card-raw {
+  font: var(--type-caption);
+  color: var(--error-card-muted, var(--color-muted-foreground));
+}
+
+.error-card code {
+  font-family: var(--font-mono);
+  font-size: inherit;
+}
+
+.error-card-what {
+  margin-top: var(--space-2, 8px) !important;
+}
+
+.error-card-what,
+.error-card-fix {
+  font: var(--type-body);
+}
+
+/* A page's own `details` style (a rule above it, say) is not the card's. */
+.error-card-details {
+  border: 0;
+  padding: 0;
+}
+
+.error-card-details summary {
+  cursor: pointer;
+  width: max-content;
+}
+
+.error-card-details summary:focus-visible {
+  outline: 2px solid var(--portos-brand-gold);
+  outline-offset: 2px;
+}
+
+.error-card-raw {
+  margin-top: var(--space-1, 4px) !important;
+  font-family: var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* The actions: at the bottom, right-aligned, the primary (Try again) last. */
+.error-card-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--space-2, 8px);
+  margin-top: var(--space-3, 12px);
+}
+
+.error-card.compact {
+  padding: var(--space-3, 12px) var(--space-4, 16px);
+}
+
+.error-card.compact .error-card-actions {
+  margin-top: var(--space-2, 8px);
+}

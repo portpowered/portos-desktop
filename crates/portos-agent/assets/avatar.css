@@ -339,8 +339,8 @@ body[data-gesture="thinking"] .eyes {
 /* ---- Call status ---------------------------------------------------------- */
 
 /* A small pill under the window strip: connecting, listening, thinking,
-   speaking, a call that ended or failed; idle, sleeping or waiting for the
-   wake word. Hidden during setup and errors. */
+   speaking, a call that ended. Hidden while idle, and while the error card
+   shows. */
 #status {
   position: fixed;
   top: calc(22px + var(--space-2, 8px));
@@ -387,20 +387,55 @@ body[data-gesture="thinking"] .eyes {
   opacity: 1;
 }
 
-#status[data-kind="failed"] {
-  white-space: normal;
-  border-radius: var(--radius-2xl, 16px);
-  text-align: center;
-}
-
-#status[data-kind="failed"]::before {
-  background: #f87171;
-  opacity: 1;
-}
-
-/* Signing in: the sign-in card says what to do. */
-body.login #status {
+/* Signing in: the sign-in card says what to do; a failure: the error card. */
+body.login #status,
+body.problem #status {
   display: none;
+}
+
+/* ---- Error card ------------------------------------------------------------ */
+
+/* Why a call or the droid failed and what to do (the compact error card of
+   error-card.css), under the window strip on the droid's dark surface. It
+   scrolls inside itself when the window is too short for it. */
+#problem {
+  position: fixed;
+  top: calc(22px + var(--space-2, 8px));
+  left: var(--space-4, 16px);
+  right: var(--space-4, 16px);
+  z-index: 4;
+  width: auto;
+  max-height: calc(100vh - 22px - var(--space-2, 8px) - var(--space-4, 16px));
+  overflow-y: auto;
+  /* Opaque: the droid's face does not show through the words. */
+  --error-card-surface: rgb(9 9 11 / 0.96);
+  --error-card-text: var(--droid-text);
+  --error-card-muted: var(--droid-muted);
+  --error-card-edge: rgb(248 113 113 / 0.55);
+  box-shadow: var(--shadow-modal);
+  cursor: auto;
+  -webkit-app-region: no-drag;
+}
+
+#problem button {
+  font: var(--type-label);
+  cursor: pointer;
+  padding: var(--space-1, 4px) var(--space-4, 16px);
+  border: 1px solid rgb(250 250 250 / 0.24);
+  border-radius: var(--radius-pill, 999px);
+  background: transparent;
+  color: var(--droid-text);
+}
+
+#problem button.primary {
+  border-color: var(--droid-accent);
+  background: var(--droid-accent);
+  color: var(--portos-brand-ink, #17191d);
+}
+
+#problem button:focus-visible {
+  outline: 2px solid var(--droid-accent);
+  outline-offset: 2px;
 }
 
 /* ---- Call button ---------------------------------------------------------- */

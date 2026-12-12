@@ -1585,7 +1585,7 @@ fn calls(codex: &Path) -> Vec<String> {
 /// shows the call ended, and the next click on the character starts a new
 /// session and a new call. Before, the clicks after such a drop did
 /// nothing. The status pill shows each step, and a call that fails shows
-/// why.
+/// why in the error card.
 #[test]
 fn live_a_call_codex_drops_then_a_click_calls_again() {
     let Some(exe) = browser::find_or_skip("live_a_call_codex_drops_then_a_click_calls_again") else { return };
@@ -1617,15 +1617,21 @@ fn live_a_call_codex_drops_then_a_click_calls_again() {
         });
         wait_for(Duration::from_secs(10), "the session to end", || (state(h) == "idle").then_some(()));
     }
-    // A call that fails: the pill says why, and not that the call ended.
+    // A call that fails: the error card says why and what to do, and the
+    // pill does not say the call ended.
     page.eval("window.__refuseCall = 'the call was refused', true").unwrap();
     click(&mut page);
-    let failed = "Couldn't connect: the call was refused";
-    wait_for(Duration::from_secs(30), "the failure shown", || {
-        let s = page.eval("window.__status").ok()?;
-        s["shown"].as_array()?.iter().any(|s| s["text"] == failed && s["kind"] == "failed").then_some(())
+    let card = wait_for(Duration::from_secs(30), "the failure shown", || {
+        let card = browser::error_card(&mut page, "#problem");
+        (card["hidden"] == false).then_some(card)
     });
+    assert_eq!(card["title"], "Couldn't connect", "{card}");
+    assert_eq!(card["code"], "CALL_FAILED", "{card}");
+    assert_eq!(card["what"], "The voice call didn't start.", "{card}");
+    assert_eq!(card["detail"], "the call was refused", "{card}");
+    assert_eq!((&card["actions"], &card["right_gap"]), (&json!(["Dismiss", "Try again"]), &json!(0)), "{card}");
     wait_for(Duration::from_secs(10), "the session to end", || (state(h) == "idle").then_some(()));
+    assert_eq!(browser::error_card(&mut page, "#problem")["hidden"], false, "the card stays once the session ends");
 
     // Idle again: once the failure has shown, the pill goes away and the
     // droid sleeps, its eyes half closed and breathing.
@@ -1651,7 +1657,7 @@ fn live_a_call_codex_drops_then_a_click_calls_again() {
     assert_eq!(shown.iter().filter(|s| **s == "Call ended").count(), 2, "{shown:?}");
     assert!(shown.contains(&"Listening"), "{shown:?}");
     // The failure is not followed by "Call ended".
-    let last = shown.iter().rposition(|s| *s == failed).unwrap();
+    let last = shown.iter().rposition(|s| *s == "Connecting…").unwrap();
     assert!(!shown[last..].contains(&"Call ended"), "{shown:?}");
 }
 
@@ -2022,7 +2028,8 @@ fn realtime_a_character_packs_mouth_moves_with_the_voice() {
 /// A click while Codex does not start (it never answers `initialize`, as
 /// on the user's machine under heavy load): the button shows (Talk) though
 /// the droid is setting up, the pill says the click is connecting while
-/// Codex starts, and after 8 s the click is refused with why. Codex is
+/// Codex starts, and after 8 s the click is refused with why (the error
+/// card). Codex is
 /// killed and started again meanwhile.
 #[test]
 fn live_a_click_while_codex_starts_waits_then_says_why() {
@@ -2047,9 +2054,14 @@ fn live_a_click_while_codex_starts_waits_then_says_why() {
         shown(&mut page).iter().any(|s| s == "Connecting… (Codex is starting)").then_some(())
     });
     assert_eq!(page.eval(BUTTON_NAME).unwrap(), "End call");
-    wait_for(Duration::from_secs(15), "the click to be refused", || {
-        shown(&mut page).iter().any(|s| s == "Codex is still starting").then_some(())
+    // Refused: the error card says why and what to do.
+    let card = wait_for(Duration::from_secs(15), "the click to be refused", || {
+        let card = browser::error_card(&mut page, "#problem");
+        (card["hidden"] == false).then_some(card)
     });
+    assert_eq!(card["code"], "AGENT_NOT_READY", "{card}");
+    assert_eq!(card["what"], "Codex, which the droid thinks with, is still starting.", "{card}");
+    assert_eq!(card["detail"], "Codex is still starting", "{card}");
     assert_eq!(page.eval(BUTTON_NAME).unwrap(), "Talk");
     wait_for(Duration::from_secs(30), "a second attempt", || {
         let log = std::fs::read_to_string(h.join("daemon.log")).ok()?;

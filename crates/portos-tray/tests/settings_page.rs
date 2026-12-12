@@ -432,3 +432,45 @@ fn the_settings_window_shows_refuses_and_saves_the_droids_settings() {
     drop(browser);
     drop(server);
 }
+
+#[test]
+fn the_settings_window_says_why_the_settings_did_not_load_and_tries_again() {
+    let Some(exe) = browser::find_or_skip("the_settings_window_says_why_the_settings_did_not_load_and_tries_again") else { return };
+    // No droid set up: `portos agent settings` refuses.
+    let th = TestHome::new();
+    let cli = Cli { exe: workspace_bin("portos"), home_arg: Some(th.path().to_owned()), home: th.path().to_owned() };
+    let tray = Arc::new(Tray { cli, home: th.home.clone(), agents: Agents::new(None), commands: Mutex::new(vec![]) });
+    let server = Server::start(tray.clone());
+    let dir = th.path().join("browser");
+    let browser = Browser::launch(&exe, &dir.join("profile"), &dir.join("browser.log"), &[]);
+    let mut page = browser.page();
+    page.open_with(IPC, &format!("http://127.0.0.1:{}/settings.html", server.port)).unwrap();
+
+    // The error card: a title, the code, what happened and what to do, the
+    // command's words under Details, and Try again at the bottom right.
+    until(&mut page, "!document.getElementById('settings-error').hidden", Duration::from_secs(30));
+    let card = browser::error_card(&mut page, "#settings-error");
+    assert_eq!(card["role"], "alert", "{card}");
+    assert_eq!(card["title"], "Couldn't set up the droid", "{card}");
+    assert_eq!(card["code"], "DROID_SETUP_FAILED", "{card}");
+    assert_eq!(card["what"], "The droid isn't set up yet.", "{card}");
+    assert_eq!(card["fix"], "Run portos agent setup in a terminal, then try again.", "{card}");
+    assert_eq!(card["detail"], "there is no droid yet; run `portos agent setup` first", "{card}");
+    assert_eq!(card["actions"], json!(["Try again"]), "{card}");
+    assert_eq!((&card["last"], &card["right_gap"]), (&json!(true), &json!(0)), "Try again, at the bottom right: {card}");
+    assert_eq!(eval(&mut page, "document.getElementById('status').textContent"), "", "the card says it, not the footer");
+    keeps_to_the_type_scale(&mut page, "the settings, not loaded");
+
+    // Try again loads the settings again.
+    eval(&mut page, "document.getElementById('settings-retry').click()");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while tray.commands.lock().unwrap().iter().filter(|c| **c == SettingsCommand::Load).count() < 2 {
+        assert!(Instant::now() < deadline, "Try again did not load: {:?}", tray.commands.lock().unwrap());
+        std::thread::sleep(POLL);
+    }
+    until(&mut page, "!document.getElementById('settings-error').hidden", Duration::from_secs(30));
+
+    drop(page);
+    drop(browser);
+    drop(server);
+}

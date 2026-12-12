@@ -374,7 +374,61 @@ fn the_page_frames_the_character_at_any_size() {
         page.eval("!document.getElementById('droid-menu').hidden").ok()?.as_bool()?.then_some(())
     });
     keeps_to_the_type_scale(&mut page, "with the menu open");
+    page.eval("document.querySelector('#droid-frame button.menu').click()").unwrap();
+
+    // A click the droid does not take: the error card says why and what to
+    // do, with Dismiss and Try again at its bottom right, at any size.
+    page.eval(WAKE_REFUSED).unwrap();
+    page.eval("window.__wake = { status: 409, body: \"Codex isn't ready\" }; document.getElementById('call').click(); true").unwrap();
+    let card = wait_for(Duration::from_secs(10), "the error card", || {
+        let card = browser::error_card(&mut page, "#problem");
+        (card["hidden"] == false).then_some(card)
+    });
+    assert_eq!(card["role"], "alert", "{card}");
+    assert_eq!(card["heading"], "H2", "{card}");
+    assert_eq!(card["title"], "The droid isn't ready", "{card}");
+    assert_eq!(card["code"], "AGENT_NOT_READY", "{card}");
+    assert_eq!(card["what"], "Codex, which the droid thinks with, isn't running.", "{card}");
+    assert_eq!(card["fix"], "Try again. If it keeps failing, run portos agent doctor to see why.", "{card}");
+    assert_eq!(card["detail"], "Codex isn't ready", "{card}");
+    assert_eq!(card["actions"], json!(["Dismiss", "Try again"]), "{card}");
+    assert_eq!((&card["last"], &card["right_gap"]), (&json!(true), &json!(0)), "Try again, at the bottom right: {card}");
+    for (w, h) in [(240, 200), (360, 480), (900, 450)] {
+        resize(&mut page, w, h);
+        check_layout(&mut page, w, h);
+        keeps_to_the_type_scale(&mut page, &format!("the error card at {w} x {h}"));
+        let gap = browser::error_card(&mut page, "#problem")["right_gap"].clone();
+        assert_eq!(gap, 0, "Try again, at the bottom right at {w} x {h}");
+    }
+    // Try again asks again; the droid not answering is another card.
+    page.eval("window.__wake = { status: 500, body: '' }; document.getElementById('problem-retry').click(); true").unwrap();
+    let card = wait_for(Duration::from_secs(10), "the second card", || {
+        let card = browser::error_card(&mut page, "#problem");
+        (card["code"] == "DROID_UNREACHABLE").then_some(card)
+    });
+    assert_eq!(page.eval("window.__wakes").unwrap(), 2, "Try again is a wake");
+    assert_eq!(card["title"], "Couldn't reach the droid", "{card}");
+    assert_eq!(card["detail"], "the droid's page server answered 500", "{card}");
+    // Dismiss hides it, and the call button has the focus.
+    page.eval("document.getElementById('problem-dismiss').click(); true").unwrap();
+    assert_eq!(browser::error_card(&mut page, "#problem")["hidden"], true);
+    assert_eq!(page.eval("document.activeElement.id").unwrap(), "call");
 }
+
+/// Answers the page's `POST /v1/wake` as `window.__wake` says (`{status,
+/// body}`), counting them in `window.__wakes`.
+const WAKE_REFUSED: &str = r"
+window.__wakes = 0;
+const realFetch = window.fetch;
+window.fetch = (url, options) => {
+  if (window.__wake && String(url).includes('/v1/wake')) {
+    window.__wakes += 1;
+    return Promise.resolve(new Response(window.__wake.body, { status: window.__wake.status }));
+  }
+  return realFetch(url, options);
+};
+true
+";
 
 // ---- A VRM character, dragged -------------------------------------------------
 

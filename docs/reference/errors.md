@@ -554,7 +554,7 @@ Type `TIMEOUT`. The daemon the tray started was not ready within 30 seconds. Its
 
 #### `DROID_SETUP_FAILED`
 
-Type `UNAVAILABLE`. There is no droid instance and `portos agent setup` failed, or the droid is needed for a setting and does not exist. Run `portos agent setup` in a terminal to see why. A missing Codex (exit code 69) is not this error: the setup page shows how to install Codex.
+Type `UNAVAILABLE`. There is no droid instance and `portos agent setup` failed, or the droid is needed for a setting and does not exist. Run `portos agent setup` in a terminal to see why. When the message says the agent plugin is not bundled, the installation is missing `plugins/agent` beside `portos`: reinstall Port OS. A missing Codex (exit code 69) is not this error: the setup page shows how to install Codex.
 
 #### `DROID_UNREACHABLE`
 

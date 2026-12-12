@@ -1,0 +1,302 @@
+// The Port OS error card (error-card.css), shared by the tray's setup and
+// Choose agent window, the Droid settings window and the droid's own window.
+//
+// A card says, in this order: a short title ("Couldn't set up the droid",
+// or "Error"), the error's code ("Code: DROID_SETUP_FAILED"), what went
+// wrong in plain words, what to do about it, and its actions, right-aligned
+// at the bottom (Try again last, as the primary). The raw message (the CLI's
+// or Codex's own words) is under Details.
+//
+// A page puts the card's frame in its markup, with its buttons:
+//
+//   <div class="error-card" id="..." role="alert" hidden>
+//     <div class="error-card-actions"><button class="primary">Try again</button></div>
+//   </div>
+//
+// and shows an error with PortosErrors.show(card, {code, message}): the
+// title and lines come from the code (`data.reason`, or `data.type`), or,
+// for the droid's page server, which answers with words alone, from the
+// message. An unknown code gets the generic card (with no code, no Code
+// line). Text between backticks is shown as code.
+"use strict";
+(function (root) {
+  const LOG = "`logs\\daemon.log` in the Port OS home";
+  const GENERIC = {
+    title: "Error",
+    what: "Something went wrong.",
+    fix: `Try again; if it keeps failing, run \`portos doctor\` or check ${LOG}.`,
+  };
+
+  // Each known code: its title and lines, and `cases` for a message that
+  // says more (the first whose `when` matches the raw message wins).
+  const KNOWN = {
+    // ---- Starting Port OS (the tray) --------------------------------------
+    PORTOS_NOT_FOUND: {
+      title: "Couldn't start Port OS",
+      what: "Port OS couldn't find its own program (`portos`) next to the tray.",
+      fix: "Reinstall Port OS, then try again.",
+    },
+    PORTOS_FAILED: {
+      title: "Couldn't start Port OS",
+      what: "Port OS couldn't run its own program (`portos`).",
+      fix: "Try again. If it keeps failing, run `portos doctor` to see what's wrong.",
+    },
+    DAEMON_START_FAILED: {
+      title: "Couldn't start Port OS",
+      what: "Port OS's background service didn't start.",
+      fix: "Try again. If it keeps failing, run `portos daemon` in a terminal to see why.",
+    },
+    DAEMON_TIMEOUT: {
+      title: "Port OS is taking too long",
+      what: "Port OS's background service didn't answer within 30 seconds.",
+      fix: `Try again. If it keeps happening, check ${LOG}.`,
+    },
+    DROID_SETUP_FAILED: {
+      title: "Couldn't set up the droid",
+      what: "Port OS couldn't set up the droid.",
+      fix: "Try again. If it keeps failing, run `portos agent setup` in a terminal to see why.",
+      cases: [
+        {
+          when: /not bundled/i,
+          what: "Port OS couldn't find the droid's plugin that comes with it.",
+          fix: "Reinstall Port OS, then try again.",
+        },
+        {
+          when: /not set up|no droid yet/i,
+          what: "The droid isn't set up yet.",
+          fix: "Run `portos agent setup` in a terminal, then try again.",
+        },
+      ],
+    },
+    DROID_NOT_STARTED: {
+      title: "The droid didn't start",
+      what: "Port OS is running, but the droid didn't start.",
+      fix: "Try again. If it keeps failing, check `logs\\instances\\agent.log` in the Port OS home, or run `portos instances list`.",
+    },
+    DROID_UNREACHABLE: {
+      title: "Couldn't reach the droid",
+      what: "The droid isn't running, so it didn't answer.",
+      fix: "Try again. If it keeps failing, run `portos instances list` to see why.",
+    },
+    // ---- Choosing an agent and saving settings (the tray) ---------------
+    AGENT_UNKNOWN: {
+      title: "Couldn't choose this agent",
+      what: "Port OS doesn't know this agent.",
+      fix: "Close this window and open Choose agent again.",
+    },
+    AGENT_NOT_INSTALLED: {
+      title: "Couldn't choose this agent",
+      what: "This agent's character isn't part of this installation.",
+      fix: "Choose another agent, or reinstall Port OS to get them all.",
+    },
+    AGENT_NOT_SAVED: {
+      title: "Couldn't save your agent",
+      what: "Port OS couldn't save the droid's new character and voice.",
+      fix: "Try again. If it keeps failing, update Port OS: an older droid can't take the change.",
+    },
+    CAMERA_NOT_SAVED: {
+      title: "Couldn't save the camera setting",
+      what: "Port OS couldn't save whether the droid may use the camera.",
+      fix: "Try again. If it keeps failing, update Port OS: an older droid can't take the change.",
+    },
+    SETTINGS_NOT_SAVED: {
+      title: "Couldn't save your settings",
+      what: "Port OS couldn't save the droid's settings. Your changes are still here.",
+      fix: "Try again. If it keeps failing, update Port OS: an older droid can't take them.",
+    },
+    // ---- The droid and Codex --------------------------------------------
+    AGENT_NOT_READY: {
+      title: "The droid isn't ready",
+      what: "The droid isn't set up yet: Codex is missing, starting or signed out.",
+      fix: "Wait a few seconds, then try again.",
+      cases: [
+        {
+          when: /sign in/i,
+          what: "The droid needs you to sign in to ChatGPT first.",
+          fix: "Follow the sign-in steps in the droid's window, then try again.",
+        },
+        { when: /still starting/i, what: "Codex, which the droid thinks with, is still starting.", fix: "Wait a few seconds, then try again." },
+        {
+          when: /isn't ready/i,
+          what: "Codex, which the droid thinks with, isn't running.",
+          fix: "Try again. If it keeps failing, run `portos agent doctor` to see why.",
+        },
+      ],
+    },
+    AGENT_BUSY: {
+      title: "The droid is busy",
+      what: "The droid is still working on the last request.",
+      fix: "Wait for it to finish, then try again.",
+    },
+    CODEX_NOT_FOUND: {
+      title: "Codex isn't installed",
+      what: "The droid thinks with Codex, and Port OS couldn't find or run it.",
+      fix: "Install Codex (`npm install -g @openai/codex`), then try again.",
+    },
+    CODEX_EXITED: {
+      title: "Codex stopped",
+      what: "Codex, which the droid thinks with, stopped running.",
+      fix: "Run `portos instances restart agent`, then try again.",
+    },
+    CODEX_REFUSED: {
+      title: "Codex refused",
+      what: "Codex answered with an error. A Codex too old or too new for Port OS is the usual cause.",
+      fix: "Update Codex, then try again.",
+    },
+    CODEX_TIMEOUT: {
+      title: "Codex is too slow",
+      what: "Codex didn't answer in time.",
+      fix: "Try again: the droid starts a fresh Codex.",
+    },
+    CODEX_LOST: {
+      title: "The droid lost its answer",
+      what: "Codex stopped while the droid was answering, so the answer is lost.",
+      fix: "Check whether the droid already did what you asked, then try again.",
+    },
+    CODEX_LOGIN_UNEXPECTED: {
+      title: "Couldn't sign in to ChatGPT",
+      what: "Codex answered the sign-in in a way Port OS doesn't understand.",
+      fix: "Update Codex, then try again.",
+    },
+    TURN_FAILED: {
+      title: "The droid couldn't answer",
+      what: "Codex failed while answering.",
+      fix: "Check whether the droid already did what you asked, then try again.",
+    },
+    TURN_TIMEOUT: {
+      title: "The droid took too long",
+      what: "Codex didn't finish its answer in time.",
+      fix: "Check whether the droid already did what you asked, then try again.",
+    },
+    CALL_FAILED: {
+      title: "Couldn't connect",
+      what: "The voice call didn't start.",
+      fix: "Try again. If it keeps failing, run `portos agent doctor` to see why.",
+      cases: [
+        { when: /connection failed/i, what: "The voice call's connection failed.", fix: "Check your network, then try again." },
+        { when: /didn't answer|did not answer/i, what: "The droid didn't answer the call.", fix: "Try again." },
+      ],
+    },
+    CALL_TIMEOUT: {
+      title: "Couldn't connect",
+      what: "The voice call took too long to start.",
+      fix: "Try again.",
+    },
+    REALTIME_NEEDS_PATCHED_CODEX: {
+      title: "Couldn't connect",
+      what: "This Codex can't make the voice call the droid's settings ask for.",
+      fix: "Choose another voice in Droid settings, or run `portos agent doctor` to see what's needed.",
+    },
+    MICROPHONE_UNAVAILABLE: {
+      title: "Couldn't use the microphone",
+      what: "The microphone didn't open.",
+      fix: "Check that a microphone is connected, then try again.",
+      cases: [
+        {
+          when: /blocked/i,
+          what: "Access to the microphone is blocked.",
+          fix: "Allow microphone access in your system's privacy settings, then try again.",
+        },
+        { when: /no microphone/i, what: "There's no microphone.", fix: "Connect a microphone, then try again." },
+        { when: /in use/i, what: "Another app is using the microphone.", fix: "Close that app, or wait for it to let go, then try again." },
+      ],
+    },
+  };
+
+  // The droid's page server answers a click it cannot take with words alone
+  // (a 409): their code, by what they say.
+  const BY_MESSAGE = [
+    [/^sign in to chatgpt first/i, "AGENT_NOT_READY"],
+    [/^codex isn't ready/i, "AGENT_NOT_READY"],
+    [/^codex is still starting/i, "AGENT_NOT_READY"],
+    [/still working on the last request/i, "AGENT_BUSY"],
+  ];
+
+  function codeOf(error) {
+    if (error.code) return String(error.code);
+    const message = String(error.message || "");
+    const found = BY_MESSAGE.find(([when]) => when.test(message));
+    return found ? found[1] : "";
+  }
+
+  // What the card says for `error` ({code, message}): {code, title, what,
+  // fix, detail, known}.
+  function describe(error) {
+    error = error || {};
+    const code = codeOf(error);
+    const message = String(error.message || "").trim();
+    const entry = Object.prototype.hasOwnProperty.call(KNOWN, code) ? KNOWN[code] : null;
+    const base = entry || GENERIC;
+    const match = (entry && entry.cases && entry.cases.find((c) => c.when.test(message))) || {};
+    return {
+      code,
+      title: base.title,
+      what: match.what || base.what,
+      fix: match.fix || base.fix,
+      detail: message,
+      known: !!entry,
+    };
+  }
+
+  // `text`, with what is between backticks as <code>.
+  function setText(el, text) {
+    el.textContent = "";
+    String(text)
+      .split("`")
+      .forEach((part, i) => {
+        if (!part) return;
+        if (i % 2) {
+          const code = document.createElement("code");
+          code.textContent = part;
+          el.appendChild(code);
+        } else {
+          el.appendChild(document.createTextNode(part));
+        }
+      });
+  }
+
+  // The card's part `name`, made the first time, before its actions.
+  function part(card, name, tag) {
+    let el = card.querySelector(`:scope > .error-card-${name}`);
+    if (!el) {
+      el = document.createElement(tag);
+      el.className = `error-card-${name}`;
+      card.insertBefore(el, card.querySelector(":scope > .error-card-actions"));
+    }
+    return el;
+  }
+
+  // Shows `error` in `card`; returns what it says.
+  function show(card, error) {
+    const d = describe(error);
+    part(card, "title", card.dataset.heading || "h3").textContent = d.title;
+    const code = part(card, "code", "p");
+    code.textContent = "Code: ";
+    const value = document.createElement("code");
+    value.textContent = d.code;
+    code.appendChild(value);
+    code.hidden = !d.code;
+    setText(part(card, "what", "p"), d.what);
+    setText(part(card, "fix", "p"), d.fix);
+    const details = part(card, "details", "details");
+    if (!details.firstChild) {
+      const summary = document.createElement("summary");
+      summary.textContent = "Details";
+      const raw = document.createElement("p");
+      raw.className = "error-card-raw";
+      details.append(summary, raw);
+    }
+    details.querySelector(".error-card-raw").textContent = d.detail;
+    details.hidden = !d.detail;
+    details.open = false;
+    card.dataset.code = d.code;
+    card.hidden = false;
+    return d;
+  }
+
+  function hide(card) {
+    card.hidden = true;
+  }
+
+  root.PortosErrors = { describe, show, hide, KNOWN, GENERIC };
+})(typeof globalThis !== "undefined" ? globalThis : window);
