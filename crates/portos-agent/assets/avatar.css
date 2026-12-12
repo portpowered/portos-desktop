@@ -38,6 +38,9 @@ body {
   height: 100vh;
   cursor: pointer;
   --level: 0;
+  /* The eyes' unit: 1vw in the default 360 x 480 window, and no more than
+     the window's height allows in a short, wide one. */
+  --u: min(1vw, 0.75vh);
 }
 
 /* The character's canvas (the VRM runtime's or a pack's): the renderer sizes
@@ -63,15 +66,15 @@ body.pack .eyes {
   top: 30%;
   display: flex;
   justify-content: center;
-  gap: 12vw;
+  gap: calc(12 * var(--u));
   /* Speaking: the eyes bounce with the voice. */
   transform: translateY(calc(var(--level) * -6vh)) scale(calc(1 + var(--level) * 0.06));
   transition: transform 70ms linear;
 }
 
 .eye {
-  width: 28vw;
-  height: 28vw;
+  width: calc(28 * var(--u));
+  height: calc(28 * var(--u));
   transition: transform 220ms ease, filter 220ms ease, opacity 220ms ease;
 }
 
@@ -80,7 +83,7 @@ body.pack .eyes {
   height: 100%;
   border-radius: 50%;
   background: radial-gradient(circle at 38% 34%, #ffffff 0 10%, #bff4ff 22%, #4fd8ff 52%, #1597d6 100%);
-  box-shadow: 0 0 3vw rgba(79, 216, 255, 0.9), 0 0 9vw rgba(79, 216, 255, 0.55);
+  box-shadow: 0 0 calc(3 * var(--u)) rgba(79, 216, 255, 0.9), 0 0 calc(9 * var(--u)) rgba(79, 216, 255, 0.55);
   transition: transform 90ms ease-in;
 }
 
@@ -109,7 +112,7 @@ body[data-state="setup"] .eye {
 
 body[data-state="error"] .ball {
   background: radial-gradient(circle at 38% 34%, #ffffff 0 8%, #ffd0c8 20%, #ff6a55 52%, #c02a1a 100%);
-  box-shadow: 0 0 3vw rgba(255, 106, 85, 0.9), 0 0 9vw rgba(255, 106, 85, 0.5);
+  box-shadow: 0 0 calc(3 * var(--u)) rgba(255, 106, 85, 0.9), 0 0 calc(9 * var(--u)) rgba(255, 106, 85, 0.5);
 }
 
 /* Asleep (idle, no session): the eyes half close, dim and breathe slowly.
@@ -123,7 +126,7 @@ body.asleep .eye {
 }
 
 body.asleep .ball {
-  box-shadow: 0 0 1.5vw rgba(79, 216, 255, 0.55), 0 0 4vw rgba(79, 216, 255, 0.25);
+  box-shadow: 0 0 calc(1.5 * var(--u)) rgba(79, 216, 255, 0.55), 0 0 calc(4 * var(--u)) rgba(79, 216, 255, 0.25);
 }
 
 @keyframes droid-breathe {

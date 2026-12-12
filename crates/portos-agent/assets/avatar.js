@@ -510,6 +510,11 @@
     }
   }
 
+  // A resized window (its grips, resize.js): the type fits the new width.
+  window.addEventListener("resize", () => {
+    if (subtitle.textContent) fitSubtitle();
+  });
+
   let subtitleTimer = 0;
   function renderSubtitle() {
     clearTimeout(subtitleTimer);

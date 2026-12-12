@@ -3,7 +3,9 @@
 // with the droid's states, mouth and gestures through the manifest's maps.
 // Nothing here knows a particular character. A "script" pack's entry calls
 // `window.portosCharacter.define({interface: 1, mount})`; mount(options)
-// returns the character (docs/reference/character-pack.md):
+// returns the character (docs/reference/character-pack.md). `options.fit`
+// frames it: the window's width sets its scale and its height how much of
+// the body shows, the face always in view (`frame.framing`).
 //   setState(animation, {via}), setMouth(level), gesture(animation | null),
 //   resize(), setReducedMotion(on), destroy()
 // `load()` returns a handle shaped like the VRM runtime's (state, mouth,
@@ -57,6 +59,50 @@
     return m;
   }
 
+  // Where a pack's art goes in a stage of `width` x `height` (any unit):
+  // `scale`, and `x`, `y` for the art's top-left. The crop's width fills the
+  // width and its top stays at the top; the height crops the body from the
+  // bottom. A stage too short for the face (down to `framing.chin`) scales
+  // the art down to keep it. `shows`: how far down the art the stage
+  // reaches, as a fraction of its height.
+  function fit(manifest, width, height) {
+    const frame = (manifest && manifest.frame) || {};
+    const W = frame.width || 1;
+    const H = frame.height || 1;
+    const crop = frame.crop || { x: 0, y: 0, width: W, height: H };
+    const { chin } = lines(frame);
+    let scale = width / crop.width;
+    const face = chin * H - crop.y;
+    if (face > 0 && face * scale > height) scale = height / face;
+    const x = width / 2 - (crop.x + crop.width / 2) * scale;
+    const y = -crop.y * scale;
+    return { scale, x, y, shows: Math.min(1, (crop.y + height / scale) / H) };
+  }
+
+  // `frame.framing`'s lines, as fractions of the art's height: the chin
+  // (default: halfway down the crop) and where the figure ends (default:
+  // the art's bottom).
+  function lines(frame) {
+    const H = frame.height || 1;
+    const crop = frame.crop || { x: 0, y: 0, width: frame.width || 1, height: H };
+    const f = frame.framing || {};
+    const chin = Number.isFinite(f.chin) ? f.chin : (crop.y + crop.height / 2) / H;
+    const bottom = Number.isFinite(f.bottom) ? f.bottom : 1;
+    return { chin, bottom };
+  }
+
+  // The window's shapes (height over width) that frame the pack: from the
+  // chin to where the figure ends.
+  function shapes(manifest) {
+    const frame = manifest.frame || {};
+    const H = frame.height || 1;
+    const crop = frame.crop || { x: 0, y: 0, width: frame.width || 1, height: H };
+    const { chin, bottom } = lines(frame);
+    return { min: (chin * H - crop.y) / crop.width, max: (bottom * H - crop.y) / crop.width };
+  }
+
+  const framing = (detail) => document.dispatchEvent(new CustomEvent("portos-character-framing", { detail }));
+
   const reduceQuery = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
 
   // Loads the pack whose files `file(path)` gives URLs for, into `stage`.
@@ -79,6 +125,7 @@
       if (dead) return;
       dead = true;
       if (reduceQuery) reduceQuery.removeEventListener?.("change", onReduce);
+      framing(null);
       failed?.(String(reason || "failed"));
     };
     const character = definition.mount({
@@ -87,8 +134,11 @@
       asset: (path) => file(path),
       reducedMotion: !!reduceQuery?.matches,
       cpu: !!cpu,
+      fit: (width, height) => fit(manifest, width, height),
       ready: () => {
-        if (!dead) ready?.();
+        if (dead) return;
+        framing(shapes(manifest));
+        ready?.();
       },
       failed: fail,
     });
@@ -135,6 +185,7 @@
       },
       inspect: () => guard(() => character.inspect?.()),
       dispose() {
+        if (!dead) framing(null);
         dead = true;
         reduceQuery?.removeEventListener?.("change", onReduce);
         window.removeEventListener("resize", onResize);
@@ -147,5 +198,5 @@
     };
   }
 
-  window.portosCharacters = { load, FORMAT, INTERFACE };
+  window.portosCharacters = { load, fit, FORMAT, INTERFACE };
 })();

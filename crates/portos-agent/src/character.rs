@@ -78,13 +78,30 @@ pub struct Asset {
     pub sha256: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Frame {
     pub width: u32,
     pub height: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crop: Option<Rect>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub framing: Option<Framing>,
+}
+
+/// How the window frames the character as its height changes (the window's
+/// width sets the character's scale; its height how much of the body shows).
+/// Lines across the art, as fractions of `frame.height` from its top.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Framing {
+    /// The lowest line every framing shows: the chin, so the face and its
+    /// expressions are always in view.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chin: Option<f64>,
+    /// Where the figure ends: the tallest window shows down to here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bottom: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -248,6 +265,9 @@ pub fn parse(value: &Value) -> Result<Manifest, RpcError> {
             return Err(invalid("`frame.crop` must be a non-empty rectangle inside the art"));
         }
     }
+    if let Some(framing) = f.framing {
+        check_framing(f, framing)?;
+    }
     if !m.states.contains_key("idle") {
         return Err(invalid("`states` must map at least `idle`"));
     }
@@ -276,6 +296,26 @@ pub fn parse(value: &Value) -> Result<Manifest, RpcError> {
         return Err(invalid("`lines` must be up to 3 lines of 1 to 200 characters"));
     }
     Ok(m)
+}
+
+/// `frame.framing`: fractions of the art's height, below the crop's top
+/// (where the window's top stays), the chin above the bottom.
+fn check_framing(f: &Frame, framing: Framing) -> Result<(), RpcError> {
+    let top = f.crop.map_or(0.0, |c| f64::from(c.y) / f64::from(f.height));
+    let line = |name: &str, v: Option<f64>| match v {
+        Some(v) if !(v.is_finite() && v > top && v <= 1.0) => {
+            Err(invalid(format!("`frame.framing.{name}` must be a fraction of the art's height below the crop's top, at most 1")))
+        }
+        _ => Ok(()),
+    };
+    line("chin", framing.chin)?;
+    line("bottom", framing.bottom)?;
+    if let (Some(chin), Some(bottom)) = (framing.chin, framing.bottom)
+        && chin > bottom
+    {
+        return Err(invalid("`frame.framing.chin` must not be below `frame.framing.bottom`"));
+    }
+    Ok(())
 }
 
 fn check_assets(dir: &Path, m: &Manifest) -> Result<(), RpcError> {

@@ -6,8 +6,8 @@
   "assets": [
     {
       "path": "character.js",
-      "bytes": 1808,
-      "sha256": "a510b2776664233d96f89eb34b9f35e062f5ed92ece58daab907480fb9627d9e"
+      "bytes": 2073,
+      "sha256": "82a98e3d752e8f4ed3b5aaac76cbe30f2fc5959eef250451338d5e6d9a6efac6"
     },
     {
       "path": "look.json",
@@ -19,10 +19,14 @@
     "width": 300,
     "height": 400,
     "crop": {
-      "x": 0,
-      "y": 0,
-      "width": 300,
-      "height": 400
+      "x": 50,
+      "y": 20,
+      "width": 200,
+      "height": 267
+    },
+    "framing": {
+      "chin": 0.25,
+      "bottom": 1.0
     }
   },
   "states": {
